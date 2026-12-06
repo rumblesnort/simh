@@ -27,11 +27,15 @@
 */
 
 #include "alpha_defs.h"
+#include "alpha_sys_defs.h"
+#include "alpha_ev5_defs.h"
 #include <ctype.h>
 
 extern UNIT cpu_unit;
 extern REG cpu_reg[];
 extern uint32 pal_type;
+extern uint32 pal_mode;
+extern t_uint64 PC;
 
 t_stat fprint_sym_m (FILE *of, t_addr addr, uint32 inst);
 t_stat parse_sym_m (CONST char *cptr, t_addr addr, t_value *inst);
@@ -65,30 +69,149 @@ const char *sim_stop_messages[SCPE_BASE] = {
 
 /* Binary loader
 
-   The binary loader handles absolute system images, that is, system
-   images linked /SYSTEM.  These are simply a byte stream, with no
-   origin or relocation information.
+   The binary loader supports:
+   1. ELF64 little-endian Alpha executables (e.g. PALcode / SRM / kernel images)
+   2. DEC Alpha Firmware ROM images with standard EBSDK header (0xEA030001)
+   3. Raw binary images (default origin 0, or specified via -o / -r)
 
    -r           load ROM
-   -o           specify origin
+   -o           specify origin (40-bit hex physical address)
 */
+
+#define ELF_MAGIC0      0x7Fu
+#define ELF_MAGIC1      'E'
+#define ELF_MAGIC2      'L'
+#define ELF_MAGIC3      'F'
+#define ELFCLASS64      2u
+#define ELFDATA2LSB     1u
+#define EM_ALPHA        0x9026u
+#define EM_ALPHA_STD    28u
+#define PT_LOAD         1u
+
+static uint16 load_le16 (const uint8 *p)
+{
+return ((uint16) p[0]) | (((uint16) p[1]) << 8);
+}
+
+static uint32 load_le32 (const uint8 *p)
+{
+return ((uint32) p[0]) | (((uint32) p[1]) << 8) |
+       (((uint32) p[2]) << 16) | (((uint32) p[3]) << 24);
+}
+
+static t_uint64 load_le64 (const uint8 *p)
+{
+return ((t_uint64) load_le32 (p)) | (((t_uint64) load_le32 (p + 4)) << 32);
+}
 
 t_stat sim_load (FILE *fileref, CONST char *cptr, CONST char *fnam, int flag)
 {
 t_stat r;
 int32 i;
-t_uint64 origin;
+t_uint64 origin = 0;
+uint8 hdr[576];
+size_t nread;
 
 if (flag) return SCPE_ARG;                              /* dump? */
-origin = 0;                                             /* memory */
 if (sim_switches & SWMASK ('O')) {                      /* origin? */
-    origin = get_uint (cptr, 16, 0xFFFFFFFF, &r);
+    origin = get_uint (cptr, 16, PA_MASK, &r);
     if (r != SCPE_OK) return SCPE_ARG;
     }
 
+/* Check for ELF64 or DEC Alpha ROM header when loading to RAM without -o */
+if (!(sim_switches & (SWMASK ('R') | SWMASK ('O')))) {
+    nread = fread (hdr, 1, sizeof (hdr), fileref);
+    if ((nread >= 64) &&
+        (hdr[0] == ELF_MAGIC0) && (hdr[1] == ELF_MAGIC1) &&
+        (hdr[2] == ELF_MAGIC2) && (hdr[3] == ELF_MAGIC3) &&
+        (hdr[4] == ELFCLASS64) && (hdr[5] == ELFDATA2LSB)) {
+        uint16 e_machine = load_le16 (hdr + 18);
+        t_uint64 e_entry = load_le64 (hdr + 24) & PA_MASK;
+        t_uint64 e_phoff = load_le64 (hdr + 32);
+        uint16 e_phentsize = load_le16 (hdr + 54);
+        uint16 e_phnum = load_le16 (hdr + 56);
+        uint16 ph;
+
+        if ((e_machine != EM_ALPHA) && (e_machine != EM_ALPHA_STD))
+            return SCPE_FMT;
+        if (e_phentsize < 56)
+            return SCPE_FMT;
+        for (ph = 0; ph < e_phnum; ph++) {
+            uint8 phdr[56];
+            uint32 p_type;
+            t_uint64 p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, seg_pa, b;
+
+            if (fseek (fileref, (long) (e_phoff + ((t_uint64) ph) * e_phentsize), SEEK_SET) != 0)
+                return SCPE_IOERR;
+            if (fread (phdr, 1, sizeof (phdr), fileref) != sizeof (phdr))
+                return SCPE_FMT;
+            p_type = load_le32 (phdr + 0);
+            if (p_type != PT_LOAD) continue;
+            p_offset = load_le64 (phdr + 8);
+            p_vaddr = load_le64 (phdr + 16);
+            p_paddr = load_le64 (phdr + 24);
+            p_filesz = load_le64 (phdr + 32);
+            p_memsz = load_le64 (phdr + 40);
+            seg_pa = (p_paddr? p_paddr: p_vaddr) & PA_MASK;
+            if (fseek (fileref, (long) p_offset, SEEK_SET) != 0)
+                return SCPE_IOERR;
+            for (b = 0; b < p_memsz; b++) {
+                int32 ch = 0;
+                if (b < p_filesz) {
+                    ch = getc (fileref);
+                    if (ch == EOF) return SCPE_FMT;
+                    }
+                if (!ADDR_IS_MEM (seg_pa + b)) return SCPE_NXM;
+                WritePB (seg_pa + b, (t_uint64) (ch & M8));
+                }
+            }
+        pal_srom_init (e_entry, MEMSIZE);
+        return SCPE_OK;
+        }
+
+    /* Check for DEC Alpha Firmware ROM header at 0x0 or 0x200 */
+    if (nread >= 0x20) {
+        uint32 hdr_off = M32;
+        if ((load_le32 (hdr + 0x00) == ALPHA_ROM_MAGIC0) &&
+            (load_le32 (hdr + 0x04) == ALPHA_ROM_MAGIC1))
+            hdr_off = 0x00;
+        else if ((nread >= 0x220) &&
+                 (load_le32 (hdr + 0x200) == ALPHA_ROM_MAGIC0) &&
+                 (load_le32 (hdr + 0x204) == ALPHA_ROM_MAGIC1))
+            hdr_off = 0x200;
+
+        if (hdr_off != M32) {
+            uint32 hsize = load_le32 (hdr + hdr_off + 0x08);
+            uint32 img_sz = load_le32 (hdr + hdr_off + 0x10);
+            t_uint64 dest_pa = load_le64 (hdr + hdr_off + 0x18) & PA_MASK;
+            uint32 b;
+
+            if ((hsize < ALPHA_ROM_HDR_MIN) || (hsize > ALPHA_ROM_HDR_MAX))
+                return SCPE_FMT;
+            if (fseek (fileref, (long) (hdr_off + hsize), SEEK_SET) != 0)
+                return SCPE_IOERR;
+            for (b = 0; b < img_sz; b++) {
+                i = getc (fileref);
+                if (i == EOF) return SCPE_FMT;
+                if (!ADDR_IS_MEM (dest_pa + b)) return SCPE_NXM;
+                WritePB (dest_pa + b, (t_uint64) (i & M8));
+                }
+            pal_srom_init (dest_pa, MEMSIZE);
+            return SCPE_OK;
+            }
+        }
+    fseek (fileref, 0, SEEK_SET);
+    }
+
+{
+t_uint64 start_pa = origin;
+uint32 init_srom = (pal_mode != 0) && (PC == 0);
 while ((i = getc (fileref)) != EOF) {                   /* read byte stream */
     if (sim_switches & SWMASK ('R')) {                  /* ROM? */
-        if (!rom_wr (origin, i, L_BYTE))
+        t_uint64 rom_pa = (origin >= ROMBASE)? origin: (ROMBASE + origin);
+        if ((rom_pa < ROMBASE) || (rom_pa >= (ROMBASE + ROMSIZE)))
+            return SCPE_NXM;
+        if (!rom_wr (rom_pa, i, L_BYTE))
             return SCPE_NXM;
         }
     else if (ADDR_IS_MEM (origin))                      /* valid memory? */
@@ -96,6 +219,12 @@ while ((i = getc (fileref)) != EOF) {                   /* read byte stream */
     else return SCPE_NXM;
     origin = origin + 1;
     }
+if (init_srom) {
+    if (sim_switches & SWMASK ('R'))
+        pal_srom_init ((start_pa >= ROMBASE)? start_pa: (ROMBASE + start_pa), MEMSIZE);
+    else pal_srom_init (start_pa, MEMSIZE);
+    }
+}
 return SCPE_OK;
 }
 

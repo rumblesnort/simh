@@ -1,0 +1,1351 @@
+; pal_vms.S: OpenVMS Alpha EV5/EV56 PALcode
+;
+; Copyright (c) 2026, Richard Fogle
+; SPDX-License-Identifier: BSD-3-Clause
+;
+; Redistribution and use in source and binary forms, with or without
+; modification, are permitted provided that the following conditions are met:
+;
+; 1. Redistributions of source code must retain the above copyright notice,
+;    this list of conditions and the following disclaimer.
+; 2. Redistributions in binary form must reproduce the above copyright notice,
+;    this list of conditions and the following disclaimer in the documentation
+;    and/or other materials provided with the distribution.
+; 3. Neither the name of the copyright holder nor the names of its
+;    contributors may be used to endorse or promote products derived from
+;    this software without specific prior written permission.
+;
+; THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+; AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+; IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+; ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+; LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+; CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+; SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+; INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+; CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+; ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+; POSSIBILITY OF SUCH DAMAGE.
+;
+; =============================================================================
+; Clean-Room Sources Cited:
+;   [AARM3]  Alpha Architecture Reference Manual, 3rd Ed. (EY-T132E-DP):
+;            - Part II-A, Ch. 2: OpenVMS CALL_PAL Instructions (0x00..0xAE)
+;            - Part II-A, Ch. 3: Memory Management, Virtual Translation, PROBE
+;            - Part II-A, Ch. 4: Process Structure (HWPCB, SWPCTX), ASTs
+;            - Part II-A, Ch. 5: Exceptions & Interrupts (PS, SCB, Stack Frames, REI)
+;   [EV5HRM] Alpha 21164/21164A Hardware Reference Manual (EC-QAEQB-TE):
+;            - Ch. 5: EV5 Hardware Trap Vectors & IBox/MBox IPRs
+;   [PALSDG] PALcode System Design Guide (EC-QFGLC-TE):
+;            - Ch. 5-7: OpenVMS PALcode flows & atomic queue ops (HW_LD_L/HW_ST_C)
+; =============================================================================
+
+    .align 14                           ; 16 KB alignment required by EV5 PAL_BASE
+PAL_VMS_BASE:
+
+; -----------------------------------------------------------------------------
+; Hardware Trap & Interrupt Entry Vectors (0x0000..0x0580)
+; Source: [EV5HRM] Table 5-3; [AARM3] Part II-A Ch. 5
+; -----------------------------------------------------------------------------
+    .org PAL_VMS_BASE + PALO_RESET
+    BR      r31, con_reset
+
+    .org PAL_VMS_BASE + PALO_IACV
+    BR      r31, vms_iaccv_handler
+
+    .org PAL_VMS_BASE + PALO_INTR
+    BR      r31, vms_intr_handler
+
+    .org PAL_VMS_BASE + PALO_ITBM
+    BR      r31, vms_itbm_handler
+
+    .org PAL_VMS_BASE + PALO_DTBM
+    BR      r31, vms_dtbm_handler
+
+    .org PAL_VMS_BASE + PALO_DTBM_D
+    BR      r31, vms_dtbm_handler
+
+    .org PAL_VMS_BASE + PALO_ALGN
+    BR      r31, vms_algn_handler
+
+    .org PAL_VMS_BASE + PALO_DFLT
+    BR      r31, vms_dflt_handler
+
+    .org PAL_VMS_BASE + PALO_MCHK
+    LDA     r8, SCB_MCHK(r31)
+    MOV     31, r9
+    BR      r31, vms_post_scb_kernel
+
+    .org PAL_VMS_BASE + PALO_RSVI
+    LDA     r8, SCB_RSVI(r31)
+    BR      r31, vms_post_scb_same_ipl
+
+    .org PAL_VMS_BASE + PALO_TRAP
+    HW_MFPR r4, EV5_EXC_SUM
+    HW_MFPR r5, EV5_EXC_MASK
+    HW_MTPR r31, EV5_EXC_SUM
+    LDA     r8, SCB_ARITH(r31)
+    BR      r31, vms_post_scb_same_ipl
+
+    .org PAL_VMS_BASE + PALO_FDIS
+    LDA     r8, SCB_FDIS(r31)
+    BR      r31, vms_post_scb_same_ipl
+
+; -----------------------------------------------------------------------------
+; Out-of-line VMS PAL Core Helpers (0x0600..0x1FFF)
+; Source: [AARM3] Part II-A Ch. 2-5
+; -----------------------------------------------------------------------------
+    .org PAL_VMS_BASE + 0x0600
+
+; Push 64-byte OpenVMS Exception Stack Frame (R2..R7, PC, PS) onto target mode stack
+; Inputs:
+;   r8  = SCB vector offset (byte offset from PT_SCBB)
+;   r9  = Target new IPL (0..31)
+;   r10 = Target new Mode (0=K, 1=E, 2=S, 3=U)
+; Preserves R2..R7 via stack frame before vectoring cleanly to SCB[r8].
+vms_post_scb_full:
+    ; Preserve inputs & EXC_ADDR in OSF-reserved PALtemps (unused in VMS mode)
+    ; so nested DTB misses on virtual stack frame writes cannot clobber them.
+    HW_MTPR r8, PT_ENT_UNA              ; SCB offset
+    HW_MTPR r9, PT_ENT_IF               ; Target IPL
+    HW_MTPR r10, PT_ENT_SYS             ; Target mode
+    HW_MFPR r13, EV5_EXC_ADDR
+    BIC     r13, 3, r13
+    HW_MTPR r13, PT_ENT_MM              ; Caller PC
+
+    HW_MFPR r11, PT_PS                  ; r11 = old PS
+    SRL     r11, 3, r12
+    AND     r12, 3, r12                 ; r12 = old mode (0..3)
+    ; Save old stack pointer if changing modes (r12 != r10)
+    CMPEQ   r12, r10, r13
+    BNE     r13, 5f
+    CMPEQ   r12, 0, r13
+    BNE     r13, 1f
+    CMPEQ   r12, 1, r13
+    BNE     r13, 2f
+    CMPEQ   r12, 2, r13
+    BNE     r13, 3f
+    HW_MTPR sp, PT_USP
+    BR      r31, 4f
+1:  HW_MTPR sp, PT_KSP
+    BR      r31, 4f
+2:  HW_MTPR sp, PT_ESP
+    BR      r31, 4f
+3:  HW_MTPR sp, PT_SSP
+4:  ; Load SP for target mode (r10)
+    CMPEQ   r10, 0, r13
+    BNE     r13, 11f
+    CMPEQ   r10, 1, r13
+    BNE     r13, 12f
+    CMPEQ   r10, 2, r13
+    BNE     r13, 13f
+    HW_MFPR sp, PT_USP
+    BR      r31, 5f
+11: HW_MFPR sp, PT_KSP
+    BR      r31, 5f
+12: HW_MFPR sp, PT_ESP
+    BR      r31, 5f
+13: HW_MFPR sp, PT_SSP
+5:
+    ; Set target hardware mode BEFORE writing to target stack, and save align
+    SLL     r10, 3, r13
+    HW_MTPR r13, EV5_ICM
+    HW_MTPR r13, EV5_DTB_CM
+    AND     sp, 0x3F, r12               ; align offset bytes
+    HW_MTPR r12, PT_ENT_INT
+    BIC     sp, 0x3F, sp
+    LDA     sp, -VMS_FRAME_SIZE(sp)
+    HW_ST/Q r2, VMS_FRM_R2(sp)
+    HW_ST/Q r3, VMS_FRM_R3(sp)
+    HW_ST/Q r4, VMS_FRM_R4(sp)
+    HW_ST/Q r5, VMS_FRM_R5(sp)
+    HW_ST/Q r6, VMS_FRM_R6(sp)
+    HW_ST/Q r7, VMS_FRM_R7(sp)
+    ; Now sp page is guaranteed in DTB: store saved PC & old PS, then reload regs
+    HW_MFPR r13, PT_ENT_MM
+    HW_ST/Q r13, VMS_FRM_PC(sp)
+    HW_MFPR r11, PT_PS
+    HW_ST/Q r11, VMS_FRM_PS(sp)         ; old PS saved in frame
+    HW_MFPR r8, PT_ENT_UNA
+    HW_MFPR r9, PT_ENT_IF
+    HW_MFPR r10, PT_ENT_SYS
+    HW_MFPR r12, PT_ENT_INT
+    ; Build new PS = (align << 56) | (new_ipl << 8) | (new_mode << 3)
+    SLL     r12, 56, r12
+    SLL     r9, 8, r13
+    BIS     r12, r13, r12
+    SLL     r10, 3, r13
+    BIS     r12, r13, r12
+    HW_MTPR r12, PT_PS
+    HW_MTPR r9, EV5_IPL
+    ; Read SCB entry at PT_SCBB + r8: Q0 = handler PC, Q1 = software parameter -> r2
+    HW_MFPR r11, PT_SCBB
+    ADDQ    r11, r8, r11
+    HW_LD/VQ r12, 0(r11)                ; Vector PC
+    HW_LD/VQ r3, 8(r11)                 ; Vector parameter -> R3 per VMS SCB spec
+    BIC     r12, 3, r12
+    HW_MTPR r12, EV5_EXC_ADDR
+    HW_REI
+
+vms_post_scb_kernel:
+    MOV     0, r10                      ; Kernel mode
+    BR      r31, vms_post_scb_full
+
+vms_post_scb_same_ipl:
+    HW_MFPR r9, PT_PS
+    SRL     r9, 8, r9
+    AND     r9, 0x1F, r9
+    MOV     0, r10
+    BR      r31, vms_post_scb_full
+
+; OpenVMS REI (0x92): Return from Exception or Interrupt ([AARM3] Part II-A Sec. 5.5)
+vms_rei_handler:
+    HW_LD/Q r2, VMS_FRM_R2(sp)
+    HW_LD/Q r3, VMS_FRM_R3(sp)
+    HW_LD/Q r4, VMS_FRM_R4(sp)
+    HW_LD/Q r5, VMS_FRM_R5(sp)
+    HW_LD/Q r6, VMS_FRM_R6(sp)
+    HW_LD/Q r7, VMS_FRM_R7(sp)
+    HW_LD/Q r8, VMS_FRM_PC(sp)          ; saved PC
+    HW_LD/Q r9, VMS_FRM_PS(sp)          ; target PS
+    LDA     sp, VMS_FRAME_SIZE(sp)
+    SRL     r9, 56, r10
+    AND     r10, 0x3F, r10
+    ADDQ    sp, r10, sp                 ; undo PS<SPA> pre-alignment
+    ; Determine current mode & target mode
+    HW_MFPR r11, PT_PS
+    SRL     r11, 3, r11
+    AND     r11, 3, r11                 ; cur_mode
+    SRL     r9, 3, r12
+    AND     r12, 3, r12                 ; new_mode
+    CMPEQ   r11, r12, r13
+    BNE     r13, 5f
+    ; Save current SP, load new SP
+    CMPEQ   r11, 0, r13
+    BNE     r13, 1f
+    CMPEQ   r11, 1, r13
+    BNE     r13, 2f
+    CMPEQ   r11, 2, r13
+    BNE     r13, 3f
+    HW_MTPR sp, PT_USP
+    BR      r31, 4f
+1:  HW_MTPR sp, PT_KSP
+    BR      r31, 4f
+2:  HW_MTPR sp, PT_ESP
+    BR      r31, 4f
+3:  HW_MTPR sp, PT_SSP
+4:
+    CMPEQ   r12, 0, r13
+    BNE     r13, 11f
+    CMPEQ   r12, 1, r13
+    BNE     r13, 12f
+    CMPEQ   r12, 2, r13
+    BNE     r13, 13f
+    HW_MFPR sp, PT_USP
+    BR      r31, 5f
+11: HW_MFPR sp, PT_KSP
+    BR      r31, 5f
+12: HW_MFPR sp, PT_ESP
+    BR      r31, 5f
+13: HW_MFPR sp, PT_SSP
+5:
+    ; Restore new PS, IPL, ICM, DTB_CM
+    LI      r10, 0x3F
+    SLL     r10, 56, r10
+    BIC     r9, r10, r9                 ; clear PS<SPA> in restored PS
+    HW_MTPR r9, PT_PS
+    SRL     r9, 8, r10
+    AND     r10, 0x1F, r10
+    HW_MTPR r10, EV5_IPL
+    SLL     r12, 3, r13
+    HW_MTPR r13, EV5_ICM
+    HW_MTPR r13, EV5_DTB_CM
+    BIC     r8, 3, r8
+    HW_MTPR r8, EV5_EXC_ADDR
+    HW_REI
+
+; OpenVMS Trap / Fault / Interrupt Handlers
+vms_iaccv_handler:
+    HW_MFPR r4, EV5_EXC_ADDR
+    BIC     r4, 3, r4                   ; r4 = faulting VA
+    MOV     1, r5                       ; r5 = -1? No, ACV MMW execute
+    LDA     r8, SCB_ACV(r31)
+    BR      r31, vms_post_scb_same_ipl
+
+vms_algn_handler:
+    HW_MFPR r4, EV5_VA
+    HW_MFPR r5, EV5_MM_STAT
+    AND     r5, 1, r5
+    LDA     r8, SCB_ALIGN(r31)
+    BR      r31, vms_post_scb_same_ipl
+
+vms_dflt_handler:
+    HW_MFPR r4, EV5_VA
+    HW_MFPR r11, EV5_MM_STAT
+    AND     r11, 1, r5                  ; r5 = write flag
+    AND     r11, (1 << MM_STAT_ACV_V), r12
+    BNE     r12, 1f
+    AND     r11, (1 << MM_STAT_FOR_V), r12
+    BNE     r12, 2f
+    AND     r11, (1 << MM_STAT_FOW_V), r12
+    BNE     r12, 3f
+    LDA     r8, SCB_TNV(r31)
+    BR      r31, vms_post_scb_same_ipl
+1:  LDA     r8, SCB_ACV(r31)
+    BR      r31, vms_post_scb_same_ipl
+2:  LDA     r8, SCB_FOR(r31)
+    BR      r31, vms_post_scb_same_ipl
+3:  LDA     r8, SCB_FOW(r31)
+    BR      r31, vms_post_scb_same_ipl
+
+vms_intr_handler:
+    HW_MFPR r9, EV5_INTID               ; r9 = highest pending IPL
+    LI      r8, 0x00000003C8000000
+    HW_MTPR r8, EV5_HWINT_CLR
+    CMPEQ   r9, 2, r8
+    BNE     r8, 10f                     ; AST interrupt
+    CMPEQ   r9, 22, r8
+    BNE     r8, 11f                     ; Interval Clock
+    CMPULT  r9, 16, r8
+    BNE     r8, 12f                     ; Software interrupt (SISR 1..15)
+    LDA     r8, SCB_IO(r31)
+    BR      r31, vms_post_scb_kernel
+10: ; Deliver AST for highest enabled pending mode -> SCB 0x240 + 0x10*mode
+    HW_MFPR r10, EV5_ASTRR
+    HW_MFPR r11, EV5_ASTEN
+    AND     r10, r11, r10
+    AND     r10, 1, r12
+    BNE     r12, 20f
+    AND     r10, 2, r12
+    BNE     r12, 21f
+    AND     r10, 4, r12
+    BNE     r12, 22f
+    LDA     r8, SCB_UAST(r31)
+    BR      r31, vms_post_scb_kernel
+20: LDA     r8, SCB_KAST(r31)
+    BR      r31, vms_post_scb_kernel
+21: LDA     r8, SCB_EAST(r31)
+    BR      r31, vms_post_scb_kernel
+22: LDA     r8, SCB_SAST(r31)
+    BR      r31, vms_post_scb_kernel
+11: LDA     r8, SCB_CLOCK(r31)
+    BR      r31, vms_post_scb_kernel
+12: ; Software interrupt vector = SCB_SISR0 (0x500) + ipl*16
+    SLL     r9, 4, r8
+    LDA     r10, SCB_SISR0(r31)
+    ADDQ    r8, r10, r8
+    ; Clear pending bit in SIRR
+    MOV     1, r10
+    SLL     r10, r9, r10
+    SLL     r10, 4, r10
+    HW_MFPR r11, EV5_SIRR
+    BIC     r11, r10, r11
+    HW_MTPR r11, EV5_SIRR
+    BR      r31, vms_post_scb_kernel
+
+vms_itbm_handler:
+    HW_MFPR r8, EV5_EXC_ADDR
+    BIC     r8, 3, r8
+    SRL     r8, 41, r9
+    AND     r9, 3, r9
+    CMPEQ   r9, 2, r10
+    BNE     r10, 8f
+    HW_MFPR r11, PT_VMS_PTBR
+    BEQ     r11, 9f
+    SLL     r8, 21, r9
+    SRL     r9, 54, r9
+    S8ADDQ  r9, r11, r10
+    HW_LD/VQ r12, 0(r10)
+    BLBC    r12, 9f
+    SRL     r12, 32, r12
+    SLL     r12, 13, r11
+    SLL     r8, 31, r9
+    SRL     r9, 54, r9
+    S8ADDQ  r9, r11, r10
+    HW_LD/VQ r12, 0(r10)
+    BLBC    r12, 9f
+    SRL     r12, 32, r12
+    SLL     r12, 13, r11
+    SLL     r8, 41, r9
+    SRL     r9, 54, r9
+    S8ADDQ  r9, r11, r10
+    HW_LD/VQ r12, 0(r10)
+    BLBC    r12, 9f
+    HW_MTPR r8, EV5_ITB_TAG
+    HW_MTPR r12, EV5_ITB_PTE
+    HW_REI
+8:
+    ZAPNOT  r8, 0x1F, r9
+    SRL     r9, 13, r9
+    SLL     r9, 32, r9
+    LI      r10, 0x1111
+    BIS     r9, r10, r12
+    HW_MTPR r8, EV5_ITB_TAG
+    HW_MTPR r12, EV5_ITB_PTE
+    HW_REI
+9:
+    MOV     r8, r4
+    MOV     0, r5
+    LDA     r8, SCB_TNV(r31)
+    BR      r31, vms_post_scb_same_ipl
+
+vms_dtbm_handler:
+    HW_MFPR r8, EV5_VA
+    HW_MFPR r11, PT_VMS_PTBR
+    BEQ     r11, 9f
+    SLL     r8, 21, r9
+    SRL     r9, 54, r9
+    S8ADDQ  r9, r11, r10
+    HW_LD/VQ r12, 0(r10)
+    BLBC    r12, 9f
+    SRL     r12, 32, r12
+    SLL     r12, 13, r11
+    SLL     r8, 31, r9
+    SRL     r9, 54, r9
+    S8ADDQ  r9, r11, r10
+    HW_LD/VQ r12, 0(r10)
+    BLBC    r12, 9f
+    SRL     r12, 32, r12
+    SLL     r12, 13, r11
+    SLL     r8, 41, r9
+    SRL     r9, 54, r9
+    S8ADDQ  r9, r11, r10
+    HW_LD/VQ r12, 0(r10)
+    BLBC    r12, 9f
+    HW_MTPR r12, EV5_DTB_PTE
+    HW_MTPR r8, EV5_DTB_TAG
+    HW_REI
+9:
+    MOV     r8, r4
+    HW_MFPR r5, EV5_MM_STAT
+    AND     r5, 1, r5
+    LDA     r8, SCB_TNV(r31)
+    BR      r31, vms_post_scb_same_ipl
+
+; -----------------------------------------------------------------------------
+; OpenVMS Privileged CALL_PAL Table (0x2000..0x2FC0)
+; Source: [AARM3] Part II-A Ch. 2 & Ch. 4
+; -----------------------------------------------------------------------------
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x00 << 6)
+    BR      r31, _srm_halt_to_prompt     ; 0x00 HALT
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x01 << 6)
+    MB                                   ; 0x01 CFLUSH
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x02 << 6)
+    MB                                   ; 0x02 DRAINA
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x03 << 6)
+    ; 0x03 LDQP: r0 = *(uint64 *)a0 (physical quadword load)
+    BIC     a0, 7, r8
+    HW_LD/VQ v0, 0(r8)
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x04 << 6)
+    ; 0x04 STQP: *(uint64 *)a0 = a1 (physical quadword store)
+    BIC     a0, 7, r8
+    HW_ST/VQ a1, 0(r8)
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x05 << 6)
+    BR      r31, vms_swpctx_handler      ; 0x05 SWPCTX
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x06 << 6)
+    HW_MFPR v0, EV5_DTB_ASN              ; 0x06 MFPR_ASN
+    SRL     v0, 57, v0
+    AND     v0, 0x7F, v0
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x07 << 6)
+    BR      r31, vms_mtpr_asten_handler  ; 0x07 MTPR_ASTEN
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x08 << 6)
+    BR      r31, vms_mtpr_astsr_handler  ; 0x08 MTPR_ASTSR
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x09 << 6)
+    BR      r31, _srm_cserve_dispatch    ; 0x09 CSERVE
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x0A << 6)
+    BR      r31, con_swppal_exec         ; 0x0A SWPPAL
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x0B << 6)
+    HW_MFPR v0, EV5_ICSR                 ; 0x0B MFPR_FEN
+    SRL     v0, ICSR_FPE_V, v0
+    AND     v0, 1, v0
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x0C << 6)
+    AND     a0, 1, r8                    ; 0x0C MTPR_FEN
+    SLL     r8, ICSR_FPE_V, r8
+    HW_MFPR r9, EV5_ICSR
+    LI      r10, (1 << ICSR_FPE_V)
+    BIC     r9, r10, r9
+    BIS     r9, r8, r9
+    HW_MTPR r9, EV5_ICSR
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x0D << 6)
+    HW_REI                               ; 0x0D MTPR_IPIR (UP no-op)
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x0E << 6)
+    HW_MFPR v0, PT_PS                    ; 0x0E MFPR_IPL
+    SRL     v0, 8, v0
+    AND     v0, 0x1F, v0
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x0F << 6)
+    BR      r31, vms_mtpr_ipl_handler    ; 0x0F MTPR_IPL
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x10 << 6)
+    HW_MFPR v0, PT_MCES                  ; 0x10 MFPR_MCES
+    AND     v0, 0x1F, v0
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x11 << 6)
+    HW_MFPR r8, PT_MCES                  ; 0x11 MTPR_MCES
+    AND     a0, 7, r9
+    BIC     r8, r9, r8
+    AND     a0, 0x18, r9
+    BIS     r8, r9, r8
+    HW_MTPR r8, PT_MCES
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x12 << 6)
+    HW_MFPR v0, PT_PCBB                  ; 0x12 MFPR_PCBB
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x13 << 6)
+    HW_MFPR v0, PT_SYSVAL                ; 0x13 MFPR_PRBR
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x14 << 6)
+    HW_MTPR a0, PT_SYSVAL                ; 0x14 MTPR_PRBR
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x15 << 6)
+    HW_MFPR v0, PT_VMS_PTBR              ; 0x15 MFPR_PTBR (PFN)
+    SRL     v0, 13, v0
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x16 << 6)
+    HW_MFPR v0, PT_SCBB                  ; 0x16 MFPR_SCBB (PFN)
+    SRL     v0, 13, v0
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x17 << 6)
+    SLL     a0, 13, r8                   ; 0x17 MTPR_SCBB (PFN -> byte PA)
+    HW_MTPR r8, PT_SCBB
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x18 << 6)
+    AND     a0, 0xF, r8                  ; 0x18 MTPR_SIRR (level 1..15)
+    BEQ     r8, 1f
+    MOV     1, r9
+    SLL     r9, r8, r9
+    SLL     r9, 4, r9
+    HW_MFPR r10, EV5_SIRR
+    BIS     r10, r9, r10
+    HW_MTPR r10, EV5_SIRR
+1:  HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x19 << 6)
+    HW_MFPR v0, EV5_SIRR                 ; 0x19 MFPR_SISR
+    SRL     v0, 4, v0
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x1A << 6)
+    MOV     1, v0                        ; 0x1A MFPR_TBCHK
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x1B << 6)
+    HW_MTPR r31, EV5_ITB_IA              ; 0x1B MTPR_TBIA
+    HW_MTPR r31, EV5_DTB_IA
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x1C << 6)
+    HW_MTPR r31, EV5_ITB_IAP             ; 0x1C MTPR_TBIAP
+    HW_MTPR r31, EV5_DTB_IAP
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x1D << 6)
+    HW_MTPR a0, EV5_ITB_IS               ; 0x1D MTPR_TBIS
+    HW_MTPR a0, EV5_DTB_IS
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x1E << 6)
+    HW_MFPR v0, PT_ESP                   ; 0x1E MFPR_ESP
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x1F << 6)
+    HW_MTPR a0, PT_ESP                   ; 0x1F MTPR_ESP
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x20 << 6)
+    HW_MFPR v0, PT_SSP                   ; 0x20 MFPR_SSP
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x21 << 6)
+    HW_MTPR a0, PT_SSP                   ; 0x21 MTPR_SSP
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x22 << 6)
+    HW_MFPR v0, PT_USP                   ; 0x22 MFPR_USP
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x23 << 6)
+    HW_MTPR a0, PT_USP                   ; 0x23 MTPR_USP
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x24 << 6)
+    HW_MTPR a0, EV5_DTB_IS               ; 0x24 MTPR_TBISD
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x25 << 6)
+    HW_MTPR a0, EV5_ITB_IS               ; 0x25 MTPR_TBISI
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x26 << 6)
+    HW_MFPR v0, EV5_ASTEN                ; 0x26 MFPR_ASTEN
+    AND     v0, 0xF, v0
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x27 << 6)
+    HW_MFPR v0, EV5_ASTRR                ; 0x27 MFPR_ASTSR
+    AND     v0, 0xF, v0
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x29 << 6)
+    HW_MFPR v0, EV5_MVPTBR               ; 0x29 MFPR_VTBR
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x2A << 6)
+    HW_MTPR a0, EV5_IVPTBR               ; 0x2A MTPR_VTBR
+    HW_MTPR a0, EV5_MVPTBR
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x2B << 6)
+    HW_MTPR a0, EV5_PMCTR                ; 0x2B MTPR_PERFMON
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x2E << 6)
+    HW_MTPR a0, PT_SCRATCH               ; 0x2E MTPR_DATFX
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x30 << 6)
+    HW_MFPR v0, PT_VIRBND                ; 0x30 MFPR_VIRBND
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x31 << 6)
+    HW_MTPR a0, PT_VIRBND                ; 0x31 MTPR_VIRBND
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x32 << 6)
+    HW_MFPR v0, PT_SYSPTBR               ; 0x32 MFPR_SYSPTBR
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x33 << 6)
+    HW_MTPR a0, PT_SYSPTBR               ; 0x33 MTPR_SYSPTBR
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x3E << 6)
+    MOV     0, v0                        ; 0x3E WTINT
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLPR + (0x3F << 6)
+    HW_MFPR v0, PT_WHAMI                 ; 0x3F MFPR_WHAMI
+    HW_REI
+
+; -----------------------------------------------------------------------------
+; OpenVMS Unprivileged CALL_PAL Table (0x3000..0x3FC0)
+; Source: [AARM3] Part II-A Ch. 2 & Ch. 5
+; -----------------------------------------------------------------------------
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x00 << 6)
+    LDA     r8, SCB_BPT(r31)             ; 0x80 BPT
+    BR      r31, vms_post_scb_same_ipl
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x01 << 6)
+    LDA     r8, SCB_BUG(r31)             ; 0x81 BUGCHK
+    BR      r31, vms_post_scb_same_ipl
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x02 << 6)
+    LDA     r8, SCB_CHME(r31)            ; 0x82 CHME
+    MOV     1, r10
+    BR      r31, vms_chm_dispatch
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x03 << 6)
+    LDA     r8, SCB_CHMK(r31)            ; 0x83 CHMK
+    MOV     0, r10
+    BR      r31, vms_chm_dispatch
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x04 << 6)
+    LDA     r8, SCB_CHMS(r31)            ; 0x84 CHMS
+    MOV     2, r10
+    BR      r31, vms_chm_dispatch
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x05 << 6)
+    LDA     r8, SCB_CHMU(r31)            ; 0x85 CHMU
+    MOV     3, r10
+    BR      r31, vms_chm_dispatch
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x06 << 6)
+    MB                                   ; 0x86 IMB
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x07 << 6)
+    BR      r31, vms_insqhil_handler     ; 0x87 INSQHIL
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x08 << 6)
+    BR      r31, vms_insqtil_handler     ; 0x88 INSQTIL
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x09 << 6)
+    BR      r31, vms_insqhiq_handler     ; 0x89 INSQHIQ
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x0A << 6)
+    BR      r31, vms_insqtiq_handler     ; 0x8A INSQTIQ
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x0B << 6)
+    BR      r31, vms_insquel_handler     ; 0x8B INSQUEL
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x0C << 6)
+    BR      r31, vms_insqueq_handler     ; 0x8C INSQUEQ
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x0D << 6)
+    BR      r31, vms_insqueld_handler    ; 0x8D INSQUELD
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x0E << 6)
+    BR      r31, vms_insqueqd_handler    ; 0x8E INSQUEQD
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x0F << 6)
+    MOV     0, r8                        ; 0x8F PROBER (read check)
+    BR      r31, vms_probe_handler
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x10 << 6)
+    MOV     1, r8                        ; 0x90 PROBEW (write check)
+    BR      r31, vms_probe_handler
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x11 << 6)
+    HW_MFPR v0, PT_PS                    ; 0x91 RD_PS
+    AND     v0, 0xFF, v0
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x12 << 6)
+    BR      r31, vms_rei_handler         ; 0x92 REI
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x13 << 6)
+    BR      r31, vms_remqhil_handler     ; 0x93 REMQHIL
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x14 << 6)
+    BR      r31, vms_remqtil_handler     ; 0x94 REMQTIL
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x15 << 6)
+    BR      r31, vms_remqhiq_handler     ; 0x95 REMQHIQ
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x16 << 6)
+    BR      r31, vms_remqtiq_handler     ; 0x96 REMQTIQ
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x17 << 6)
+    BR      r31, vms_remquel_handler     ; 0x97 REMQUEL
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x18 << 6)
+    BR      r31, vms_remqueq_handler     ; 0x98 REMQUEQ
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x19 << 6)
+    BR      r31, vms_remqueld_handler    ; 0x99 REMQUELD
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x1A << 6)
+    BR      r31, vms_remqueqd_handler    ; 0x9A REMQUEQD
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x1B << 6)
+    BR      r31, vms_swasten_handler     ; 0x9B SWASTEN
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x1C << 6)
+    HW_MFPR r8, PT_PS                    ; 0x9C WR_PS_SW
+    BIC     r8, 3, r8
+    AND     a0, 3, r9
+    BIS     r8, r9, r8
+    HW_MTPR r8, PT_PS
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x1D << 6)
+    RPCC    v0                           ; 0x9D RSCC
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x1E << 6)
+    HW_MFPR v0, PT_UNIQUE                ; 0x9E RD_UNQ
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x1F << 6)
+    HW_MTPR a0, PT_UNIQUE                ; 0x9F WR_UNQ
+    HW_REI
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x20 << 6)
+    BR      r31, vms_amovrr_handler      ; 0xA0 AMOVRR
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x21 << 6)
+    BR      r31, vms_amovrm_handler      ; 0xA1 AMOVRM
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x22 << 6)
+    BR      r31, vms_insqhil_handler     ; 0xA2 INSQHILR
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x23 << 6)
+    BR      r31, vms_insqtil_handler     ; 0xA3 INSQTILR
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x24 << 6)
+    BR      r31, vms_insqhiq_handler     ; 0xA4 INSQHIQR
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x25 << 6)
+    BR      r31, vms_insqtiq_handler     ; 0xA5 INSQTIQR
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x26 << 6)
+    BR      r31, vms_remqhil_handler     ; 0xA6 REMQHILR
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x27 << 6)
+    BR      r31, vms_remqtil_handler     ; 0xA7 REMQTILR
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x28 << 6)
+    BR      r31, vms_remqhiq_handler     ; 0xA8 REMQHIQR
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x29 << 6)
+    BR      r31, vms_remqtiq_handler     ; 0xA9 REMQTIQR
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x2A << 6)
+    LDA     r8, SCB_GENTRAP(r31)         ; 0xAA GENTRAP
+    BR      r31, vms_post_scb_same_ipl
+
+    .org PAL_VMS_BASE + PALO_CALLUNPR + (0x2E << 6)
+    HW_MFPR r8, EV5_ICSR                 ; 0xAE CLRFEN
+    LI      r9, (1 << ICSR_FPE_V)
+    BIC     r8, r9, r8
+    HW_MTPR r8, EV5_ICSR
+    HW_REI
+
+    .org PAL_VMS_BASE + 0x4000
+; -----------------------------------------------------------------------------
+; Extended OpenVMS PAL Subroutines (immediately following 16KB table)
+; Source: [AARM3] Part II-A Ch. 2-5
+; -----------------------------------------------------------------------------
+vms_chm_dispatch:
+    ; Target mode = min(cur_mode, r10); keep current IPL
+    HW_MFPR r9, PT_PS
+    SRL     r9, 3, r11
+    AND     r11, 3, r11
+    CMPULT  r11, r10, r12
+    CMOVNE  r12, r11, r10               ; r10 = most privileged of cur_mode, req_mode
+    SRL     r9, 8, r9
+    AND     r9, 0x1F, r9                ; keep IPL
+    BR      r31, vms_post_scb_full
+
+vms_mtpr_ipl_handler:
+    HW_MFPR r8, PT_PS
+    SRL     r8, 8, v0
+    AND     v0, 0x1F, v0                ; Return old IPL in v0
+    LI      r9, (0x1F << 8)
+    BIC     r8, r9, r8
+    AND     a0, 0x1F, r10
+    SLL     r10, 8, r9
+    BIS     r8, r9, r8
+    HW_MTPR r8, PT_PS
+    HW_MTPR r10, EV5_IPL
+    HW_REI
+
+vms_mtpr_asten_handler:
+    ; [AARM3] Part II-A Sec. 4.3: a0<3:0> sets bits, a0<7:4> clears bits
+    HW_MFPR r8, EV5_ASTEN
+    AND     r8, 0xF, v0
+    AND     a0, 0xF, r9
+    BIS     r8, r9, r8
+    SRL     a0, 4, r9
+    AND     r9, 0xF, r9
+    BIC     r8, r9, r8
+    AND     r8, 0xF, r8
+    HW_MTPR r8, EV5_ASTEN
+    HW_REI
+
+vms_mtpr_astsr_handler:
+    HW_MFPR r8, EV5_ASTRR
+    AND     r8, 0xF, v0
+    AND     a0, 0xF, r9
+    BIS     r8, r9, r8
+    SRL     a0, 4, r9
+    AND     r9, 0xF, r9
+    BIC     r8, r9, r8
+    AND     r8, 0xF, r8
+    HW_MTPR r8, EV5_ASTRR
+    HW_REI
+
+vms_swasten_handler:
+    ; Swap AST enable bit for current mode: a0<0> = new state, returns old bit in v0
+    HW_MFPR r8, PT_PS
+    SRL     r8, 3, r9
+    AND     r9, 3, r9                   ; current mode (0..3)
+    HW_MFPR r10, EV5_ASTEN
+    SRL     r10, r9, v0
+    AND     v0, 1, v0
+    MOV     1, r11
+    SLL     r11, r9, r11
+    BIC     r10, r11, r10
+    AND     a0, 1, r12
+    SLL     r12, r9, r12
+    BIS     r10, r12, r10
+    HW_MTPR r10, EV5_ASTEN
+    HW_REI
+
+; OpenVMS SWPCTX (0x05): Save old VMS HWPCB and load new VMS HWPCB at a0
+; Source: [AARM3] Part II-A Sec. 4.1
+vms_swpctx_handler:
+    HW_MFPR r8, PT_PCBB
+    BEQ     r8, 1f
+    HW_ST/VQ sp, VMS_PCB_KSP(r8)
+    HW_MFPR r9, PT_ESP
+    HW_ST/VQ r9, VMS_PCB_ESP(r8)
+    HW_MFPR r9, PT_SSP
+    HW_ST/VQ r9, VMS_PCB_SSP(r8)
+    HW_MFPR r9, PT_USP
+    HW_ST/VQ r9, VMS_PCB_USP(r8)
+    HW_MFPR r9, EV5_ASTRR
+    HW_MFPR r10, EV5_ASTEN
+    SLL     r10, 4, r10
+    BIS     r9, r10, r9
+    HW_ST/VQ r9, VMS_PCB_ASTSR_EN(r8)
+    HW_MFPR r9, PT_UNIQUE
+    HW_ST/VQ r9, VMS_PCB_UNQ(r8)
+    RPCC    r9
+    HW_ST/VQ r9, VMS_PCB_CC(r8)
+1:
+    HW_MTPR a0, PT_PCBB
+    HW_LD/VQ sp, VMS_PCB_KSP(a0)
+    HW_MTPR sp, PT_KSP
+    HW_LD/VQ r9, VMS_PCB_ESP(a0)
+    HW_MTPR r9, PT_ESP
+    HW_LD/VQ r9, VMS_PCB_SSP(a0)
+    HW_MTPR r9, PT_SSP
+    HW_LD/VQ r9, VMS_PCB_USP(a0)
+    HW_MTPR r9, PT_USP
+    HW_LD/VQ r9, VMS_PCB_PTBR(a0)
+    SLL     r9, 13, r9
+    HW_MTPR r9, PT_VMS_PTBR
+    HW_LD/VQ r9, VMS_PCB_ASN(a0)
+    AND     r9, 0x7F, r9
+    SLL     r9, 4, r10
+    HW_MTPR r10, EV5_ITB_ASN
+    SLL     r9, 57, r10
+    HW_MTPR r10, EV5_DTB_ASN
+    HW_LD/VQ r9, VMS_PCB_ASTSR_EN(a0)
+    AND     r9, 0xF, r10
+    HW_MTPR r10, EV5_ASTRR
+    SRL     r9, 4, r10
+    AND     r10, 0xF, r10
+    HW_MTPR r10, EV5_ASTEN
+    HW_LD/VQ r9, VMS_PCB_FEN(a0)
+    AND     r9, 1, r10
+    SLL     r10, ICSR_FPE_V, r10
+    HW_MFPR r11, EV5_ICSR
+    LI      r12, (1 << ICSR_FPE_V)
+    BIC     r11, r12, r11
+    BIS     r11, r10, r11
+    HW_MTPR r11, EV5_ICSR
+    HW_LD/VQ r9, VMS_PCB_UNQ(a0)
+    HW_MTPR r9, PT_UNIQUE
+    HW_REI
+
+; PROBER / PROBEW ([AARM3] Part II-A Sec. 3.4):
+; a0 = base VA, a1 = offset, a2 = access mode (max of caller mode & a2<1:0>)
+; r8 = 0 for PROBER, 1 for PROBEW -> returns 1 if accessible, 0 otherwise
+vms_probe_handler:
+    HW_MFPR r9, PT_PS
+    SRL     r9, 3, r9
+    AND     r9, 3, r9                   ; caller mode
+    AND     a2, 3, r10
+    CMPULT  r9, r10, r11
+    CMOVNE  r11, r10, r9                ; eff_mode = max_unpriv(caller, a2)
+    ; Check base VA and end VA = a0 + sext(a1)
+    ADDL    a1, 0, r10
+    ADDQ    a0, r10, r10                ; end VA (r10)
+    ; Walk L1/L2/L3 for base (r11=a0) then end (r11=r10) via subroutine
+    MOV     a0, r12
+    BSR     r14, vms_probe_single_va
+    BEQ     v0, 9f
+    MOV     r10, r12
+    BSR     r14, vms_probe_single_va
+    HW_REI
+9:  MOV     0, v0
+    HW_REI
+
+vms_probe_single_va:
+    ; Input: r12 = VA, r9 = mode (0..3), r8 = write(1)/read(0). Output: v0 = 1/0
+    SRL     r12, 41, r13
+    AND     r13, 3, r13
+    CMPEQ   r13, 2, r13                 ; KSEG?
+    BEQ     r13, 1f
+    BEQ     r9, 7f                      ; KSEG accessible in Kernel mode only
+    MOV     0, v0
+    RET     (r14)
+1:  HW_MFPR r11, PT_VMS_PTBR
+    BEQ     r11, 8f
+    SLL     r12, 21, r13
+    SRL     r13, 54, r13
+    S8ADDQ  r13, r11, r11
+    HW_LD/VQ r11, 0(r11)
+    BLBC    r11, 8f
+    SRL     r11, 32, r11
+    SLL     r11, 13, r11
+    SLL     r12, 31, r13
+    SRL     r13, 54, r13
+    S8ADDQ  r13, r11, r11
+    HW_LD/VQ r11, 0(r11)
+    BLBC    r11, 8f
+    SRL     r11, 32, r11
+    SLL     r11, 13, r11
+    SLL     r12, 41, r13
+    SRL     r13, 54, r13
+    S8ADDQ  r13, r11, r11
+    HW_LD/VQ r11, 0(r11)                ; r11 = L3 PTE
+    BLBC    r11, 8f
+    ADDQ    r9, 8, r13                  ; Read enable bit = 8 + mode
+    BNE     r8, 2f
+    BR      r31, 3f
+2:  ADDQ    r9, 12, r13                 ; Write enable bit = 12 + mode
+3:  SRL     r11, r13, r11
+    AND     r11, 1, v0
+    RET     (r14)
+7:  MOV     1, v0
+    RET     (r14)
+8:  MOV     0, v0
+    RET     (r14)
+
+; Non-interlocked Doubly-Linked Queue Ops ([AARM3] Part II-A Sec. 2.5):
+;   INSQUEL/D (a0=pred, a1=entry): v0 = 1 if queue was empty, else 0
+;   INSQUEQ/D (a0=pred, a1=entry): v0 = 1 if queue was empty, else 0
+;   REMQUEL/D (a0=entry): r1 = entry, v0 = -1 if already empty, 0 if now empty, +1 else
+;   REMQUEQ/D (a0=entry): r1 = entry, v0 = -1 if already empty, 0 if now empty, +1 else
+vms_insqueld_handler:
+    LDL     r8, 0(a0)                   ; deref predecessor pointer
+    BR      r31, vms_insquel_body
+vms_insquel_handler:
+    ADDL    a0, 0, r8
+vms_insquel_body:
+    ADDL    a1, 0, r9
+    LDL     r10, 0(r8)                  ; next = pred->flink (32-bit)
+    STL     r10, 0(r9)                  ; entry->flink = next
+    STL     r8, 4(r9)                   ; entry->blink = pred
+    STL     r9, 4(r10)                  ; next->blink = entry
+    STL     r9, 0(r8)                   ; pred->flink = entry
+    CMPEQ   r10, r8, v0                 ; v0 = 1 if queue was empty
+    HW_REI
+
+vms_insqueqd_handler:
+    LDQ     r8, 0(a0)                   ; deref predecessor pointer
+    BR      r31, vms_insqueq_body
+vms_insqueq_handler:
+    MOV     a0, r8
+vms_insqueq_body:
+    LDQ     r10, 0(r8)                  ; next = pred->flink (64-bit)
+    STQ     r10, 0(a1)                  ; entry->flink = next
+    STQ     r8, 8(a1)                   ; entry->blink = pred
+    STQ     a1, 8(r10)                  ; next->blink = entry
+    STQ     a1, 0(r8)                   ; pred->flink = entry
+    CMPEQ   r10, r8, v0                 ; v0 = 1 if queue was empty
+    HW_REI
+
+vms_remqueld_handler:
+    LDL     r8, 0(a0)
+    BR      r31, vms_remquel_body
+vms_remquel_handler:
+    ADDL    a0, 0, r8
+vms_remquel_body:
+    LDL     r9, 0(r8)                   ; s = entry->flink
+    LDL     r10, 4(r8)                  ; p = entry->blink
+    CMPEQ   r8, r10, r11                ; already empty (e == p)?
+    BNE     r11, 1f
+    STL     r9, 0(r10)                  ; p->flink = s
+    STL     r10, 4(r9)                  ; s->blink = p
+    CMPEQ   r9, r10, r11                ; now empty (s == p)?
+    XOR     r11, 1, v0                  ; v0 = 0 if now empty, 1 if entries remain
+    MOV     r8, r1
+    HW_REI
+1:  LI      v0, -1
+    MOV     r8, r1
+    HW_REI
+
+vms_remqueqd_handler:
+    LDQ     r8, 0(a0)
+    BR      r31, vms_remqueq_body
+vms_remqueq_handler:
+    MOV     a0, r8
+vms_remqueq_body:
+    LDQ     r9, 0(r8)                   ; s = entry->flink
+    LDQ     r10, 8(r8)                  ; p = entry->blink
+    CMPEQ   r8, r10, r11
+    BNE     r11, 1f
+    STQ     r9, 0(r10)                  ; p->flink = s
+    STQ     r10, 8(r9)                  ; s->blink = p
+    CMPEQ   r9, r10, r11
+    XOR     r11, 1, v0                  ; v0 = 0 if now empty, 1 if entries remain
+    MOV     r8, r1
+    HW_REI
+1:  LI      v0, -1
+    MOV     r8, r1
+    HW_REI
+
+; -----------------------------------------------------------------------------
+; Interlocked Self-Relative Queue Operations ([AARM3] Part II-A Sec. 2.2)
+;   INSQHIL/INSQTIL (32-bit disp): a0 = header, a1 = entry -> v0 (1 empty, 0 not, -1 busy)
+;   INSQHIQ/INSQTIQ (64-bit disp): a0 = header, a1 = entry -> v0 (1 empty, 0 not, -1 busy)
+;   REMQHIL/REMQTIL/REMQHIQ/REMQTIQ: a0 = header -> r1 = entry, v0 (0 empty, 2 now empty, 1 not, -1 busy)
+; -----------------------------------------------------------------------------
+vms_insqhil_handler:
+    LDL     r8, 0(a0)
+    BLBS    r8, 9f
+    BEQ     r8, 1f
+    ADDQ    a0, r8, r9                  ; old_head = header + disp
+    SUBQ    r9, a1, r10
+    STL     r10, 0(a1)                  ; entry->flink = old_head - entry
+    SUBQ    a0, a1, r10
+    STL     r10, 4(a1)                  ; entry->blink = header - entry
+    SUBQ    a1, r9, r10
+    STL     r10, 4(r9)                  ; old_head->blink = entry - old_head
+    SUBQ    a1, a0, r10
+    STL     r10, 0(a0)                  ; header->head = entry - header
+    MOV     0, v0
+    HW_REI
+1:  SUBQ    a0, a1, r10
+    STL     r10, 0(a1)
+    STL     r10, 4(a1)
+    SUBQ    a1, a0, r10
+    STL     r10, 4(a0)
+    STL     r10, 0(a0)
+    MOV     1, v0
+    HW_REI
+9:  LI      v0, -1
+    HW_REI
+
+vms_insqtil_handler:
+    LDL     r8, 0(a0)
+    BLBS    r8, 9f
+    BEQ     r8, 1f
+    LDL     r9, 4(a0)
+    ADDQ    a0, r9, r9                  ; old_tail = header + tail_disp
+    SUBQ    a0, a1, r10
+    STL     r10, 0(a1)
+    SUBQ    r9, a1, r10
+    STL     r10, 4(a1)
+    SUBQ    a1, r9, r10
+    STL     r10, 0(r9)
+    SUBQ    a1, a0, r10
+    STL     r10, 4(a0)
+    MOV     0, v0
+    HW_REI
+1:  SUBQ    a0, a1, r10
+    STL     r10, 0(a1)
+    STL     r10, 4(a1)
+    SUBQ    a1, a0, r10
+    STL     r10, 4(a0)
+    STL     r10, 0(a0)
+    MOV     1, v0
+    HW_REI
+9:  LI      v0, -1
+    HW_REI
+
+vms_insqhiq_handler:
+    LDQ     r8, 0(a0)
+    BLBS    r8, 9f
+    BEQ     r8, 1f
+    ADDQ    a0, r8, r9
+    SUBQ    r9, a1, r10
+    STQ     r10, 0(a1)
+    SUBQ    a0, a1, r10
+    STQ     r10, 8(a1)
+    SUBQ    a1, r9, r10
+    STQ     r10, 8(r9)
+    SUBQ    a1, a0, r10
+    STQ     r10, 0(a0)
+    MOV     0, v0
+    HW_REI
+1:  SUBQ    a0, a1, r10
+    STQ     r10, 0(a1)
+    STQ     r10, 8(a1)
+    SUBQ    a1, a0, r10
+    STQ     r10, 8(a0)
+    STQ     r10, 0(a0)
+    MOV     1, v0
+    HW_REI
+9:  LI      v0, -1
+    HW_REI
+
+vms_insqtiq_handler:
+    LDQ     r8, 0(a0)
+    BLBS    r8, 9f
+    BEQ     r8, 1f
+    LDQ     r9, 8(a0)
+    ADDQ    a0, r9, r9
+    SUBQ    a0, a1, r10
+    STQ     r10, 0(a1)
+    SUBQ    r9, a1, r10
+    STQ     r10, 8(a1)
+    SUBQ    a1, r9, r10
+    STQ     r10, 0(r9)
+    SUBQ    a1, a0, r10
+    STQ     r10, 8(a0)
+    MOV     0, v0
+    HW_REI
+1:  SUBQ    a0, a1, r10
+    STQ     r10, 0(a1)
+    STQ     r10, 8(a1)
+    SUBQ    a1, a0, r10
+    STQ     r10, 8(a0)
+    STQ     r10, 0(a0)
+    MOV     1, v0
+    HW_REI
+9:  LI      v0, -1
+    HW_REI
+
+vms_remqhil_handler:
+    LDL     r8, 0(a0)
+    BLBS    r8, 9f
+    BEQ     r8, 8f
+    ADDQ    a0, r8, r9                  ; r9 = removed entry a
+    LDL     r10, 0(r9)
+    ADDQ    r9, r10, r10                ; r10 = next entry b
+    CMPEQ   r10, a0, r11
+    BNE     r11, 2f
+    SUBQ    a0, r10, r11
+    STL     r11, 4(r10)
+    SUBQ    r10, a0, r11
+    STL     r11, 0(a0)
+    MOV     r9, r1
+    MOV     1, v0
+    HW_REI
+2:  STL     r31, 0(a0)
+    STL     r31, 4(a0)
+    MOV     r9, r1
+    MOV     2, v0
+    HW_REI
+8:  MOV     0, v0
+    HW_REI
+9:  LI      v0, -1
+    HW_REI
+
+vms_remqtil_handler:
+    LDL     r8, 0(a0)
+    BLBS    r8, 9f
+    BEQ     r8, 8f
+    LDL     r9, 4(a0)
+    CMPEQ   r8, r9, r10
+    BNE     r10, vms_remqhil_handler
+    ADDQ    a0, r9, r9                  ; r9 = removed tail c
+    LDL     r10, 4(r9)
+    ADDQ    r9, r10, r10                ; r10 = prev b
+    SUBQ    a0, r10, r11
+    STL     r11, 0(r10)
+    SUBQ    r10, a0, r11
+    STL     r11, 4(a0)
+    MOV     r9, r1
+    MOV     1, v0
+    HW_REI
+8:  MOV     0, v0
+    HW_REI
+9:  LI      v0, -1
+    HW_REI
+
+vms_remqhiq_handler:
+    LDQ     r8, 0(a0)
+    BLBS    r8, 9f
+    BEQ     r8, 8f
+    ADDQ    a0, r8, r9                  ; r9 = removed entry a
+    LDQ     r10, 0(r9)
+    ADDQ    r9, r10, r10                ; r10 = next b
+    CMPEQ   r10, a0, r11
+    BNE     r11, 2f
+    SUBQ    a0, r10, r11
+    STQ     r11, 8(r10)
+    SUBQ    r10, a0, r11
+    STQ     r11, 0(a0)
+    MOV     r9, r1
+    MOV     1, v0
+    HW_REI
+2:  STQ     r31, 0(a0)
+    STQ     r31, 8(a0)
+    MOV     r9, r1
+    MOV     2, v0
+    HW_REI
+8:  MOV     0, v0
+    HW_REI
+9:  LI      v0, -1
+    HW_REI
+
+vms_remqtiq_handler:
+    LDQ     r8, 0(a0)
+    BLBS    r8, 9f
+    BEQ     r8, 8f
+    LDQ     r9, 8(a0)
+    CMPEQ   r8, r9, r10
+    BNE     r10, vms_remqhiq_handler
+    ADDQ    a0, r9, r9
+    LDQ     r10, 8(r9)
+    ADDQ    r9, r10, r10
+    SUBQ    a0, r10, r11
+    STQ     r11, 0(r10)
+    SUBQ    r10, a0, r11
+    STQ     r11, 8(a0)
+    MOV     r9, r1
+    MOV     1, v0
+    HW_REI
+8:  MOV     0, v0
+    HW_REI
+9:  LI      v0, -1
+    HW_REI
+
+; -----------------------------------------------------------------------------
+; Atomic Move Register/Register (AMOVRR 0xA0) & Register/Memory (AMOVRM 0xA1)
+; Source: [AARM3] Part II-A Sec. 2.1
+; -----------------------------------------------------------------------------
+vms_amov_write_sized:
+    ; Helper: r8=val, r9=dst_va, r10=len (0=B, 1=W, 2=L, 3=Q), r14=ret
+    AND     r10, 3, r10
+    BEQ     r10, 1f
+    CMPEQ   r10, 1, r11
+    BNE     r11, 2f
+    CMPEQ   r10, 2, r11
+    BNE     r11, 3f
+    STQ     r8, 0(r9)
+    RET     (r14)
+1:  STB     r8, 0(r9)
+    RET     (r14)
+2:  STW     r8, 0(r9)
+    RET     (r14)
+3:  STL     r8, 0(r9)
+    RET     (r14)
+
+vms_amovrr_handler:
+    MOV     r16, r8
+    MOV     r17, r9
+    MOV     r18, r10
+    BSR     r14, vms_amov_write_sized
+    MOV     r19, r8
+    MOV     r20, r9
+    MOV     r21, r10
+    BSR     r14, vms_amov_write_sized
+    MOV     1, r18                      ; Success
+    HW_REI
+
+vms_amovrm_handler:
+    MOV     r16, r8
+    MOV     r17, r9
+    MOV     r18, r10
+    BSR     r14, vms_amov_write_sized
+    AND     r21, 0x3F, r11
+    MOV     r19, r8
+    MOV     r20, r9
+1:
+    BEQ     r11, 2f
+    LDL     r10, 0(r8)
+    STL     r10, 0(r9)
+    ADDQ    r8, 4, r8
+    ADDQ    r9, 4, r9
+    SUBQ    r11, 1, r11
+    BR      r31, 1b
+2:
+    MOV     1, r18
+    HW_REI

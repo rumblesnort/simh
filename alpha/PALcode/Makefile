@@ -1,0 +1,30 @@
+PYTHON ?= python3
+ASM    := $(PYTHON) tools/alpha_asm.py
+SIMH   ?= ../../BIN/433au
+
+BUILD_DIR := build
+RES_BIN   := $(BUILD_DIR)/resident_fw.bin
+RES_MAP   := $(BUILD_DIR)/resident_fw.map
+FW_BIN    := $(BUILD_DIR)/miata_fw.bin
+FW_ELF    := $(BUILD_DIR)/miata_fw.elf
+FW_LST    := $(BUILD_DIR)/miata_fw.lst
+FW_MAP    := $(BUILD_DIR)/miata_fw.map
+
+.PHONY: all clean test
+
+all: $(FW_BIN) $(FW_ELF)
+
+$(RES_BIN): src/resident_fw.S src/pal_*.S src/entry_resident.S src/srm_console.S include/*.inc tools/alpha_asm.py
+	$(ASM) src/resident_fw.S -o $@ --format bin --base 0x010000 --symmap $(RES_MAP)
+
+$(FW_BIN): $(RES_BIN) src/miata_fw.S src/entry_srom.S include/*.inc tools/alpha_asm.py
+	$(ASM) src/miata_fw.S -o $@ --format bin --base 0x400000 --listing $(FW_LST) --symmap $(FW_MAP)
+
+$(FW_ELF): $(RES_BIN) src/miata_fw.S src/entry_srom.S include/*.inc tools/alpha_asm.py
+	$(ASM) src/miata_fw.S -o $@ --format elf64 --base 0x400000 --entry-sym _srm_entry
+
+test: all
+	$(PYTHON) tests/run_pal_tests.py --simh $(SIMH) --fw-bin $(FW_BIN) --fw-elf $(FW_ELF)
+
+clean:
+	rm -rf $(BUILD_DIR) tests/build

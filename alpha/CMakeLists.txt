@@ -1,4 +1,4 @@
-## alpha simulator
+## 433au simulator
 ##
 ## This is an automagically generated file. Do NOT EDIT.
 ## Any changes you make will be overwritten!!
@@ -14,7 +14,7 @@ if (HAVE_UNITY_FRAMEWORK AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit-tests/CMak
   add_subdirectory(unit-tests)
 endif ()
 
-add_simulator(alpha
+add_simulator(433au
     SOURCES
         alpha_500au_syslist.c
         alpha_cpu.c
@@ -26,9 +26,11 @@ add_simulator(alpha
         alpha_io.c
         alpha_mmu.c
         alpha_sys.c
+        alpha_tulip.c
+        alpha_periph.c
     INCLUDES
         ${CMAKE_CURRENT_SOURCE_DIR}
     FEATURE_FULL64
-    LABEL alpha
+    LABEL 433au
     PKG_FAMILY experimental
-    TEST alpha)
+    TEST 433au)

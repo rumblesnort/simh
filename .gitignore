@@ -60,3 +60,32 @@ out/
 CMakeSettings.json
 ## Staging area for cmake install (default install prefix)
 SIMH-install
+
+# Build outputs (BIN/, *.o, *.exe are already listed above)
+*.a
+
+# Proprietary firmware and OS/disk images
+*.rom
+*.bin
+*.img
+*.iso
+*.dsk
+*.vdisk
+*.qcow2
+*.vhd
+*.7z
+*.zip
+
+# Python cache and editor swap files
+__pycache__/
+*.pyc
+*.swp
+
+# Local-only OS and system directories
+DECsystem59k/
+DGUX/
+OpenVMS/
+Tru64/
+debian/
+netbsd/
+openbsd/

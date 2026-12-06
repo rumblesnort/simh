@@ -123,6 +123,10 @@
 */
 
 #include "alpha_defs.h"
+#include "sim_timer.h"
+
+extern uint32 ev5_ipl;
+extern uint32 itlb_cm;
 
 #define UNIT_V_CONH     (UNIT_V_UF + 0)                 /* halt to console */
 #define UNIT_V_MSIZE    (UNIT_V_UF + 1)
@@ -172,7 +176,7 @@ uint32 vax_flag = 0;                                    /* vax intr flag */
 uint32 intr_summ = 0;                                   /* interrupt summary */
 uint32 pal_mode = 1;                                    /* PAL mode */
 uint32 pal_type = PAL_UNDF;                             /* PAL type */
-uint32 dmapen = 0;                                      /* data mapping enable */
+uint32 dmapen = 1;                                      /* data mapping enable */
 uint32 fpen = 0;                                        /* flt point enabled */
 uint32 ir = 0;                                          /* instruction register */
 t_uint64 p1 = 0;                                        /* exception parameter */
@@ -208,6 +212,10 @@ t_stat cpu_set_size (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 t_stat cpu_set_hist (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 t_stat cpu_show_hist (FILE *st, UNIT *uptr, int32 val, CONST void *desc);
 t_stat cpu_show_virt (FILE *of, UNIT *uptr, int32 val, CONST void *desc);
+t_stat cpu_show_model (FILE *st, UNIT *uptr, int32 val, CONST void *desc);
+t_stat cpu_show_arch (FILE *st, UNIT *uptr, int32 val, CONST void *desc);
+t_stat cpu_show_serial (FILE *st, UNIT *uptr, int32 val, CONST void *desc);
+const char *cpu_description (DEVICE *dptr);
 t_stat cpu_fprint_one_inst (FILE *st, uint32 ir, t_uint64 pc, t_uint64 ra, t_uint64 rb);
 
 extern t_uint64 op_ldf (t_uint64 op);
@@ -228,11 +236,13 @@ extern t_stat pal_1f (uint32 ir);
 extern t_uint64 trans_c (t_uint64 va);
 extern t_stat cpu_show_tlb (FILE *of, UNIT *uptr, int32 val, CONST void *desc);
 extern uint32 pal_eval_intr (uint32 flag);
+extern t_bool srm_try_ccb (void);
 extern t_stat pal_proc_excp (uint32 type);
 extern t_stat pal_proc_trap (uint32 type);
 extern t_stat pal_proc_intr (uint32 type);
 extern t_stat pal_proc_inst (uint32 fnc);
 extern uint32 tlb_set_cm (int32 cm);
+extern void pal_srom_init (t_uint64 entry, t_uint64 memsize);
 
 /* CPU data structures
 
@@ -327,17 +337,29 @@ REG cpu_reg[] = {
     { BRDATA (PCQ, pcq, 16, 32, PCQ_SIZE), REG_RO+REG_CIRC },
     { HRDATA (PCQP, pcq_p, 6), REG_HRO },
     { HRDATA (WRU, sim_int_char, 8) },
+    { DRDATA (IDLE_ENAB, sim_idle_enab, 4), REG_HRO },
     { NULL }
     };
 
 MTAB cpu_mod[] = {
+    { MTAB_XTD|MTAB_VDV, 0, "MODEL", NULL,
+      NULL, &cpu_show_model, NULL, "Display CPU and platform model" },
+    { MTAB_XTD|MTAB_VDV, 0, "ARCH", NULL,
+      NULL, &cpu_show_arch, NULL, "Display IMPLVER and AMASK feature flags" },
+    { MTAB_XTD|MTAB_VDV, 0, "SERIAL", NULL,
+      NULL, &cpu_show_serial, NULL, "Display CPU serial number" },
     { UNIT_MSIZE, (1u << 25), NULL, "32M", &cpu_set_size },
     { UNIT_MSIZE, (1u << 26), NULL, "64M", &cpu_set_size },
     { UNIT_MSIZE, (1u << 27), NULL, "128M", &cpu_set_size },
     { UNIT_MSIZE, (1u << 28), NULL, "256M", &cpu_set_size },
     { UNIT_MSIZE, (1u << 29), NULL, "512M", &cpu_set_size },
+    { UNIT_MSIZE, (1u << 30), NULL, "1024M", &cpu_set_size },
     { UNIT_CONH, 0, "HALT to SIMH", "SIMHALT", NULL },
     { UNIT_CONH, UNIT_CONH, "HALT to console", "CONHALT", NULL },
+    { MTAB_XTD|MTAB_VDV, 0, "IDLE", "IDLE", &sim_set_idle, &sim_show_idle, NULL,
+      "Display/enable idle detection" },
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "NOIDLE", &sim_clr_idle, NULL, NULL,
+      "Disable idle detection" },
     { MTAB_XTD|MTAB_VDV|MTAB_NMO|MTAB_SHP, 0, "VIRTUAL", NULL,
       NULL, &cpu_show_virt },
     { MTAB_XTD|MTAB_VDV|MTAB_NMO|MTAB_SHP, 0, "ITLB", NULL,
@@ -355,7 +377,8 @@ DEVICE cpu_dev = {
     &cpu_ex, &cpu_dep, &cpu_reset,
     &cpu_boot, NULL, NULL,
     NULL, DEV_DYNM|DEV_DEBUG, 0,
-    NULL, &cpu_set_size, NULL
+    NULL, &cpu_set_size, NULL, NULL, NULL, NULL,
+    &cpu_description
     };
 
 t_stat sim_instr (void)
@@ -389,7 +412,10 @@ while (reason == 0) {
     int32 i;
     uint32 op, ra, rb, rc, fnc, sc, s32, t32, sgn;
     t_int64 s1, s2, sr;
-    t_uint64 ea, dsp, rbv, res, s64, t64;
+    t_uint64 ea, dsp, rbv, res, s64, t64, seq_pc;
+    static t_uint64 idle_loop_pc = 0;
+    static uint32 idle_loop_cnt = 0;
+    static t_bool idle_loop_wr = FALSE;
 
     if (cpu_astop) {                                    /* debug stop? */
         cpu_astop = 0;                                  /* clear */
@@ -412,6 +438,10 @@ while (reason == 0) {
         reason = STOP_IBKPT;                            /* stop simulation */
         break;
         }
+    if (((PC == 0x100C8820ULL) || (PC == 0xFFFFFFFF800C8820ULL)) &&
+        ((R[16] == 0x22) || (R[16] == 0x21) || (R[16] == 0x23) || (R[16] == 0x20) ||
+         (R[16] == 0x02)) && srm_try_ccb ())
+        continue;
 
     sim_interval = sim_interval - 1;                    /* count instr */
     pcc_l = pcc_l + pcc_enb;
@@ -434,6 +464,7 @@ while (reason == 0) {
         }
 
     PC = (PC + 4) & M64;                                /* advance PC */
+    seq_pc = PC;
     switch (op) {
 
 /* Memory reference instructions */
@@ -456,28 +487,28 @@ while (reason == 0) {
 
     case OP_LDBU:                                       /* LDBU */
         if (!(arch_mask & AMASK_BWX)) ABORT (EXC_RSVI); /* EV56 or later */
-        if (ra != 31) {
-            dsp = I_GETMDSP (ir);
-            ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
-            R[ra] = ReadB (ea);
-            }
+        dsp = I_GETMDSP (ir);
+        ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
+        res = ReadB (ea);
+        if (ra != 31) R[ra] = res;
+        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_LDQ_U:                                      /* LDQ_U */
-        if (ra != 31) {
-            dsp = I_GETMDSP (ir);
-            ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
-            R[ra] = ReadQ (ea & ~7);                    /* ignore ea<2:0> */
-            }
+        dsp = I_GETMDSP (ir);
+        ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
+        res = ReadQ (ea & ~7);                          /* ignore ea<2:0> */
+        if (ra != 31) R[ra] = res;
+        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_LDWU:                                       /* LDWU */
         if (!(arch_mask & AMASK_BWX)) ABORT (EXC_RSVI); /* EV56 or later */
-        if (ra != 31) {
-            dsp = I_GETMDSP (ir);
-            ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
-            R[ra] = ReadW (ea);
-            }
+        dsp = I_GETMDSP (ir);
+        ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
+        res = ReadW (ea);
+        if (ra != 31) R[ra] = res;
+        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_STW:                                        /* STW */
@@ -485,6 +516,7 @@ while (reason == 0) {
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         WriteW (ea, R[ra]);
+        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_STB:                                        /* STB */
@@ -492,12 +524,14 @@ while (reason == 0) {
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         WriteB (ea, R[ra]);
+        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_STQ_U:                                      /* STQ_U */
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         WriteQ (ea & ~7, R[ra]);                        /* ignore ea<2:0> */
+        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_LDF:                                        /* LDF */
@@ -565,20 +599,19 @@ while (reason == 0) {
         break;
 
     case OP_LDL:                                        /* LDL */
-        if (ra != 31) {
-            dsp = I_GETMDSP (ir);
-            ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
-            res = ReadL (ea);
-            R[ra] = SEXT_L_Q (res);
-            }
+        dsp = I_GETMDSP (ir);
+        ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
+        res = ReadL (ea);
+        if (ra != 31) R[ra] = SEXT_L_Q (res);
+        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_LDQ:                                        /* LDQ */
-        if (ra != 31) {
-            dsp = I_GETMDSP (ir);
-            ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
-            R[ra] = ReadQ (ea);
-            }
+        dsp = I_GETMDSP (ir);
+        ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
+        res = ReadQ (ea);
+        if (ra != 31) R[ra] = res;
+        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_LDL_L:                                      /* LDL_L */
@@ -604,27 +637,35 @@ while (reason == 0) {
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         WriteL (ea, R[ra]);
+        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_STQ:                                        /* STQ */
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         WriteQ (ea, R[ra]);
+        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_STL_C:                                      /* STL_C */
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
-        if (lock_flag) WriteL (ea, R[ra]);              /* unlocking? ok */
-        else R[ra] = 0;                                 /* write fails */
+        if (lock_flag) {
+            WriteL (ea, R[ra]);                         /* unlocking? ok */
+            if (ra != 31) R[ra] = 1;
+            }
+        else if (ra != 31) R[ra] = 0;                   /* write fails */
         lock_flag = 0;                                  /* clear lock */
         break;
 
     case OP_STQ_C:                                      /* STQ_C */
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
-        if (lock_flag) WriteQ (ea, R[ra]);              /* unlocking? ok */
-        else R[ra] = 0;                                 /* write fails */
+        if (lock_flag) {
+            WriteQ (ea, R[ra]);                         /* unlocking? ok */
+            if (ra != 31) R[ra] = 1;
+            }
+        else if (ra != 31) R[ra] = 0;                   /* write fails */
         lock_flag = 0;                                  /* clear lock */
         break;
 
@@ -854,7 +895,7 @@ while (reason == 0) {
         case 0x4D:                                      /* CMPLT */
             sgn = Q_GETSIGN (R[ra]);                    /* get Ra sign */
             if (sgn ^ Q_GETSIGN (rbv)) res = sgn;       /* signs diff? */
-            else res = sgn ^ (R[ra] < rbv);
+            else res = (R[ra] < rbv);
             break;
 
         case 0x60:                                      /* ADDQ/V */
@@ -874,7 +915,7 @@ while (reason == 0) {
             else {
                 sgn = Q_GETSIGN (R[ra]);                /* get Ra sign */
                 if (sgn ^ Q_GETSIGN (rbv)) res = sgn;   /* signs diff? */
-                else res = sgn ^ (R[ra] < rbv);
+                else res = (R[ra] < rbv);
                 }
 
             break;
@@ -1076,7 +1117,7 @@ while (reason == 0) {
 
         case 0x57:                                      /* INSWH */
             sc = (64 - (((uint32) rbv) << 3)) & 0x3F;
-            res = (R[ra] & M16) >> sc;
+            res = (rbv & 7)? ((R[ra] & M16) >> sc): 0;
             break;
 
         case 0x5A:                                      /* EXTWH */
@@ -1091,7 +1132,7 @@ while (reason == 0) {
 
         case 0x67:                                      /* INSLH */
             sc = (64 - (((uint32) rbv) << 3)) & 0x3F;
-            res = (R[ra] & M32) >> sc;
+            res = (rbv & 7)? ((R[ra] & M32) >> sc): 0;
             break;
 
         case 0x6A:                                      /* EXTLH */
@@ -1106,7 +1147,7 @@ while (reason == 0) {
 
         case 0x77:                                      /* INSQH */
             sc = (64 - (((uint32) rbv) << 3)) & 0x3F;
-            res = R[ra] >> sc;
+            res = (rbv & 7)? (R[ra] >> sc): 0;
             break;
 
         case 0x7A:                                      /* EXTQH */
@@ -1334,6 +1375,7 @@ while (reason == 0) {
         switch (fnc) {                                  /* case on function */
 
         case 0xC000:                                    /* RPCC */
+            if (pcc_enb) pcc_l = pcc_l + 1024;
             pcc_l = pcc_l & M32;
             if (ra != 31) R[ra] = (((t_uint64) pcc_h) << 32) | ((t_uint64) pcc_l);
             break;
@@ -1556,6 +1598,31 @@ while (reason == 0) {
     default:
         ABORT (EXC_RSVI);
         }                                               /* end case */
+    if (sim_idle_enab) {
+        if (op == OP_STB || op == OP_STW || op == OP_STL || op == OP_STQ ||
+            op == OP_STQ_U || op == OP_STL_C || op == OP_STQ_C ||
+            op == OP_STF || op == OP_STG || op == OP_STS || op == OP_STT)
+            idle_loop_wr = TRUE;
+        else if ((PC < seq_pc) && !pal_mode && (itlb_cm == MODE_K) &&
+                 (ev5_ipl == 0) && !intr_summ) {
+            if (!idle_loop_wr && ((seq_pc - PC) <= 0x200u)) {
+                if (PC == idle_loop_pc) {
+                    if (++idle_loop_cnt >= 4u) {
+                        sim_idle (TMR_CLK, 0);
+                        intr_summ = pal_eval_intr (1);
+                        idle_loop_cnt = 0;
+                        }
+                    }
+                else {
+                    idle_loop_pc = PC;
+                    idle_loop_cnt = 1;
+                    }
+                }
+            else
+                idle_loop_cnt = 0;
+            idle_loop_wr = FALSE;
+            }
+        }
     if (trap_summ) {                                    /* any traps? */
         reason = pal_proc_trap (trap_summ);             /* process trap */
         trap_summ = 0;                                  /* clear trap reg */
@@ -1651,7 +1718,7 @@ t_stat cpu_reset (DEVICE *dptr)
 R[31] = 0;
 FR[31] = 0;
 pal_mode = 1;
-dmapen = 0;
+dmapen = 1;
 fpen = 1;
 vax_flag = 0;
 lock_flag = 0;
@@ -1670,7 +1737,8 @@ return SCPE_OK;
 
 t_stat cpu_boot (int32 unitno, DEVICE *dptr)
 {
-return SCPE_ARG;
+pal_srom_init (PC, MEMSIZE);
+return SCPE_OK;
 }
 
 /* Memory examine */
@@ -1860,4 +1928,75 @@ for (k = 0; k < lnt; k++) {                             /* print specified */
         }                                               /* end if */
     }                                                   /* end for */
 return SCPE_OK;
+}
+
+t_stat cpu_show_model (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+(void) uptr; (void) val; (void) desc;
+fprintf (st, "model=Digital PWS 433au (Miata) / DEC Alpha 21164A (EV56)");
+return SCPE_OK;
+}
+
+t_stat cpu_show_arch (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+static const struct {
+    uint32 bit;
+    const char *name;
+    } amask_bits[] = {
+    { AMASK_BWX, "BWX" },
+    { AMASK_FIX, "FIX" },
+    { AMASK_CIX, "CIX" },
+    { AMASK_MVI, "MVI" },
+    { AMASK_PRC, "PRC" },
+    { AMASK_PFM, "PFM" }
+    };
+const char *iv_str = "unknown";
+size_t i;
+t_bool first = TRUE;
+
+(void) uptr; (void) val; (void) desc;
+switch (impl_ver) {
+    case IMPLV_EV4: iv_str = "EV4"; break;
+    case IMPLV_EV5: iv_str = "EV5"; break;
+    case IMPLV_EV6: iv_str = "EV6"; break;
+    case IMPLV_EV7: iv_str = "EV7"; break;
+    }
+fprintf (st, "implver=%u (%s), amask=0x%04X (", impl_ver, iv_str, arch_mask);
+for (i = 0; i < (sizeof (amask_bits) / sizeof (amask_bits[0])); i++) {
+    if (arch_mask & amask_bits[i].bit) {
+        fprintf (st, "%s%s", first ? "" : ",", amask_bits[i].name);
+        first = FALSE;
+        }
+    }
+if (first)
+    fprintf (st, "none");
+fprintf (st, ")");
+return SCPE_OK;
+}
+
+t_stat cpu_show_serial (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+(void) uptr; (void) val; (void) desc;
+fprintf (st, "S/N=AY74304330");
+return SCPE_OK;
+}
+
+const char *cpu_description (DEVICE *dptr)
+{
+static char buf[96];
+uint32 min_mem = 4096, max_mem = 0;
+MTAB *mptr;
+
+for (mptr = dptr->modifiers; mptr && (mptr->mask != 0); mptr++) {
+    if (mptr->valid != &cpu_set_size)
+        continue;
+    if ((mptr->match >> 20) < min_mem)
+        min_mem = (mptr->match >> 20);
+    if ((mptr->match >> 20) > max_mem)
+        max_mem = (mptr->match >> 20);
+    }
+snprintf (buf, sizeof (buf),
+    "DEC Alpha 21164A (EV56) CPU on PWS 433au (Miata), %uMB-%uMB memory",
+    min_mem, max_mem);
+return buf;
 }

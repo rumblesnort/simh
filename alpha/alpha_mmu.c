@@ -279,7 +279,7 @@ INLINE void WritePW (t_uint64 pa, t_uint64 dat)
 {
 dat = dat & M16;
 if (ADDR_IS_MEM (pa)) {
-    uint32 bo = ((uint32) pa) & 07;
+    uint32 bo = ((uint32) pa) & 06;
     M[pa >> 3] = (M[pa >> 3] & ~(((t_uint64) M16) << (bo << 3))) |
         (dat << (bo << 3));
     }

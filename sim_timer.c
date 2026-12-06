@@ -368,8 +368,15 @@ min_prio = sched_get_priority_min(sched_policy);
 max_prio = sched_get_priority_max(sched_policy);
 switch (below_normal_above) {
     case PRIORITY_BELOW_NORMAL:
+#if defined(__APPLE__)
+        /* Lowering pthread priority on macOS causes Apple Silicon QoS to pin
+           the main CPU simulation loop to Efficiency cores, slowing SRM POST
+           and guest execution ~5x when running from a TTY. */
+        return SCPE_OK;
+#else
         sched_priority.sched_priority = min_prio;
         break;
+#endif
     case PRIORITY_NORMAL:
         sched_priority.sched_priority = (max_prio + min_prio) / 2;
         break;

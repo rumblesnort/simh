@@ -55,7 +55,7 @@
 #define VA_GETOFF(x)    (((uint32) (x)) & VA_M_OFF)
 #define VA_GETVPN(x)    (((uint32) ((x) >> VA_V_VPN)) & VA_M_VPN)
 #define VA_GETSEXT(x)   (((uint32) ((x) >> VA_V_SEXT)) & VA_M_SEXT)
-#define PHYS_ADDR(p,v)  (((((t_uint64) (p)) < VA_N_OFF) | VA_GETOFF (v)) & EV5_PA_MASK)
+#define PHYS_ADDR(p,v)  (((((t_uint64) (p)) << VA_N_OFF) | VA_GETOFF (v)) & EV5_PA_MASK)
 
 /* 43b and 32b superpages - present in all implementations */
 
@@ -260,10 +260,10 @@ enum ev5_internal_reg {
 
 /* IVPTBR - virtual page table base - read/write */
 
-#define IVPTBR_VMS              0xFFFFFFF800000000
+#define IVPTBR_VMS              0xFFFFFFFE00000000ULL
 #define IVPTBR_NT               0xFFFFFFFFC0000000
-#define FMT_IVA_VMS(x)          (ev5_ivptbr | (((x) >> (VA_N_OFF - 3)) & 0x1FFFFFFF8))
-#define FMT_IVA_NT(x)           (ev5_ivptbr | (((x) >> (VA_N_OFF - 3)) & 0x0003FFFF8))
+#define FMT_IVA_VMS(x)          (ev5_ivptbr | (((x) >> (VA_N_OFF - 3)) & 0x1FFFFFFF8ULL))
+#define FMT_IVA_NT(x)           (ev5_ivptbr | (((x) >> (VA_N_OFF - 3)) & 0x0003FFFF8ULL))
 
 /* HWINT_CLR - hardware interrupt clear - write only */
 
@@ -271,7 +271,24 @@ enum ev5_internal_reg {
 
 /* SL_XMIT - serial line transmit - write only */
 
+#define SL_XMIT_TMD             0x80
+
 /* SL_RCV - real line receive - read only */
+
+#define SL_RCV_RD               0x08
+
+/* EV5 SROM handoff definitions */
+
+#define SROM_PROC_EV56          0x00000005              /* EV56 processor ID */
+#define SROM_CYCLE_500MHZ       2000                    /* 2000 ps = 500 MHz */
+#define SROM_SIG_VALID          0xDECB0001              /* DEC SROM signature */
+
+/* DEC Alpha Firmware ROM header magic (EBSDK romhead.h) */
+
+#define ALPHA_ROM_MAGIC0        0xEA030001u
+#define ALPHA_ROM_MAGIC1        0x15FCFFFEu
+#define ALPHA_ROM_HDR_MIN       0x20u
+#define ALPHA_ROM_HDR_MAX       0x200u
 
 /* ICSR - Ibox control/status - read/write */
 
@@ -358,8 +375,8 @@ enum ev5_internal_reg {
 
 /* VA_FORM - data fault formated virtual address - read only */
 
-#define FMT_MVA_VMS(x)          (ev5_mvptbr | (((x) >> (VA_N_OFF - 3)) & 0x1FFFFFFF8))
-#define FMT_MVA_NT(x)           (ev5_mvptbr | (((x) >> (VA_N_OFF - 3)) & 0x0003FFFF8))
+#define FMT_MVA_VMS(x)          (ev5_mvptbr | (((x) >> (VA_N_OFF - 3)) & 0x1FFFFFFF8ULL))
+#define FMT_MVA_NT(x)           (ev5_mvptbr | (((x) >> (VA_N_OFF - 3)) & 0x0003FFFF8ULL))
 
 /* MVPTBR - DTB virtual page table base - write only */
 
@@ -423,6 +440,7 @@ void dtlb_set_spage (uint32 spage);
 TLBENT *dtlb_lookup (uint32 vpn);
 TLBENT *dtlb_load (uint32 vpn, t_uint64 pte);
 t_uint64 dtlb_read (void);
+void pal_srom_init (t_uint64 entry, t_uint64 memsize);
 
 #endif
 

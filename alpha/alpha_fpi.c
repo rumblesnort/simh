@@ -208,7 +208,7 @@ switch (fnc) {                                          /* case on func */
         break;
 
     case 0x2C:                                          /* CVTST, CVTTS */
-        if (ir & 0x2000) res = ieee_cvtst (FR[rb], ir); /* CVTST */
+        if ((ir & 0x6000) == 0x4000) res = ieee_cvtst (FR[rb], ir); /* CVTST */
         else res = ieee_cvtts (FR[rb], ir);             /* CVTTS */
         break;
 

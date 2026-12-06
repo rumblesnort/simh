@@ -29,7 +29,20 @@
 extern DEVICE cpu_dev;
 extern DEVICE tlb_dev;
 extern DEVICE ev5pal_dev;
+extern DEVICE cia_dev;
+extern DEVICE isa_dev;
+extern DEVICE rtc_dev;
+extern DEVICE tti_dev;
+extern DEVICE com2_dev;
 extern DEVICE rom_dev;
+extern DEVICE dka_dev;
+extern DEVICE tu_dev;
+extern DEVICE tz_dev;
+extern DEVICE fd_dev;
+extern DEVICE ide_dev;
+extern DEVICE sb_dev;
+extern DEVICE kbd_dev;
+extern DEVICE vga_dev;
 
 /* SCP data structures and interface routines
 
@@ -43,7 +56,20 @@ DEVICE *sim_devices[] = {
     &cpu_dev,
     &tlb_dev,
     &ev5pal_dev,
+    &cia_dev,
+    &isa_dev,
+    &rtc_dev,
+    &tti_dev,
+    &com2_dev,
     &rom_dev,
+    &dka_dev,
+    &tu_dev,
+    &tz_dev,
+    &fd_dev,
+    &ide_dev,
+    &sb_dev,
+    &kbd_dev,
+    &vga_dev,
     NULL
     };
 

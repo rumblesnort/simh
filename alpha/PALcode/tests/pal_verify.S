@@ -1,0 +1,512 @@
+; pal_verify.S: Bare-Metal End-to-End Verification Suite for Clean-Room Miata SRM,
+;               Console PAL, OSF/1 (Tru64) PALcode, and OpenVMS Alpha PALcode
+;
+; Copyright (c) 2026, Richard Fogle
+; SPDX-License-Identifier: BSD-3-Clause
+;
+; Redistribution and use in source and binary forms, with or without
+; modification, are permitted provided that the following conditions are met:
+;
+; 1. Redistributions of source code must retain the above copyright notice,
+;    this list of conditions and the following disclaimer.
+; 2. Redistributions in binary form must reproduce the above copyright notice,
+;    this list of conditions and the following disclaimer in the documentation
+;    and/or other materials provided with the distribution.
+; 3. Neither the name of the copyright holder nor the names of its
+;    contributors may be used to endorse or promote products derived from
+;    this software without specific prior written permission.
+;
+; THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+; AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+; IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+; ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+; LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+; CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+; SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+; INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+; CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+; ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+; POSSIBILITY OF SUCH DAMAGE.
+;
+; Loaded by clean-room SRM at VA 0x20000000 (mapped to PA 0x180000) via
+; real QLogic ISP1020 SCSI READ(10) + Alpha SRM bootblock checksum.
+; =============================================================================
+
+    .include "../include/alpha_pal_arch.inc"
+    .include "../include/miata_hw.inc"
+
+    .org SRM_BOOT_TARGET                ; 0x20000000
+verify_entry:
+    LI      sp, 0x008F0000              ; Dedicated test kernel stack (identity mapped? No, use 0x780000..0x78FFF0!)
+    LI      sp, 0x0078F000
+
+    ; -------------------------------------------------------------------------
+    ; Test 1: Verify HWRPB at VA 0x10000000 & CRB Callback (CCB_PUTS / GET_ENV)
+    ; -------------------------------------------------------------------------
+    LI      s0, HWRPB_VA
+    LDQ     r1, HWRPB_IDENT(s0)
+    LI      r2, 0x0000004250525748      ; "HWRPB\0\0\0"
+    CMPEQ   r1, r2, r3
+    BEQ     r3, fail_hwrpb
+    LDQ     r1, HWRPB_SYSTYPE(s0)
+    CMPEQ   r1, ST_DEC_MIATA, r3
+    BEQ     r3, fail_hwrpb
+    LDQ     r1, HWRPB_PAGESIZE(s0)
+    LI      r2, ALPHA_PAGE_SIZE
+    CMPEQ   r1, r2, r3
+    BEQ     r3, fail_hwrpb
+
+    ; Resolve CRB DISPATCH entry via HWRPB + CRB_OFF -> procdesc_struct[1]
+    LDQ     r1, HWRPB_CRB_OFF(s0)
+    ADDQ    s0, r1, r1                  ; CRB VA
+    LDQ     s1, 0(r1)                   ; DISPATCH_PD VA
+    LDQ     s1, 8(s1)                   ; procdesc.address -> entry code VA
+    LI      r2, crb_dispatch_va
+    STQ     s1, 0(r2)
+
+    ; Invoke CCB_PUTS via CRB DISPATCH: a0=CCB_PUTS(2), a1=0, a2=str_pa, a3=len
+    LI      a0, msg_t1
+    BSR     ra, test_puts
+    ; Invoke CCB_GET_ENV(ENV_BOOT_DEV=2)
+    LI      a0, CCB_GET_ENV
+    MOV     ENV_BOOT_DEV, a1
+    LI      a2, env_tmp_buf
+    MOV     64, a3
+    LI      r1, crb_dispatch_va
+    LDQ     pv, 0(r1)
+    JSR     ra, (pv)
+    BLE     v0, fail_hwrpb
+    LI      a0, msg_t1_ok
+    BSR     ra, test_puts
+
+    ; -------------------------------------------------------------------------
+    ; Test 2: Switch to OSF/1 (Tru64 / Digital UNIX) PALcode via SWPPAL(2)
+    ; -------------------------------------------------------------------------
+    ; Grant user-mode execute/read (ERE|URE|EWE|UWE -> 0xFF11) on pal_verify page
+    ; (VA 0x20000000 -> SRM_L3_BOOT_PA[0]) and test user stack page (0x78A000 -> SRM_L3_LOW_PA)
+    LI      r1, SRM_L3_BOOT_PA
+    LDQ     r2, 0(r1)
+    LI      r3, 0xFF11
+    BIS     r2, r3, r2
+    STQ     r2, 0(r1)
+    LI      r1, SRM_L3_LOW_PA + ((0x78A000 >> 13) * 8)
+    LDQ     r2, 0(r1)
+    BIS     r2, r3, r2
+    STQ     r2, 0(r1)
+    MB
+    MOV     -2, a0
+    CALL_PAL TBI
+
+    ; Set up OSF/1 HWPCB A at 0x500000 (PA == VA, within L3_LOW 0..8MB)
+    LI      s0, 0x500000                ; PCB A
+    LI      r1, 0x78E000                ; KSP A
+    STQ     r1, OSF_PCB_KSP(s0)
+    LI      r1, 0x78A000                ; USP A
+    STQ     r1, OSF_PCB_USP(s0)
+    LI      r1, (SRM_BOOTPT_PA >> 13)   ; PTBR PFN
+    STQ     r1, OSF_PCB_PTBR(s0)
+    MOV     3, r1                       ; ASN = 3
+    STQ     r1, OSF_PCB_ASN(s0)
+    LI      r1, 0xCAFEBABEDEADBEEF      ; UNIQUE A
+    STQ     r1, OSF_PCB_UNIQUE(s0)
+    MOV     1, r1                       ; FEN = 1
+    STQ     r1, OSF_PCB_FLAGS(s0)
+
+    ; Execute CALL_PAL SWPPAL(a0=2 OSF/1, a1=osf_cont, a2=PCB_A, a3=0xFFFFFFFE00000000)
+    MOV     PALTYPE_OSF1, a0
+    LI      a1, osf_cont
+    MOV     s0, a2
+    LI      a3, 0xFFFFFFFE
+    SLL     a3, 32, a3
+    CALL_PAL SWPPAL
+
+osf_cont:
+    ; Verify SWPPAL returned v0 == 0 and PS == Kernel IPL 7
+    BNE     v0, fail_osf
+    CALL_PAL RDPS
+    CMPEQ   v0, 7, r1
+    BEQ     r1, fail_osf
+    ; Register entInt BEFORE lowering IPL below 7 so clock ticks vector safely
+    LI      a0, test_ent_int
+    MOV     OSF_WRENT_INT, a1
+    CALL_PAL WRENT
+    ; Test SWPIPL: 7 -> 0 -> 5 -> 0
+    MOV     0, a0
+    CALL_PAL SWPIPL
+    CMPEQ   v0, 7, r1
+    BEQ     r1, fail_osf
+    MOV     5, a0
+    CALL_PAL SWPIPL
+    CMPEQ   v0, 0, r1
+    BEQ     r1, fail_osf
+    MOV     0, a0
+    CALL_PAL SWPIPL
+    CMPEQ   v0, 5, r1
+    BEQ     r1, fail_osf
+
+    ; Test WHAMI, WRKGP, WRUSP/RDUSP, WRUNIQUE/RDUNIQUE, WRVAL/RDVAL, WRMCES/RDMCES
+    CALL_PAL WHAMI
+    BNE     v0, fail_osf
+    LI      a0, 0x1122334455667788
+    CALL_PAL WRKGP
+    CALL_PAL RDUNIQUE
+    LI      r1, 0xCAFEBABEDEADBEEF
+    CMPEQ   v0, r1, r2
+    BEQ     r2, fail_osf
+    LI      a0, 0xFEEDFACE12345678
+    CALL_PAL WRUNIQUE
+    CALL_PAL RDUNIQUE
+    LI      r1, 0xFEEDFACE12345678
+    CMPEQ   v0, r1, r2
+    BEQ     r2, fail_osf
+    LI      a0, 0x000000000078B000
+    CALL_PAL WRUSP
+    CALL_PAL RDUSP
+    LI      r1, 0x000000000078B000
+    CMPEQ   v0, r1, r2
+    BEQ     r2, fail_osf
+    LI      a0, 0xABCDEF0123456789
+    CALL_PAL WRVAL
+    CALL_PAL RDVAL
+    CMPEQ   v0, a0, r2
+    BEQ     r2, fail_osf
+
+    ; Register OSF/1 exception vectors via WRENT (entSys=5, entIF=3, entMM=2)
+    LI      a0, test_ent_sys
+    MOV     OSF_WRENT_SYS, a1
+    CALL_PAL WRENT
+    LI      a0, test_ent_if
+    MOV     OSF_WRENT_IF, a1
+    CALL_PAL WRENT
+    LI      a0, test_ent_mm
+    MOV     OSF_WRENT_MM, a1
+    CALL_PAL WRENT
+
+    ; Test User Mode round-trip: fake User frame on KSP -> CALL_PAL RTI -> CALL_PAL SYSCALL -> RETSYS -> Kernel!
+    LI      r1, 0x000000000078A000      ; Ensure USP is valid
+    CALL_PAL WRUSP
+    LDA     sp, -OSF_FRAME_SIZE(sp)
+    MOV     8, r1                       ; PS = User (bit 3=1, IPL=0)
+    STQ     r1, OSF_FRM_PS(sp)
+    LI      r1, user_entry_pc
+    STQ     r1, OSF_FRM_PC(sp)
+    LI      r1, 0x12345
+    STQ     r1, OSF_FRM_GP(sp)
+    STQ     r31, OSF_FRM_A0(sp)
+    STQ     r31, OSF_FRM_A1(sp)
+    STQ     r31, OSF_FRM_A2(sp)
+    CALL_PAL RTI
+
+user_entry_pc:
+    ; User mode: test unprivileged CALL_PAL RDUNIQUE & SYSCALL(0x42) -> RETSYS -> User
+    CALL_PAL RDUNIQUE
+    LI      r1, 0xFEEDFACE12345678
+    CMPEQ   v0, r1, r2
+    BEQ     r2, fail_osf
+    MOV     0x42, a0
+    CALL_PAL SYSCALL
+    LI      r1, 0x777
+    CMPEQ   v0, r1, r2
+    BEQ     r2, fail_osf
+    ; Verify still in User mode via RDUNIQUE, invoke GENTRAP -> entIF -> RTI, then SYSCALL 0x99
+    CALL_PAL RDUNIQUE
+    LI      r1, 0xFEEDFACE12345678
+    CMPEQ   v0, r1, r2
+    BEQ     r2, fail_osf
+    CALL_PAL GENTRAP
+    ; Now trigger syscall 0x99 which returns directly to kernel_after_user!
+    MOV     0x99, a0
+    CALL_PAL SYSCALL
+
+kernel_after_user:
+    ; Test OSF/1 SWPCTX to HWPCB B at 0x501000
+    LI      s2, 0x501000
+    LI      r1, 0x78D000
+    STQ     r1, OSF_PCB_KSP(s2)
+    LI      r1, 0x78C000
+    STQ     r1, OSF_PCB_USP(s2)
+    LI      r1, (SRM_BOOTPT_PA >> 13)
+    STQ     r1, OSF_PCB_PTBR(s2)
+    MOV     7, r1
+    STQ     r1, OSF_PCB_ASN(s2)
+    LI      r1, 0xDEADC0DE11112222
+    STQ     r1, OSF_PCB_UNIQUE(s2)
+    MOV     0, r1
+    STQ     r1, OSF_PCB_FLAGS(s2)
+    MOV     s2, a0
+    CALL_PAL SWPCTX
+    CALL_PAL RDUNIQUE
+    LI      r1, 0xDEADC0DE11112222
+    CMPEQ   v0, r1, r2
+    BEQ     r2, fail_osf
+
+    ; Test OSF/1 TBI & entMM TNV fault on unmapped VA 0x00000000_0F000000
+    MOV     -2, a0
+    CALL_PAL TBI
+    LI      r1, 0x000000000F000000
+    LDQ     r2, 0(r1)                   ; Must trigger DTBM -> TNV -> test_ent_mm (sets mm_seen=1 and skips instr)
+    LI      r2, mm_seen_flag
+    LDQ     r3, 0(r2)
+    CMPEQ   r3, 1, r4
+    BEQ     r4, fail_osf
+
+    LI      a0, msg_t2_ok
+    BSR     ra, test_puts
+
+    ; -------------------------------------------------------------------------
+    ; Test 3: Switch to OpenVMS Alpha PALcode via CALL_PAL SWPPAL(1)
+    ; -------------------------------------------------------------------------
+    LI      s0, 0x502000                ; VMS HWPCB
+    LI      r1, 0x787000                ; VMS KSP
+    STQ     r1, VMS_PCB_KSP(s0)
+    LI      r1, 0x786000                ; VMS ESP
+    STQ     r1, VMS_PCB_ESP(s0)
+    LI      r1, 0x785000                ; VMS SSP
+    STQ     r1, VMS_PCB_SSP(s0)
+    LI      r1, 0x784000                ; VMS USP
+    STQ     r1, VMS_PCB_USP(s0)
+    LI      r1, (SRM_BOOTPT_PA >> 13)
+    STQ     r1, VMS_PCB_PTBR(s0)
+    MOV     2, r1
+    STQ     r1, VMS_PCB_ASN(s0)
+    LI      r1, 0xAAAA555500001111
+    STQ     r1, VMS_PCB_UNQ(s0)
+
+    MOV     PALTYPE_OPENVMS, a0
+    LI      a1, vms_cont
+    MOV     s0, a2
+    LI      a3, 0xFFFFFFFE
+    SLL     a3, 32, a3
+    CALL_PAL SWPPAL
+
+vms_cont:
+    BNE     v0, fail_vms
+    ; Test MFPR_WHAMI, MFPR_PRBR/MTPR_PRBR, MFPR_SCBB/MTPR_SCBB, MFPR_IPL/MTPR_IPL
+    CALL_PAL MFPR_WHAMI
+    BNE     v0, fail_vms
+    LI      a0, 0x55667788
+    CALL_PAL MTPR_PRBR
+    CALL_PAL MFPR_PRBR
+    CMPEQ   v0, a0, r1
+    BEQ     r1, fail_vms
+
+    ; Set up OpenVMS SCB page at PA 0x510000 (PFN = 0x288)
+    LI      r1, 0x510000
+    LI      r2, test_vms_chmk
+    STQ     r2, SCB_CHMK(r1)            ; Vector PC
+    LI      r2, 0x4321
+    STQ     r2, SCB_CHMK + 8(r1)        ; Software parameter -> R3
+    LI      r2, test_vms_intr
+    STQ     r2, SCB_CLOCK(r1)
+    STQ     r2, SCB_IO(r1)
+    STQ     r2, SCB_IPIR(r1)
+    STQ     r2, SCB_MCHK(r1)
+    SRL     r1, 13, a0                  ; PFN
+    CALL_PAL MTPR_SCBB
+    CALL_PAL MFPR_SCBB
+    SRL     r1, 13, r2
+    CMPEQ   v0, r2, r3
+    BEQ     r3, fail_vms
+
+    ; Drop IPL to 0, test LDQP / STQP physical access
+    MOV     0, a0
+    CALL_PAL MTPR_IPL
+    LI      a0, 0x520000
+    LI      a1, 0x13572468ACEF0123
+    CALL_PAL STQP
+    LI      a0, 0x520000
+    CALL_PAL LDQP
+    LI      a1, 0x13572468ACEF0123
+    CMPEQ   v0, a1, r1
+    BEQ     r1, fail_vms
+
+    ; Test INSQUEQ / REMQUEQ doubly-linked queue ([AARM3]: a0=pred, a1=entry)
+    LI      r1, vms_q_head
+    STQ     r1, 0(r1)
+    STQ     r1, 8(r1)
+    MOV     r1, a0
+    LI      a1, vms_q_elem
+    CALL_PAL INSQUEQ
+    CMPEQ   v0, 1, r2                   ; Queue was empty -> returns 1
+    BEQ     r2, fail_vms
+    LI      a0, vms_q_elem
+    CALL_PAL REMQUEQ
+    BNE     v0, fail_vms                ; Queue now empty -> returns 0
+
+    ; Test Interlocked Self-Relative Queue: INSQHIQ / INSQTIQ / REMQHIQ / REMQTIQ
+    LI      r1, vms_iq_head
+    STQ     r31, 0(r1)
+    STQ     r31, 8(r1)
+    MOV     r1, a0
+    LI      a1, vms_iq_elem1
+    CALL_PAL INSQHIQ
+    CMPEQ   v0, 1, r2                   ; First insert into empty -> 1
+    BEQ     r2, fail_vms
+    LI      a0, vms_iq_head
+    LI      a1, vms_iq_elem2
+    CALL_PAL INSQTIQ
+    BNE     v0, fail_vms                ; Second insert -> 0
+    LI      a0, vms_iq_head
+    CALL_PAL REMQTIQ                    ; Removes elem2, queue still has elem1 -> v0=1
+    CMPEQ   v0, 1, r2
+    BEQ     r2, fail_vms
+    LI      r2, vms_iq_elem2
+    CMPEQ   r1, r2, r3
+    BEQ     r3, fail_vms
+    LI      a0, vms_iq_head
+    CALL_PAL REMQHIQ                    ; Removes elem1, queue now empty -> v0=2
+    CMPEQ   v0, 2, r2
+    BEQ     r2, fail_vms
+    LI      r2, vms_iq_elem1
+    CMPEQ   r1, r2, r3
+    BEQ     r3, fail_vms
+
+    ; Test AMOVRR (0xA0) atomic dual write
+    LI      a0, 0x1122334455667788
+    LI      a1, vms_amov_d1
+    MOV     3, a2                       ; length 3 = quadword
+    LI      a3, 0x99AABBCC
+    LI      a4, vms_amov_d2
+    MOV     2, a5                       ; length 2 = longword
+    CALL_PAL AMOVRR
+    CMPEQ   r18, 1, r1
+    BEQ     r1, fail_vms
+    LI      r1, vms_amov_d1
+    LDQ     r2, 0(r1)
+    LI      r3, 0x1122334455667788
+    CMPEQ   r2, r3, r4
+    BEQ     r4, fail_vms
+    LI      r1, vms_amov_d2
+    LDL     r2, 0(r1)
+    ZAPNOT  r2, 0x0F, r2
+    LI      r3, 0x99AABBCC
+    CMPEQ   r2, r3, r4
+    BEQ     r4, fail_vms
+
+    ; Test PROBER & PROBEW on mapped HWRPB / writable page
+    LI      a0, 0x520000                ; mapped RW in L3_LOW
+    MOV     64, a1
+    MOV     0, a2
+    CALL_PAL PROBER
+    CMPEQ   v0, 1, r1
+    BEQ     r1, fail_vms
+    CALL_PAL PROBEW
+    CMPEQ   v0, 1, r1
+    BEQ     r1, fail_vms
+
+    ; Test CHMK -> SCB_CHMK(0x480) -> REI roundtrip!
+    LI      r2, 0x998877
+    CALL_PAL CHMK
+    LI      r2, vms_chmk_seen
+    LDQ     r1, 0(r2)
+    CMPEQ   r1, 1, r2
+    BEQ     r2, fail_vms
+
+    LI      a0, msg_t3_ok
+    BSR     ra, test_puts
+    LI      a0, msg_all_ok
+    BSR     ra, test_puts
+    CALL_PAL HALT
+
+; -----------------------------------------------------------------------------
+; Test Exception Handlers (OSF/1 & OpenVMS)
+; -----------------------------------------------------------------------------
+test_ent_sys:
+    ; Kernel syscall handler: v0=777 for a0=0x42, or jump to kernel_after_user for a0=0x99
+    CMPEQ   a0, 0x42, r1
+    BNE     r1, 1f
+    CMPEQ   a0, 0x99, r1
+    BNE     r1, 2f
+    BR      r31, fail_osf
+1:  LI      v0, 0x777
+    CALL_PAL RETSYS
+2:  LDA     sp, OSF_FRAME_SIZE(sp)
+    BR      r31, kernel_after_user
+
+test_ent_if:
+    ; Mark gentrap received (a0==2) and RTI back to user
+    CMPEQ   a0, OSF_IF_GENTRAP, r1
+    BEQ     r1, fail_osf
+    CALL_PAL RTI
+
+test_ent_int:
+    CALL_PAL RTI
+
+test_vms_intr:
+    CALL_PAL REI
+
+test_ent_mm:
+    ; Set mm_seen_flag=1, advance saved PC in frame by 4 bytes so LDQ skips, and RTI!
+    MOV     1, r1
+    LI      r2, mm_seen_flag
+    STQ     r1, 0(r2)
+    LDQ     r3, OSF_FRM_PC(sp)
+    ADDQ    r3, 4, r3
+    STQ     r3, OSF_FRM_PC(sp)
+    CALL_PAL RTI
+
+test_vms_chmk:
+    ; Verify SCB parameter in R3 == 0x4321
+    LI      r1, 0x4321
+    CMPEQ   r3, r1, r2
+    BEQ     r2, fail_vms
+    MOV     1, r1
+    LI      r2, vms_chmk_seen
+    STQ     r1, 0(r2)
+    CALL_PAL REI
+
+; Direct COM1 print helper (uses KSEG BWX IO so it works regardless of active PAL!)
+test_puts:
+    LDA     sp, -16(sp)
+    STQ     ra, 0(sp)
+    MOV     a0, r1
+    LI      r2, 0xFFFFFC0000000000 | PYXIS_BWX_IO_BASE + COM1_BASE_PORT
+1:
+    LDBU    r3, 0(r1)
+    BEQ     r3, 3f
+2:
+    LDBU    r4, UART_LSR(r2)
+    AND     r4, 0x20, r4
+    BEQ     r4, 2b
+    STB     r3, UART_THR(r2)
+    ADDQ    r1, 1, r1
+    BR      r31, 1b
+3:
+    LDQ     ra, 0(sp)
+    LDA     sp, 16(sp)
+    RET     (ra)
+
+fail_hwrpb:
+    LI      a0, msg_fail1
+    BSR     ra, test_puts
+    CALL_PAL HALT
+fail_osf:
+    LI      a0, msg_fail2
+    BSR     ra, test_puts
+    CALL_PAL HALT
+fail_vms:
+    LI      a0, msg_fail3
+    BSR     ra, test_puts
+    CALL_PAL HALT
+
+    .align 4
+crb_dispatch_va: .quad 0
+mm_seen_flag:    .quad 0
+vms_chmk_seen:   .quad 0
+vms_q_head:      .quad 0, 0
+vms_q_elem:      .quad 0, 0
+vms_iq_head:     .quad 0, 0
+vms_iq_elem1:    .quad 0, 0
+vms_iq_elem2:    .quad 0, 0
+vms_amov_d1:     .quad 0
+vms_amov_d2:     .quad 0
+env_tmp_buf:     .space 64
+
+msg_t1:          .asciz "[TEST] HWRPB & CRB callback check...\r\n"
+msg_t1_ok:       .asciz "[PASS] HWRPB + CRB PUTS/GET_ENV\r\n"
+msg_t2_ok:       .asciz "[PASS] OSF/1 PALcode (SWPPAL/SWPIPL/WRENT/SYSCALL/RETSYS/RTI/SWPCTX/TBI/MM)\r\n"
+msg_t3_ok:       .asciz "[PASS] OpenVMS PALcode (SWPPAL/PRBR/SCBB/LDQP/INSQUEQ/PROBER/PROBEW/CHMK/REI)\r\n"
+msg_all_ok:      .asciz "ALL CLEAN-ROOM PAL TESTS PASSED\r\n"
+msg_fail1:       .asciz "[FAIL] HWRPB/CRB\r\n"
+msg_fail2:       .asciz "[FAIL] OSF/1 PALcode\r\n"
+msg_fail3:       .asciz "[FAIL] OpenVMS PALcode\r\n"

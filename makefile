@@ -189,8 +189,8 @@ endif
 ifneq (,$(findstring pdp8,${MAKECMDGOALS}))
   VIDEO_USEFUL = true
 endif
-# building the pdp11, any pdp10, any 3b2, or any vax simulator could use networking support
-ifneq (,$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
+# building 433au (DEC 21143 Tulip NIC), pdp11, any pdp10, any 3b2, or any vax simulator could use networking support
+ifneq (,$(findstring 433au,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
   NETWORK_USEFUL = true
   ifneq (,$(findstring all,${MAKECMDGOALS}))
     BUILD_MULTIPLE = s
@@ -708,11 +708,34 @@ ifeq (${WIN32},)  #*nix Environments (&& cygwin)
       $(info using libpng: $(call find_lib,png) $(call find_include,png))
     endif
   endif
-  ifneq (,$(call find_include,zlib))
-    ifneq (,$(call find_lib,z))
-      OS_CCDEFS += -DHAVE_ZLIB
-      OS_LDFLAGS += -lz
-      $(info using zlib: $(call find_lib,z) $(call find_include,zlib))
+  # Prefer zlib-ng (native zng_* SIMD API + gz* API) over standard zlib for faster
+  # multi-threaded .gz/.iso.gz/.vhd.gz image handling in Alpha; fall back to
+  # pkg-config (for /usr/local installs on Linux), then standard zlib / macOS libz.tbd.
+  ifneq (,$(and $(call find_include,zlib-ng),$(call find_lib,z-ng)))
+    ZLIB_NG_INC := $(patsubst %/,%,$(dir $(call find_include,zlib-ng)))
+    ZLIB_NG_LIB := $(patsubst %/,%,$(dir $(call find_lib,z-ng)))
+    OS_CCDEFS += -DHAVE_ZLIB_NG -DWITH_GZFILEOP -DHAVE_ZLIB -I$(ZLIB_NG_INC)
+    OS_LDFLAGS += -L$(ZLIB_NG_LIB) -lz-ng
+    $(info using zlib-ng: $(call find_lib,z-ng) $(call find_include,zlib-ng))
+  else
+    ifneq (,$(shell pkg-config --exists zlib-ng 2>/dev/null && echo yes))
+      OS_CCDEFS += -DHAVE_ZLIB_NG -DWITH_GZFILEOP $(shell pkg-config --cflags zlib-ng) -DHAVE_ZLIB
+      OS_LDFLAGS += $(shell pkg-config --libs zlib-ng)
+      $(info using pkg-config zlib-ng: $(shell pkg-config --libs zlib-ng))
+    else
+      ifneq (,$(call find_include,zlib))
+        ifneq (,$(call find_lib,z))
+          OS_CCDEFS += -DHAVE_ZLIB
+          OS_LDFLAGS += -lz
+          $(info using zlib: $(call find_lib,z) $(call find_include,zlib))
+        else
+          ifeq (Darwin,$(OSTYPE))
+            OS_CCDEFS += -DHAVE_ZLIB
+            OS_LDFLAGS += -lz
+            $(info using macOS zlib: $(call find_include,zlib))
+          endif
+        endif
+      endif
     endif
   endif
   ifneq (,$(call find_include,glob))
@@ -2218,13 +2241,15 @@ CDC1700_OPT = -I ${CDC1700D}
 ### Unsupported/Incomplete simulators
 ###
 
+# Alpha (PWS 433au / AS500) adds DEC 21143 Tulip NIC + ISA/PCI peripherals and requires
+# NETWORK_OPT (PCAP/VDE/NAT/UDP) plus AIO_CCDEFS (async disk/console I/O) for UNIX/VMS guests.
 ALPHAD = ${SIMHD}/alpha
 ALPHA = ${ALPHAD}/alpha_500au_syslist.c ${ALPHAD}/alpha_cpu.c \
     ${ALPHAD}/alpha_ev5_cons.c ${ALPHAD}/alpha_ev5_pal.c \
     ${ALPHAD}/alpha_ev5_tlb.c ${ALPHAD}/alpha_fpi.c \
     ${ALPHAD}/alpha_fpv.c ${ALPHAD}/alpha_io.c \
-    ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c
-ALPHA_OPT = -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64
+    ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c ${ALPHAD}/alpha_tulip.c ${ALPHAD}/alpha_periph.c
+ALPHA_OPT = -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${AIO_CCDEFS}
 
 SAGED = ${SIMHD}/SAGE
 SAGE = ${SAGED}/sage_cpu.c ${SAGED}/sage_sys.c ${SAGED}/sage_stddev.c \
@@ -2257,7 +2282,7 @@ ALL = pdp1 pdp4 pdp7 pdp8 pdp9 pdp15 pdp11 pdp10 \
 
 all : ${ALL}
 
-EXPERIMENTAL = alpha pdq3 sage
+EXPERIMENTAL = 433au pdq3 sage
 
 experimental : ${EXPERIMENTAL}
 
@@ -2884,13 +2909,13 @@ ifneq (,$(call find_test,${SIGMAD},sigma))
 	$@ $(call find_test,${SIGMAD},sigma) ${TEST_ARG}
 endif
 
-alpha : ${BIN}alpha${EXE}
+433au : ${BIN}433au${EXE}
 
-${BIN}alpha${EXE} : ${ALPHA} ${SIM}
+${BIN}433au${EXE} : ${ALPHA} ${SIM}
 	${MKDIRBIN}
 	${CC} ${ALPHA} ${SIM} ${ALPHA_OPT} ${CC_OUTSPEC} ${LDFLAGS}
-ifneq (,$(call find_test,${ALPHAD},alpha))
-	$@ $(call find_test,${ALPHAD},alpha) ${TEST_ARG}
+ifneq (,$(call find_test,${ALPHAD},433au))
+	$@ $(call find_test,${ALPHAD},433au) ${TEST_ARG}
 endif
 
 sage : ${BIN}sage${EXE}

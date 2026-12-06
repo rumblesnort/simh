@@ -48,6 +48,7 @@
 #define MEMSIZE         (cpu_unit.capac)
 #define ADDR_IS_MEM(x)  ((x) < MEMSIZE)
 #define DEV_DIB         (1u << (DEV_V_UF + 0))          /* takes a DIB */
+#define TMR_CLK         0                               /* SIMH calibrated clock timer */
 
 /* Simulator stops */
 
@@ -115,7 +116,7 @@
 #define I_FSRC          (I_M_FSRC << I_V_FSRC)
 #define  I_FSRC_X       0x0200                          /* data type X */
 #define I_V_FFNC        5                               /* floating function */
-#define I_M_FFNC        0x7F
+#define I_M_FFNC        0x3F
 #define I_V_LIT8        13                              /* integer 8b literal */
 #define I_M_LIT8        0xFF
 #define I_V_ILIT        12                              /* literal flag */
@@ -269,7 +270,7 @@ typedef struct {
 /* PTE - hardware format */
 
 #define PTE_V_PFN       32                              /* PFN */
-#define PFN_MASK        0xFFFFFFFF
+#define PFN_MASK        0xFFFFFFFF00000000
 #define PTE_V_UWE       15                              /* write enables */
 #define PTE_V_SWE       14
 #define PTE_V_EWE       13

@@ -1,0 +1,534 @@
+; entry_resident.S: Resident Chipset, PT, & HWRPB Setup (Relocated Below 2MB)
+;
+; Copyright (c) 2026, Richard Fogle
+; SPDX-License-Identifier: BSD-3-Clause
+;
+; Redistribution and use in source and binary forms, with or without
+; modification, are permitted provided that the following conditions are met:
+;
+; 1. Redistributions of source code must retain the above copyright notice,
+;    this list of conditions and the following disclaimer.
+; 2. Redistributions in binary form must reproduce the above copyright notice,
+;    this list of conditions and the following disclaimer in the documentation
+;    and/or other materials provided with the distribution.
+; 3. Neither the name of the copyright holder nor the names of its
+;    contributors may be used to endorse or promote products derived from
+;    this software without specific prior written permission.
+;
+; THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+; AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+; IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+; ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+; LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+; CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+; SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+; INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+; CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+; ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+; POSSIBILITY OF SUCH DAMAGE.
+;
+; =============================================================================
+; Clean-Room Sources Cited:
+;   [PALSDG] PALcode System Design Guide (EC-QFGLC-TE), Ch. 2.2 ("SROM Power-Up
+;            Handoff Parameters a0..a5") & Ch. 5 ("Early Hardware Initialization")
+;   [PYXIS]  21174 Core Logic Technical Reference & PWS 433au (Miata) Manual
+;            (EK-ALMIA-UI), Ch. 2-3 (CSR_CNFG BWEN, Interrupt Mask, Window 0)
+;   [AARM3]  Alpha Architecture Reference Manual, 3rd Ed. (EY-T132E-DP):
+;            - Part I, Ch. 5: 3-Level 8KB Page Table Format
+;            - Part III, Ch. 26, Sec. 26.1: HWRPB (0x2000), Slot, MEMDSC, CTB, CRB
+; =============================================================================
+
+    .align 3
+_resident_srom_entry:
+    ; Step 1: Capture SROM handoff parameters ([PALSDG] Sec. 2.2)
+    ;   a0 (r16) = CPU ID / EV56, a1 (r17) = good memory size
+    LI      sp, SRM_STACK_PA
+    LI      r8, 0x1000000               ; Minimum sanity floor = 16 MB
+    CMPULT  a1, r8, r9
+    BEQ     r9, 1f
+    LI      a1, 0x10000000              ; Default 256 MB if caller didn't populate a1
+1:
+    HW_MTPR a1, PT_MEMSIZE
+    HW_MTPR r31, PT_WHAMI
+    HW_MTPR r31, PT_SYSVAL
+    HW_MTPR r31, PT_UNIQUE
+    HW_MTPR r31, PT_MCES
+    HW_MTPR r31, PT_KGP
+    HW_MTPR r31, PT_PS
+
+    ; Step 2: Program EV56 PAL_BASE & CPU Execution State ([EV5HRM] Sec. 5.1-5.2)
+    LI      r8, PAL_CONSOLE_BASE
+    HW_MTPR r8, EV5_PAL_BASE
+    LI      r8, ICSR_INIT_VAL
+    HW_MTPR r8, EV5_ICSR
+    LI      r8, MCSR_INIT_VAL
+    HW_MTPR r8, EV5_MCSR
+    HW_MTPR r31, EV5_ICM
+    HW_MTPR r31, EV5_DTB_CM
+    HW_MTPR r31, EV5_ALT_MODE
+    HW_MTPR r31, EV5_ITB_ASN
+    HW_MTPR r31, EV5_DTB_ASN
+    HW_MTPR r31, EV5_ITB_IA
+    HW_MTPR r31, EV5_DTB_IA
+    MOV     31, r8
+    HW_MTPR r8, EV5_IPL
+    LI      r8, (1 << CC_CTL_ENB_BIT)
+    HW_MTPR r8, EV5_CC_CTL
+
+    ; Step 3: Initialize 21174 Pyxis Core Logic Chipset ([PYXIS] Ch. 3)
+    ; Enable Byte/Word I/O transactions (BWEN=1) at PYXIS_CSR_BASE + 0x140
+    LI      r8, PYXIS_CSR_BASE
+    MOV     1, r9                       ; CIA_CNFG_BWEN = 0x1
+    HW_ST/VQ r9, PYXIS_CSR_CNFG(r8)
+    ; Clear pending Pyxis error status & configure 1GB DMA Window 0 (0x40000000 -> PA 0)
+    LI      r9, 0x00000FFF
+    LI      r10, PYXIS_CSR_BASE + 0x8200
+    HW_ST/VQ r9, 0(r10)                 ; Clear PYXIS_ERR (W1C)
+    LI      r8, PYXIS_WIN_BASE + 0x400
+    LI      r9, 0x40000001              ; W0_BASE = 1GB | W_EN
+    HW_ST/VQ r9, 0x000(r8)
+    LI      r9, 0x3FF00000              ; W0_MASK = 1GB - 1MB
+    HW_ST/VQ r9, 0x040(r8)
+    HW_ST/VQ r31, 0x080(r8)             ; T0_BASE = 0
+    ; Mask Pyxis PCI interrupts cleanly while in polled console
+    LI      r8, PYXIS_INT_BASE
+    HW_ST/VQ r31, PYXIS_INT_MASK(r8)
+    MB
+
+    ; Step 4: Initialize Legacy ISA SIO & Miata PCI Topology via KSEG BWX I/O
+    BSR     ra, srm_uart_init
+    BSR     ra, srm_pic_rtc_init
+    BSR     ra, srm_pci_init
+
+    ; Step 5: Build 3-level SRM Bootstrap Page Tables at SRM_BOOTPT_PA (0x040000)
+    BSR     ra, srm_build_boot_pt
+
+    ; Step 6: Build HWRPB at 0x2000, CPU Slot, MEMDSC, CTB, CRB, DSRDB ([AARM3] Ch. 26)
+    BSR     ra, srm_build_hwrpb
+
+    ; Step 7: Transition from PALmode into Kernel Mode at srm_console_main
+    LI      r1, srm_console_main
+    BIC     r1, 3, r1
+    HW_MTPR r1, EV5_EXC_ADDR
+    HW_REI
+
+; -----------------------------------------------------------------------------
+; Initialize 8259A PIC (masked), MC146818 RTC ([PYXIS] SIO)
+; -----------------------------------------------------------------------------
+srm_pic_rtc_init:
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_IO_BASE
+    MOV     0x11, r2                    ; ICW1
+    STB     r2, PIC1_CMD_PORT(r1)
+    STB     r2, PIC2_CMD_PORT(r1)
+    MOV     0x08, r2                    ; ICW2 vector base 0x08
+    STB     r2, PIC1_DATA_PORT(r1)
+    MOV     0x70, r2                    ; Slave base 0x70
+    STB     r2, PIC2_DATA_PORT(r1)
+    MOV     0x04, r2                    ; ICW3 cascade IRQ2
+    STB     r2, PIC1_DATA_PORT(r1)
+    MOV     0x02, r2
+    STB     r2, PIC2_DATA_PORT(r1)
+    MOV     0x01, r2                    ; ICW4 8086 mode
+    STB     r2, PIC1_DATA_PORT(r1)
+    STB     r2, PIC2_DATA_PORT(r1)
+    MOV     0xFF, r2                    ; OCW1 mask all
+    STB     r2, PIC1_DATA_PORT(r1)
+    STB     r2, PIC2_DATA_PORT(r1)
+    ; Configure MC146818 RTC (Reg A = 0x26 -> 1024 Hz periodic rate, Reg B = 0x02 -> 24h)
+    MOV     RTC_REG_A, r2
+    STB     r2, RTC_ADDR_PORT(r1)
+    MOV     0x26, r2
+    STB     r2, RTC_DATA_PORT(r1)
+    MOV     RTC_REG_B, r2
+    STB     r2, RTC_ADDR_PORT(r1)
+    MOV     0x02, r2
+    STB     r2, RTC_DATA_PORT(r1)
+    MB
+    RET     (ra)
+
+; -----------------------------------------------------------------------------
+; Enumerate & Configure Miata PCI0/PCI1 Devices ([PYXIS] Ch. 4; PCI Local Bus 2.1)
+; - Bus 0, Slot 20: DEC 21152 PCI-to-PCI Bridge (open IO 0x8000..0x9FFF, Mem 0x09000000..0x09FFFFFF)
+; - Bus 1, Slot 7..11: DEC 21143 Tulip NICs & QLogic ISP1020 SCSI (BAR0/BAR1/CMD/IntLine)
+; -----------------------------------------------------------------------------
+srm_pci_init:
+    ; 1. DEC 21152 P2P Bridge (Bus 0, Slot 20, Func 0 via BWX_CFG0)
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_CFG0_BASE + (20 << 11)
+    LI      r2, 0x20010100              ; Lat=0x20, Sub=1, Sec=1, Pri=0
+    STL     r2, 0x18(r1)
+    LI      r2, 0x9080                  ; I/O Base=0x8000 (0x80), I/O Limit=0x9FFF (0x90)
+    STW     r2, 0x1C(r1)
+    LI      r2, 0x09FF0900              ; Mem Base=0x09000000, Mem Limit=0x09FFFFFF
+    STL     r2, 0x20(r1)
+    LI      r2, 0x0000FFF0              ; Close Prefetch Mem window (Base > Limit)
+    STL     r2, 0x24(r1)
+    MOV     0x07, r2                    ; Command: IO + Mem + BusMaster
+    STW     r2, 0x04(r1)
+
+    ; 2. QLogic ISP1020 SCSI Controller (Bus 1, Slot 8, Func 0 via BWX_CFG1)
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_CFG1_BASE + (1 << 16) + (8 << 11)
+    LI      r2, 0x8401                  ; BAR0 = I/O 0x8400
+    STL     r2, 0x10(r1)
+    LI      r2, 0x09100000              ; BAR1 = Mem 0x09100000
+    STL     r2, 0x14(r1)
+    MOV     0x07, r2                    ; Command: IO + Mem + BusMaster
+    STW     r2, 0x04(r1)
+    MOV     12, r2                      ; Pyxis IRQ bit 20 -> SRM dec 550 irq 12 (20 - 8)
+    STB     r2, 0x3C(r1)
+
+    ; 3. DEC 21143 Tulip NICs on Bus 1 (Slot 7 = TU0, plus optional Slots 9..11)
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_CFG1_BASE + (1 << 16) + (7 << 11)
+    LDL     r2, 0x00(r1)
+    ADDL    r2, 1, r3                   ; Check if populated (!= 0xFFFFFFFF)
+    BEQ     r3, 1f
+    LI      r2, 0x8001                  ; BAR0 = I/O 0x8000
+    STL     r2, 0x10(r1)
+    LI      r2, 0x09000000              ; BAR1 = Mem 0x09000000
+    STL     r2, 0x14(r1)
+    MOV     0x07, r2
+    STW     r2, 0x04(r1)
+    MOV     16, r2                      ; Pyxis IRQ bit 24 -> SRM dec 550 irq 16 (24 - 8)
+    STB     r2, 0x3C(r1)
+1:
+    MB
+    RET     (ra)
+; -----------------------------------------------------------------------------
+srm_build_boot_pt:
+    ; Zero 40KB page table block via HW_ST/VQ
+    LI      r1, SRM_BOOTPT_PA
+    LI      r2, 0xA000
+1:
+    SUBQ    r2, 8, r2
+    ADDQ    r1, r2, r3
+    HW_ST/VQ r31, 0(r3)
+    BNE     r2, 1b
+
+    LI      r4, 0x1111                  ; PTE bits: KRE|KWE|ASM|V
+
+    ; L1[0] -> PFN(SRM_L2_LOW_PA)
+    LI      r2, (SRM_L2_LOW_PA >> 13)
+    SLL     r2, 32, r2
+    BIS     r2, r4, r2
+    HW_ST/VQ r2, 0(r1)
+    ; L1[1] (VA 0x00000002_00000000 32/43-bit console VPTB self-map) -> PFN(SRM_BOOTPT_PA)
+    ; Maps L1 page itself at VA 0x200802000 (used by Linux aboot/OSF bootloaders; [AARM3] Ch. 26)
+    LI      r2, (SRM_BOOTPT_PA >> 13)
+    SLL     r2, 32, r2
+    BIS     r2, r4, r2
+    HW_ST/VQ r2, 8(r1)
+    ; L1[1023] (VA 0xFFFFFFFE_00000000 64-bit VPTB self-map) -> PFN(SRM_BOOTPT_PA)
+    LI      r2, (SRM_BOOTPT_PA >> 13)
+    SLL     r2, 32, r2
+    BIS     r2, r4, r2
+    LI      r10, (1023 * 8)
+    ADDQ    r1, r10, r10
+    HW_ST/VQ r2, 0(r10)
+
+    ; L2_LOW:
+    LI      r1, SRM_L2_LOW_PA
+    ; L2[0] -> SRM_L3_LOW_PA (identity VA 0x00000000..0x007FFFFF)
+    LI      r2, (SRM_L3_LOW_PA >> 13)
+    SLL     r2, 32, r2
+    BIS     r2, r4, r2
+    HW_ST/VQ r2, (0 * 8)(r1)
+    ; L2[32] -> SRM_L3_HWRPB_PA (VA 0x10000000)
+    LI      r2, (SRM_L3_HWRPB_PA >> 13)
+    SLL     r2, 32, r2
+    BIS     r2, r4, r2
+    HW_ST/VQ r2, (32 * 8)(r1)
+    ; L2[64] -> SRM_L3_BOOT_PA (VA 0x20000000)
+    LI      r2, (SRM_L3_BOOT_PA >> 13)
+    SLL     r2, 32, r2
+    BIS     r2, r4, r2
+    LDA     r10, 512(r1)
+    HW_ST/VQ r2, 0(r10)
+    ; L2[128] (VA 0x40000000 -> self-map SRM_L2_LOW_PA for 32-bit console VPTB)
+    LI      r2, (SRM_L2_LOW_PA >> 13)
+    SLL     r2, 32, r2
+    BIS     r2, r4, r2
+    LI      r10, (128 * 8)
+    ADDQ    r1, r10, r10
+    HW_ST/VQ r2, 0(r10)
+
+    ; Populate L3_LOW (1024 pages identity 0x000000..0x7FE000)
+    LI      r1, SRM_L3_LOW_PA
+    MOV     0, r2
+    LI      r3, 1024
+2:
+    SLL     r2, 32, r5
+    BIS     r5, r4, r5
+    HW_ST/VQ r5, 0(r1)
+    ADDQ    r1, 8, r1
+    ADDQ    r2, 1, r2
+    SUBQ    r3, 1, r3
+    BNE     r3, 2b
+
+    ; Populate L3_HWRPB: VA 0x10000000 -> PA 0x2000 (512KB)
+    LI      r1, SRM_L3_HWRPB_PA
+    MOV     1, r2
+    MOV     64, r3
+3:
+    SLL     r2, 32, r5
+    BIS     r5, r4, r5
+    HW_ST/VQ r5, 0(r1)
+    ADDQ    r1, 8, r1
+    ADDQ    r2, 1, r2
+    SUBQ    r3, 1, r3
+    BNE     r3, 3b
+
+    ; Populate L3_BOOT: initially map VA 0x20000000 -> PA SRM_BOOTBLOCK_PA (1MB)
+    LI      r1, SRM_L3_BOOT_PA
+    LI      r2, (SRM_BOOTBLOCK_PA >> 13)
+    MOV     128, r3
+4:
+    SLL     r2, 32, r5
+    BIS     r5, r4, r5
+    HW_ST/VQ r5, 0(r1)
+    ADDQ    r1, 8, r1
+    ADDQ    r2, 1, r2
+    SUBQ    r3, 1, r3
+    BNE     r3, 4b
+
+    ; Record PTBR in PT_VMS_PTBR & PT_PTBR
+    LI      r1, SRM_BOOTPT_PA
+    HW_MTPR r1, PT_VMS_PTBR
+    SRL     r1, 13, r2
+    HW_MTPR r2, PT_PTBR
+    LI      r2, 0xFFFFFFFE
+    SLL     r2, 32, r2
+    HW_MTPR r2, EV5_IVPTBR
+    HW_MTPR r2, EV5_MVPTBR
+    MB
+    RET     (ra)
+
+; -----------------------------------------------------------------------------
+; Build Hardware Restart Parameter Block (HWRPB) at PA 0x2000
+; Source: [AARM3] Part III, Ch. 26, Sec. 26.1, Tables 26-1..26-7
+; -----------------------------------------------------------------------------
+srm_build_hwrpb:
+    ; Clear HWRPB area 0x2000..0x3FFF (8KB)
+    LI      r1, HWRPB_PA
+    LI      r2, 0x2000
+1:
+    SUBQ    r2, 8, r2
+    ADDQ    r1, r2, r3
+    HW_ST/VQ r31, 0(r3)
+    BNE     r2, 1b
+
+    LI      r1, HWRPB_PA
+    HW_ST/VQ r1, HWRPB_PHYS(r1)
+    LI      r2, 0x0000004250525748      ; "HWRPB\0\0\0"
+    HW_ST/VQ r2, HWRPB_IDENT(r1)
+    MOV     7, r2
+    HW_ST/VQ r2, HWRPB_REVISION(r1)
+    LI      r2, 0x1000
+    HW_ST/VQ r2, HWRPB_SIZE(r1)
+    HW_ST/VQ r31, HWRPB_CPUID(r1)
+    LI      r2, ALPHA_PAGE_SIZE
+    HW_ST/VQ r2, HWRPB_PAGESIZE(r1)
+    MOV     40, r2
+    HW_ST/VQ r2, HWRPB_PA_BITS(r1)
+    MOV     127, r2
+    HW_ST/VQ r2, HWRPB_MAX_ASN(r1)
+    LI      r2, 0x3334303334375941      ; "AY743043"
+    HW_ST/VQ r2, HWRPB_SSN(r1)
+    LDA     r2, 0x3033(r31)             ; "30\0..."
+    HW_ST/VQ r2, HWRPB_SSN + 8(r1)
+    MOV     ST_DEC_MIATA, r2            ; Systype 30 = Digital PWS 433au Miata
+    HW_ST/VQ r2, HWRPB_SYSTYPE(r1)
+    MOV     7, r2
+    HW_ST/VQ r2, HWRPB_SYSVAR(r1)
+    MOV     1, r2
+    HW_ST/VQ r2, HWRPB_SYSREV(r1)
+    LI      r2, 0x00400000              ; 1024 * 4096 Hz clock
+    HW_ST/VQ r2, HWRPB_INTR_FREQ(r1)
+    LI      r2, 433000000               ; 433 MHz cycle freq
+    HW_ST/VQ r2, HWRPB_CYCLE_FREQ(r1)
+    LI      r2, 0xFFFFFFFE
+    SLL     r2, 32, r2
+    HW_ST/VQ r2, HWRPB_VPTB(r1)
+    ; Sub-table counts and offsets
+    MOV     1, r2
+    HW_ST/VQ r2, HWRPB_NUM_CPU(r1)
+    LI      r2, 640
+    HW_ST/VQ r2, HWRPB_CPU_SZ(r1)
+    LI      r2, 0x0180
+    HW_ST/VQ r2, HWRPB_CPU_OFF(r1)
+    MOV     1, r2
+    HW_ST/VQ r2, HWRPB_N_CTB(r1)
+    LDA     r2, 256(r31)
+    HW_ST/VQ r2, HWRPB_CTB_SZ(r1)
+    LI      r2, 0x0480
+    HW_ST/VQ r2, HWRPB_CTB_OFF(r1)
+    LI      r2, 0x0580
+    HW_ST/VQ r2, HWRPB_CRB_OFF(r1)
+    LI      r2, 0x0700
+    HW_ST/VQ r2, HWRPB_MDT_OFF(r1)
+    LI      r2, 0x0900
+    HW_ST/VQ r2, HWRPB_DSRDB_OFF(r1)
+
+    ; --- Per-CPU Slot 0 at 0x2180 ([AARM3] Sec. 26.1.3 Table 26-2) ---
+    LI      r3, HWRPB_PA + 0x0180
+    LI      r2, 0x1EC                   ; PL|PM|PV|CV|PP|PA
+    HW_ST/VQ r2, 0x080(r3)
+    LI      r2, 0x4000
+    HW_ST/VQ r2, 0x088(r3)              ; pal_mem_size
+    LI      r2, 0x1000
+    HW_ST/VQ r2, 0x090(r3)              ; pal_scratch_size
+    LI      r2, PAL_CONSOLE_BASE
+    HW_ST/VQ r2, 0x098(r3)              ; pal_mem_pa
+    LI      r2, 0x012000
+    HW_ST/VQ r2, 0x0A0(r3)              ; pal_scratch_pa
+    LI      r2, 0x0001000100010128
+    HW_ST/VQ r2, 0x0A8(r3)              ; Active Console pal_revision (distinct from OSF/1)
+    MOV     MIATA_CPU_EV56, r2          ; CPU major type = 7 (EV56)
+    HW_ST/VQ r2, 0x0B0(r3)
+    LI      r2, 0x6000
+    HW_ST/VQ r2, 0x0D8(r3)              ; logout_area_pa
+    LI      r2, 0x400
+    HW_ST/VQ r2, 0x0E0(r3)              ; logout_area_len
+    LI      r2, 0x0001000100010128
+    HW_ST/VQ r2, 0x1D0(r3)              ; palcode_avail[0] (Console)
+    HW_ST/VQ r2, 0x1D8(r3)              ; palcode_avail[1] (OpenVMS)
+    LI      r2, 0x0001000200010128
+    HW_ST/VQ r2, 0x1E0(r3)              ; palcode_avail[2] (OSF/1)
+
+    ; --- CTB at 0x2480 (Format 4 WorkStation/Serial CTB; [AARM3] Ch. 26, Sec. 26.1.3) ---
+    ; +0x00 ctb_type=4, +0x08 ctb_unit=0, +0x10 rsvd=0, +0x18 dd_len=224,
+    ; +0x20..+0x30 csr/tvec/rvec=0, +0x38 ctb_term_type=2 (CTB_PRINTERPORT COM1),
+    ; +0x40 ctb_turboslot=0, +0x48 ctb_lines=24, +0x50 ctb_cols=80
+    LI      r3, HWRPB_PA + 0x0480
+    MOV     4, r2
+    HW_ST/VQ r2, 0x000(r3)              ; ctb_type = 4
+    HW_ST/VQ r31, 0x008(r3)             ; ctb_unit = 0
+    HW_ST/VQ r31, 0x010(r3)             ; ctb_reserved = 0
+    LI      r2, 224
+    HW_ST/VQ r2, 0x018(r3)              ; ctb_len = 224 (256 - 32)
+    HW_ST/VQ r31, 0x020(r3)             ; ctb_csr = 0
+    HW_ST/VQ r31, 0x028(r3)             ; ctb_tvec = 0
+    HW_ST/VQ r31, 0x030(r3)             ; ctb_rvec = 0
+    MOV     2, r2
+    HW_ST/VQ r2, 0x038(r3)              ; ctb_term_type = 2 (CTB_PRINTERPORT serial)
+    HW_ST/VQ r31, 0x040(r3)             ; ctb_turboslot = 0 (ISA COM1)
+    LI      r2, 24
+    HW_ST/VQ r2, 0x048(r3)              ; ctb_lines = 24
+    LI      r2, 80
+    HW_ST/VQ r2, 0x050(r3)              ; ctb_cols = 80
+
+    ; --- CRB at 0x2580 ---
+    LI      r3, HWRPB_PA + 0x0580
+    LI      r2, _srm_crb_dispatch_pd
+    HW_ST/VQ r2, 0x000(r3)
+    HW_ST/VQ r2, 0x008(r3)
+    LI      r2, _srm_crb_fixup_pd
+    HW_ST/VQ r2, 0x010(r3)
+    HW_ST/VQ r2, 0x018(r3)
+    MOV     1, r2
+    HW_ST/VQ r2, 0x020(r3)
+    LI      r2, 32                      ; Map 32 pages (0x010000..0x04FFFF)
+    HW_ST/VQ r2, 0x028(r3)
+    LI      r2, SRM_RESIDENT_PA
+    HW_ST/VQ r2, 0x030(r3)
+    HW_ST/VQ r2, 0x038(r3)
+    LI      r2, 32
+    HW_ST/VQ r2, 0x040(r3)
+
+    ; --- MEMDSC at 0x2700 ---
+    ; Cluster 0: PFN 0..0xFF (0..2MB reserved for HWRPB/PAL/SRM/PT/secondary boot)
+    ; Cluster 1: PFN 0x100..(total_pages - 1) (free OS RAM >= 2MB)
+    ; Cluster 2: PFN (total_pages - 1) (1 reserved page)
+    LI      r3, HWRPB_PA + 0x0700
+    MOV     3, r2
+    HW_ST/VQ r2, 0x010(r3)
+    ; Cluster 0 (+0x18)
+    HW_ST/VQ r31, 0x018(r3)
+    LI      r2, 0x100
+    HW_ST/VQ r2, 0x020(r3)
+    MOV     1, r2
+    HW_ST/VQ r2, 0x048(r3)
+    ; Cluster 1 (+0x50)
+    HW_MFPR r4, PT_MEMSIZE
+    SRL     r4, 13, r4
+    LI      r2, 0x100
+    LDA     r6, 0x101(r31)
+    SUBQ    r4, r6, r5
+    HW_ST/VQ r2, 0x050(r3)
+    HW_ST/VQ r5, 0x058(r3)
+    HW_ST/VQ r5, 0x060(r3)
+    LI      r2, SRM_MEM_BITMAP_PA
+    HW_ST/VQ r2, 0x068(r3)
+    HW_ST/VQ r2, 0x070(r3)
+    HW_ST/VQ r31, 0x080(r3)
+    ; Cluster 2 (+0x88)
+    SUBQ    r4, 1, r6
+    HW_ST/VQ r6, 0x088(r3)
+    MOV     1, r2
+    HW_ST/VQ r2, 0x090(r3)
+    HW_ST/VQ r2, 0x0B8(r3)
+
+    ; Populate Cluster 1 all-1s bitmap at SRM_MEM_BITMAP_PA
+    ADDQ    r5, 63, r6
+    SRL     r6, 6, r6
+    LI      r7, SRM_MEM_BITMAP_PA
+    LI      r8, -1
+    MOV     0, r9
+2:
+    BEQ     r6, 3f
+    HW_ST/VQ r8, 0(r7)
+    ADDQ    r9, r8, r9
+    ADDQ    r7, 8, r7
+    SUBQ    r6, 1, r6
+    BR      r31, 2b
+3:
+    HW_ST/VQ r9, 0x078(r3)
+    ADDQ    r3, 8, r4
+    MOV     23, r5
+    MOV     0, r6
+4:
+    HW_LD/VQ r7, 0(r4)
+    ADDQ    r6, r7, r6
+    ADDQ    r4, 8, r4
+    SUBQ    r5, 1, r5
+    BNE     r5, 4b
+    HW_ST/VQ r6, 0x000(r3)
+
+    ; --- DSRDB at 0x2900 ([AARM3] Ch. 26; Dynamic System Recognition) ---
+    LI      r3, HWRPB_PA + 0x0900
+    LI      r2, 433
+    HW_ST/VQ r2, 0x000(r3)              ; smm
+    LI      r2, 0x018
+    HW_ST/VQ r2, 0x008(r3)              ; lurt_off
+    LI      r2, 0x028
+    HW_ST/VQ r2, 0x010(r3)              ; sysname_off
+    MOV     34, r2
+    HW_ST/VQ r2, 0x028(r3)              ; sysname length = 34
+    ; Copy 34-byte ASCII name into DSRDB + 0x030
+    LI      r4, str_dsrdb_sysname
+    ADDQ    r3, 0x030, r5
+    MOV     5, r6                       ; 5 quadwords (40 bytes)
+6:
+    HW_LD/VQ r7, 0(r4)
+    HW_ST/VQ r7, 0(r5)
+    ADDQ    r4, 8, r4
+    ADDQ    r5, 8, r5
+    SUBQ    r6, 1, r6
+    BNE     r6, 6b
+
+    ; --- HWRPB Header Checksum ---
+    MOV     r1, r4
+    MOV     36, r5
+    MOV     0, r6
+5:
+    HW_LD/VQ r7, 0(r4)
+    ADDQ    r6, r7, r6
+    ADDQ    r4, 8, r4
+    SUBQ    r5, 1, r5
+    BNE     r5, 5b
+    HW_ST/VQ r6, HWRPB_CHKSUM(r1)
+    MB
+    RET     (ra)
+
+    .align 3
+str_dsrdb_sysname:
+    .ascii "Digital Personal WorkStation 433au"
+    .byte 0, 0, 0, 0, 0, 0
