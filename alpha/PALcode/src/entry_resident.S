@@ -272,17 +272,11 @@ srm_build_boot_pt:
     HW_ST/VQ r2, 0(r1)
     ; L1[1] (VA 0x00000002_00000000 32/43-bit console VPTB self-map) -> PFN(SRM_BOOTPT_PA)
     ; Maps L1 page itself at VA 0x200802000 (used by Linux aboot/OSF bootloaders; [AARM3] Ch. 26)
+    ; Leave L1[1023] (0xFFFFFFFE_00000000) unmapped so Tru64 vmunix & OpenVMS S0/S1 are free.
     LI      r2, (SRM_BOOTPT_PA >> 13)
     SLL     r2, 32, r2
     BIS     r2, r4, r2
     HW_ST/VQ r2, 8(r1)
-    ; L1[1023] (VA 0xFFFFFFFE_00000000 64-bit VPTB self-map) -> PFN(SRM_BOOTPT_PA)
-    LI      r2, (SRM_BOOTPT_PA >> 13)
-    SLL     r2, 32, r2
-    BIS     r2, r4, r2
-    LI      r10, (1023 * 8)
-    ADDQ    r1, r10, r10
-    HW_ST/VQ r2, 0(r10)
 
     ; L2_LOW (leave L2[0] unmapped so VA 0..8MB is free for OS/VMS APB.EXE):
     LI      r1, SRM_L2_LOW_PA
@@ -364,8 +358,8 @@ srm_build_boot_pt:
     HW_MTPR r1, PT_VMS_PTBR
     SRL     r1, 13, r2
     HW_MTPR r2, PT_PTBR
-    LI      r2, 0xFFFFFFFE
-    SLL     r2, 32, r2
+    MOV     2, r2
+    SLL     r2, 32, r2                  ; Console VPTB = 0x00000002_00000000 (L1[1])
     HW_MTPR r2, EV5_IVPTBR
     HW_MTPR r2, EV5_MVPTBR
     MB
@@ -414,7 +408,7 @@ srm_build_hwrpb:
     HW_ST/VQ r2, HWRPB_INTR_FREQ(r1)
     LI      r2, 433000000               ; 433 MHz cycle freq
     HW_ST/VQ r2, HWRPB_CYCLE_FREQ(r1)
-    LI      r2, 0xFFFFFFFE
+    MOV     2, r2
     SLL     r2, 32, r2
     HW_ST/VQ r2, HWRPB_VPTB(r1)
     ; Sub-table counts and offsets
