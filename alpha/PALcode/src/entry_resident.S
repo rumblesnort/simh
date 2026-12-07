@@ -448,18 +448,18 @@ srm_build_hwrpb:
     HW_ST/VQ r2, 0x098(r3)              ; pal_mem_pa
     LI      r2, 0x028000
     HW_ST/VQ r2, 0x0A0(r3)              ; pal_scratch_pa (above srm_cmd_buf)
-    LI      r2, 0x0001000100010128
-    HW_ST/VQ r2, 0x0A8(r3)              ; Active Console pal_revision (distinct from OSF/1)
+    LI      r2, 0x0001000100010702
+    HW_ST/VQ r2, 0x0A8(r3)              ; Active Console pal_revision (7.2-1)
     MOV     5, r2                       ; CPU major type = 5 (EV5/EV56 family for OpenVMS 1E05)
     HW_ST/VQ r2, 0x0B0(r3)
     LI      r2, 0x6000
     HW_ST/VQ r2, 0x0D8(r3)              ; logout_area_pa
     LI      r2, 0x400
     HW_ST/VQ r2, 0x0E0(r3)              ; logout_area_len
-    LI      r2, 0x0001000100010128
+    LI      r2, 0x0001000100010702
     HW_ST/VQ r2, 0x1D0(r3)              ; palcode_avail[0] (Console)
     HW_ST/VQ r2, 0x1D8(r3)              ; palcode_avail[1] (OpenVMS)
-    LI      r2, 0x0001000200020128
+    LI      r2, 0x0001000200020702
     HW_ST/VQ r2, 0x1E0(r3)              ; palcode_avail[2] (OSF/1)
 
     ; --- CTB at 0x2480 (Format 4 WorkStation/Serial CTB; [AARM3] Ch. 26, Sec. 26.1.3) ---
