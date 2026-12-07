@@ -81,11 +81,11 @@ PAL_VMS_BASE:
     BR      r31, vms_post_scb_same_ipl
 
     .org PAL_VMS_BASE + PALO_TRAP
-    HW_MFPR r4, EV5_EXC_SUM
-    HW_MFPR r5, EV5_EXC_MASK
+    HW_MFPR r9, EV5_EXC_SUM
+    HW_MFPR r10, EV5_EXC_MASK
     HW_MTPR r31, EV5_EXC_SUM
     LDA     r8, SCB_ARITH(r31)
-    BR      r31, vms_post_scb_same_ipl
+    BR      r31, vms_post_scb_fault_same_ipl
 
     .org PAL_VMS_BASE + PALO_FDIS
     LDA     r8, SCB_FDIS(r31)
@@ -104,6 +104,8 @@ PAL_VMS_BASE:
 ;   r10 = Target new Mode (0=K, 1=E, 2=S, 3=U)
 ; Preserves R2..R7 via stack frame before vectoring cleanly to SCB[r8].
 vms_post_scb_full:
+    HW_MTPR r31, PT_KGP
+vms_post_scb_common:
     ; Preserve inputs & EXC_ADDR in OSF-reserved PALtemps (unused in VMS mode)
     ; so nested DTB misses on virtual stack frame writes cannot clobber them.
     HW_MTPR r8, PT_ENT_UNA              ; SCB offset
@@ -183,9 +185,27 @@ vms_post_scb_full:
     ADDQ    r11, r8, r11
     HW_LD/VQ r12, 0(r11)                ; Vector PC
     HW_LD/VQ r3, 8(r11)                 ; Vector parameter -> R3 per VMS SCB spec
+    HW_MFPR r13, PT_KGP
+    BEQ     r13, 6f
+    HW_MTPR r31, PT_KGP
+    HW_MFPR r4, PT_ENT_ARITH
+    MOV     r25, r5
+6:
     BIC     r12, 3, r12
     HW_MTPR r12, EV5_EXC_ADDR
     HW_REI
+
+vms_post_scb_fault_same_ipl:
+    ; Inputs: r8 = SCB offset, r9 = handler R4, r10 = handler R5 (caller R4/R5 preserved)
+    HW_MTPR r9, PT_ENT_ARITH
+    MOV     r10, r25
+    MOV     1, r11
+    HW_MTPR r11, PT_KGP
+    HW_MFPR r9, PT_PS
+    SRL     r9, 8, r9
+    AND     r9, 0x1F, r9
+    MOV     0, r10
+    BR      r31, vms_post_scb_common
 
 vms_post_scb_kernel:
     MOV     0, r10                      ; Kernel mode
@@ -209,11 +229,11 @@ vms_rei_handler:
     HW_LD/Q r8, VMS_FRM_PC(sp)          ; saved PC
     HW_LD/Q r9, VMS_FRM_PS(sp)          ; target PS
     LDA     sp, VMS_FRAME_SIZE(sp)
-    SRL     r9, 56, r10
+    HW_MFPR r11, PT_PS                  ; Current PS holds SPA<61:56> from trap entry
+    SRL     r11, 56, r10
     AND     r10, 0x3F, r10
-    ADDQ    sp, r10, sp                 ; undo PS<SPA> pre-alignment
+    ADDQ    sp, r10, sp                 ; undo current PS<SPA> pre-alignment
     ; Determine current mode & target mode
-    HW_MFPR r11, PT_PS
     SRL     r11, 3, r11
     AND     r11, 3, r11                 ; cur_mode
     SRL     r9, 3, r12
@@ -266,23 +286,23 @@ vms_rei_handler:
 
 ; OpenVMS Trap / Fault / Interrupt Handlers
 vms_iaccv_handler:
-    HW_MFPR r4, EV5_EXC_ADDR
-    BIC     r4, 3, r4                   ; r4 = faulting VA
-    MOV     1, r5                       ; r5 = -1? No, ACV MMW execute
+    HW_MFPR r9, EV5_EXC_ADDR
+    BIC     r9, 3, r9                   ; r4_arg = faulting VA
+    MOV     1, r10                      ; r5_arg = MMW
     LDA     r8, SCB_ACV(r31)
-    BR      r31, vms_post_scb_same_ipl
+    BR      r31, vms_post_scb_fault_same_ipl
 
 vms_algn_handler:
-    HW_MFPR r4, EV5_VA
-    HW_MFPR r5, EV5_MM_STAT
-    AND     r5, 1, r5
+    HW_MFPR r9, EV5_VA
+    HW_MFPR r10, EV5_MM_STAT
+    AND     r10, 1, r10
     LDA     r8, SCB_ALIGN(r31)
-    BR      r31, vms_post_scb_same_ipl
+    BR      r31, vms_post_scb_fault_same_ipl
 
 vms_dflt_handler:
-    HW_MFPR r4, EV5_VA
+    HW_MFPR r9, EV5_VA                  ; r4_arg = faulting VA
     HW_MFPR r11, EV5_MM_STAT
-    AND     r11, 1, r5                  ; r5 = write flag
+    AND     r11, 1, r10                 ; r5_arg = write flag
     AND     r11, (1 << MM_STAT_ACV_V), r12
     BNE     r12, 1f
     AND     r11, (1 << MM_STAT_FOR_V), r12
@@ -290,13 +310,13 @@ vms_dflt_handler:
     AND     r11, (1 << MM_STAT_FOW_V), r12
     BNE     r12, 3f
     LDA     r8, SCB_TNV(r31)
-    BR      r31, vms_post_scb_same_ipl
+    BR      r31, vms_post_scb_fault_same_ipl
 1:  LDA     r8, SCB_ACV(r31)
-    BR      r31, vms_post_scb_same_ipl
+    BR      r31, vms_post_scb_fault_same_ipl
 2:  LDA     r8, SCB_FOR(r31)
-    BR      r31, vms_post_scb_same_ipl
+    BR      r31, vms_post_scb_fault_same_ipl
 3:  LDA     r8, SCB_FOW(r31)
-    BR      r31, vms_post_scb_same_ipl
+    BR      r31, vms_post_scb_fault_same_ipl
 
 vms_intr_handler:
     HW_MFPR r9, EV5_INTID               ; r9 = highest pending IPL
@@ -308,7 +328,47 @@ vms_intr_handler:
     BNE     r8, 11f                     ; Interval Clock
     CMPULT  r9, 16, r8
     BNE     r8, 12f                     ; Software interrupt (SISR 1..15)
-    LDA     r8, SCB_IO(r31)
+    ; Hardware I/O IRQ from 21174 Pyxis: decode PYXIS_INT_REQ & PYXIS_INT_MASK
+    LI      r10, PYXIS_INT_BASE
+    HW_LD/VQ r8, PYXIS_INT_REQ(r10)
+    HW_LD/VQ r11, PYXIS_INT_MASK(r10)
+    AND     r8, r11, r8
+    CMPEQ   r9, 20, r11
+    BNE     r11, 13f
+    BIC     r8, 1, r8
+    BR      r31, 14f
+13: AND     r8, 1, r8
+14: BEQ     r8, 19f
+    MOV     0, r10
+15: BLBS    r8, 16f
+    SRL     r8, 1, r8
+    ADDQ    r10, 1, r10
+    BNE     r8, 15b
+19: HW_REI
+16:
+    CMPEQ   r10, 7, r11
+    BNE     r11, 17f
+    CMPULT  r10, 8, r11
+    BNE     r11, 18f
+    SUBQ    r10, 8, r11
+    SLL     r11, 4, r11
+    LDA     r8, 0x900(r11)
+    BR      r31, vms_post_scb_kernel
+17:
+    LI      r11, 0x0000008720000000
+    HW_LD/V r8, 0(r11)
+    AND     r8, 0xFF, r8
+    AND     r8, 7, r12
+    AND     r8, 0xF8, r11
+    CMPEQ   r11, 0x70, r11
+    SLL     r11, 3, r11
+    ADDQ    r12, r11, r12
+    SLL     r12, 4, r12
+    LDA     r8, 0x800(r12)
+    BR      r31, vms_post_scb_kernel
+18:
+    SLL     r10, 4, r11
+    LDA     r8, 0x800(r11)
     BR      r31, vms_post_scb_kernel
 10: ; Deliver AST for highest enabled pending mode -> SCB 0x240 + 0x10*mode
     HW_MFPR r10, EV5_ASTRR
@@ -371,6 +431,8 @@ vms_itbm_handler:
     S8ADDQ  r9, r11, r10
     HW_LD/VQ r12, 0(r10)
     BLBC    r12, 9f
+    AND     r12, 8, r9                  ; Check PTE_FOE (bit 3)
+    BNE     r9, 10f
     HW_MTPR r8, EV5_ITB_TAG
     HW_MTPR r12, EV5_ITB_PTE
     HW_REI
@@ -384,13 +446,22 @@ vms_itbm_handler:
     HW_MTPR r12, EV5_ITB_PTE
     HW_REI
 9:
-    MOV     r8, r4
-    MOV     0, r5
+    MOV     r8, r9
+    MOV     0, r10
     LDA     r8, SCB_TNV(r31)
-    BR      r31, vms_post_scb_same_ipl
+    BR      r31, vms_post_scb_fault_same_ipl
+10:
+    MOV     r8, r9
+    MOV     0, r10
+    LDA     r8, SCB_FOE(r31)
+    BR      r31, vms_post_scb_fault_same_ipl
 
 vms_dtbm_handler:
     HW_MFPR r8, EV5_VA
+    SRL     r8, 41, r9
+    AND     r9, 3, r9
+    CMPEQ   r9, 2, r10
+    BNE     r10, 8f
     HW_MFPR r11, PT_VMS_PTBR
     BEQ     r11, 9f
     SLL     r8, 21, r9
@@ -415,12 +486,21 @@ vms_dtbm_handler:
     HW_MTPR r12, EV5_DTB_PTE
     HW_MTPR r8, EV5_DTB_TAG
     HW_REI
+8:
+    ZAPNOT  r8, 0x1F, r9
+    SRL     r9, 13, r9
+    SLL     r9, 32, r9
+    LI      r10, 0x1111                 ; KRE|KWE|ASM|V
+    BIS     r9, r10, r12
+    HW_MTPR r12, EV5_DTB_PTE
+    HW_MTPR r8, EV5_DTB_TAG
+    HW_REI
 9:
-    MOV     r8, r4
-    HW_MFPR r5, EV5_MM_STAT
-    AND     r5, 1, r5
+    MOV     r8, r9
+    HW_MFPR r10, EV5_MM_STAT
+    AND     r10, 1, r10
     LDA     r8, SCB_TNV(r31)
-    BR      r31, vms_post_scb_same_ipl
+    BR      r31, vms_post_scb_fault_same_ipl
 
 ; -----------------------------------------------------------------------------
 ; OpenVMS Privileged CALL_PAL Table (0x2000..0x2FC0)
@@ -726,8 +806,9 @@ vms_dtbm_handler:
     BR      r31, vms_probe_handler
 
     .org PAL_VMS_BASE + PALO_CALLUNPR + (0x11 << 6)
-    HW_MFPR v0, PT_PS                    ; 0x91 RD_PS
-    AND     v0, 0xFF, v0
+    HW_MFPR v0, PT_PS                    ; 0x91 RD_PS -> PS<12:0> (IPL<12:8>, VMM<7>, CM<4:3>, SW<2:0>)
+    LI      r8, 0x1FFF
+    AND     v0, r8, v0
     HW_REI
 
     .org PAL_VMS_BASE + PALO_CALLUNPR + (0x12 << 6)

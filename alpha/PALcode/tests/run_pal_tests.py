@@ -29,7 +29,7 @@
 # POSSIBILITY OF SUCH DAMAGE.
 
 """Build pal_verify.bin onto a synthetic Alpha SRM bootblock disk image and run
-end-to-end verification inside 433au:
+end-to-end verification inside miata:
   1. Boot clean-room miata_fw.bin -> SRM prompt (>>>)
   2. Issue 'BOOT' -> QLogic ISP1020 reads LBN 0 bootblock, validates checksum,
      loads pal_verify.bin to VA 0x20000000, and jumps via HW_REI

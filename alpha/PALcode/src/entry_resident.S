@@ -93,6 +93,12 @@ _resident_srom_entry:
     ; Mask Pyxis PCI interrupts cleanly while in polled console
     LI      r8, PYXIS_INT_BASE
     HW_ST/VQ r31, PYXIS_INT_MASK(r8)
+    ; Configure disjoint Sparse Mem (0x80C) and Sparse I/O A/B (0x02000000) ([PYXIS] Ch. 3)
+    LI      r8, PYXIS_CSR_BASE + 0x400
+    LI      r9, 0x0000080C              ; HAE_MEM: Sparse Mem0 0..128MB, Mem1 128..192MB, Mem2 192..224MB
+    HW_ST/VQ r9, 0x00(r8)
+    LI      r9, 0x02000000              ; HAE_IO: Sparse IO A = 0x02000000, B = 0x00000000
+    HW_ST/VQ r9, 0x40(r8)
     MB
 
     ; Step 4: Initialize Legacy ISA SIO & Miata PCI Topology via KSEG BWX I/O
@@ -106,8 +112,9 @@ _resident_srom_entry:
     ; Step 6: Build HWRPB at 0x2000, CPU Slot, MEMDSC, CTB, CRB, DSRDB ([AARM3] Ch. 26)
     BSR     ra, srm_build_hwrpb
 
-    ; Step 7: Transition from PALmode into Kernel Mode at srm_console_main
-    LI      r1, srm_console_main
+    ; Step 7: Transition from PALmode into Kernel Mode at srm_console_main (VA = PA + SRM_VA_OFFSET)
+    LI      sp, SRM_STACK_PA + SRM_VA_OFFSET
+    LI      r1, srm_console_main + SRM_VA_OFFSET
     BIC     r1, 3, r1
     HW_MTPR r1, EV5_EXC_ADDR
     HW_REI
@@ -148,8 +155,8 @@ srm_pic_rtc_init:
 
 ; -----------------------------------------------------------------------------
 ; Enumerate & Configure Miata PCI0/PCI1 Devices ([PYXIS] Ch. 4; PCI Local Bus 2.1)
-; - Bus 0, Slot 20: DEC 21152 PCI-to-PCI Bridge (open IO 0x8000..0x9FFF, Mem 0x09000000..0x09FFFFFF)
-; - Bus 1, Slot 7..11: DEC 21143 Tulip NICs & QLogic ISP1020 SCSI (BAR0/BAR1/CMD/IntLine)
+; - Bus 0, Slot 20: DEC 21152 PCI-to-PCI Bridge (open IO 0x8000..0x9FFF, Mem 0x04000000..0x07FFFFFF)
+; - Bus 1, Slot 7..12: DEC 21143 Tulip NICs, QLogic ISP1020 SCSI, KZPAC, VGA (Sparse Mem0)
 ; -----------------------------------------------------------------------------
 srm_pci_init:
     ; 1. DEC 21152 P2P Bridge (Bus 0, Slot 20, Func 0 via BWX_CFG0)
@@ -158,7 +165,7 @@ srm_pci_init:
     STL     r2, 0x18(r1)
     LI      r2, 0x9080                  ; I/O Base=0x8000 (0x80), I/O Limit=0x9FFF (0x90)
     STW     r2, 0x1C(r1)
-    LI      r2, 0x09FF0900              ; Mem Base=0x09000000, Mem Limit=0x09FFFFFF
+    LI      r2, 0x07FF0400              ; Mem Base=0x04000000, Mem Limit=0x07FFFFFF (within Sparse Mem0)
     STL     r2, 0x20(r1)
     LI      r2, 0x0000FFF0              ; Close Prefetch Mem window (Base > Limit)
     STL     r2, 0x24(r1)
@@ -169,7 +176,7 @@ srm_pci_init:
     LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_CFG1_BASE + (1 << 16) + (8 << 11)
     LI      r2, 0x8401                  ; BAR0 = I/O 0x8400
     STL     r2, 0x10(r1)
-    LI      r2, 0x09100000              ; BAR1 = Mem 0x09100000
+    LI      r2, 0x04100000              ; BAR1 = Mem 0x04100000 (Sparse Mem0)
     STL     r2, 0x14(r1)
     MOV     0x07, r2                    ; Command: IO + Mem + BusMaster
     STW     r2, 0x04(r1)
@@ -183,13 +190,66 @@ srm_pci_init:
     BEQ     r3, 1f
     LI      r2, 0x8001                  ; BAR0 = I/O 0x8000
     STL     r2, 0x10(r1)
-    LI      r2, 0x09000000              ; BAR1 = Mem 0x09000000
+    LI      r2, 0x04000000              ; BAR1 = Mem 0x04000000 (Sparse Mem0)
     STL     r2, 0x14(r1)
     MOV     0x07, r2
     STW     r2, 0x04(r1)
     MOV     16, r2                      ; Pyxis IRQ bit 24 -> SRM dec 550 irq 16 (24 - 8)
     STB     r2, 0x3C(r1)
 1:
+    ; 4. Mylex DAC960 / DEC KZPAC-CB (Bus 1, Slot 9, Func 0, if enabled & not Tulip)
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_CFG1_BASE + (1 << 16) + (9 << 11)
+    LDL     r2, 0x00(r1)
+    ADDL    r2, 1, r3                   ; Check if populated (!= 0xFFFFFFFF)
+    BEQ     r3, 2f
+    LI      r2, 0x04200000              ; BAR0 = Mem 0x04200000 (KZPAC doorbells, Sparse Mem0)
+    STL     r2, 0x10(r1)
+    LI      r2, 0x8801                  ; BAR1 = I/O 0x8800
+    STL     r2, 0x14(r1)
+    MOV     0x07, r2
+    STW     r2, 0x04(r1)
+    MOV     13, r2                      ; Pyxis IRQ bit 21 -> SRM dec 550 irq 13 (21 - 8)
+    STB     r2, 0x3C(r1)
+2:
+    ; 4.5. Onboard PCI IDE Controller (Bus 1, Slot 10, Func 0, if enabled)
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_CFG1_BASE + (1 << 16) + (10 << 11)
+    LDL     r2, 0x00(r1)
+    ADDL    r2, 1, r3                   ; Check if populated (!= 0xFFFFFFFF)
+    BEQ     r3, 25f
+    LI      r2, 0x8E01                  ; BAR4 = Bus Master I/O 0x8E00
+    STL     r2, 0x20(r1)
+    MOV     0x05, r2                    ; Command: IO + BusMaster
+    STW     r2, 0x04(r1)
+    MOV     15, r2                      ; Pyxis IRQ bit 23 -> SRM dec 550 irq 15
+    STB     r2, 0x3C(r1)
+25:
+    ; 5. Optional PCI Graphics Adapter (Bus 1, Slot 12, Func 0, if enabled)
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_CFG1_BASE + (1 << 16) + (12 << 11)
+    LDL     r2, 0x00(r1)
+    ADDL    r2, 1, r3
+    BEQ     r3, 3f
+    ; Enable VGA legacy I/O & memory forwarding on DEC 21152 P2P Bridge (Bus 0, Slot 20, reg 0x3E)
+    LI      r4, 0xFFFFFC0000000000 | PYXIS_BWX_CFG0_BASE + (20 << 11)
+    LDWU    r5, 0x3E(r4)
+    BIS     r5, 0x08, r5                ; Bridge Control bit 3 = VGA Enable
+    STW     r5, 0x3E(r4)
+    ; Probe BAR0 and BAR1 types (bit 0 = 1 -> I/O, 0 -> Memory)
+    LI      r2, 0x05000000              ; BAR0 = Mem 0x05000000 (Sparse Mem0)
+    STL     r2, 0x10(r1)
+    LDL     r2, 0x14(r1)                ; Read BAR1 to check I/O vs Mem
+    AND     r2, 1, r3
+    BNE     r3, 31f
+    LI      r2, 0x06000000              ; BAR1 = Mem 0x06000000 (Millennium/4D40T, Sparse Mem0)
+    BR      r31, 32f
+31:
+    LI      r2, 0x8C01                  ; BAR1 = I/O 0x8C00 (Mach64 I/O)
+32:
+    STL     r2, 0x14(r1)
+    MOV     0x07, r2
+    STW     r2, 0x04(r1)
+    MOV     14, r2
+    STB     r2, 0x3C(r1)
+3:
     MB
     RET     (ra)
 ; -----------------------------------------------------------------------------
@@ -224,13 +284,8 @@ srm_build_boot_pt:
     ADDQ    r1, r10, r10
     HW_ST/VQ r2, 0(r10)
 
-    ; L2_LOW:
+    ; L2_LOW (leave L2[0] unmapped so VA 0..8MB is free for OS/VMS APB.EXE):
     LI      r1, SRM_L2_LOW_PA
-    ; L2[0] -> SRM_L3_LOW_PA (identity VA 0x00000000..0x007FFFFF)
-    LI      r2, (SRM_L3_LOW_PA >> 13)
-    SLL     r2, 32, r2
-    BIS     r2, r4, r2
-    HW_ST/VQ r2, (0 * 8)(r1)
     ; L2[32] -> SRM_L3_HWRPB_PA (VA 0x10000000)
     LI      r2, (SRM_L3_HWRPB_PA >> 13)
     SLL     r2, 32, r2
@@ -250,23 +305,13 @@ srm_build_boot_pt:
     ADDQ    r1, r10, r10
     HW_ST/VQ r2, 0(r10)
 
-    ; Populate L3_LOW (1024 pages identity 0x000000..0x7FE000)
-    LI      r1, SRM_L3_LOW_PA
-    MOV     0, r2
-    LI      r3, 1024
-2:
-    SLL     r2, 32, r5
-    BIS     r5, r4, r5
-    HW_ST/VQ r5, 0(r1)
-    ADDQ    r1, 8, r1
-    ADDQ    r2, 1, r2
-    SUBQ    r3, 1, r3
-    BNE     r3, 2b
-
-    ; Populate L3_HWRPB: VA 0x10000000 -> PA 0x2000 (512KB)
+    ; Populate L3_HWRPB:
+    ;   Entries 0..6   (VA 0x10000000..0x1000DFFF): PFN 1..7   (PA 0x002000..0x00FFFF HWRPB/logout)
+    ;   Entry 7        (VA 0x1000E000..0x1000FFFF): 0          (guard page)
+    ;   Entries 8..39  (VA 0x10010000..0x1004FFFF): PFN 8..39  (PA 0x010000..0x04FFFF PAL/SRM/PT)
     LI      r1, SRM_L3_HWRPB_PA
     MOV     1, r2
-    MOV     64, r3
+    MOV     7, r3
 3:
     SLL     r2, 32, r5
     BIS     r5, r4, r5
@@ -275,6 +320,31 @@ srm_build_boot_pt:
     ADDQ    r2, 1, r2
     SUBQ    r3, 1, r3
     BNE     r3, 3b
+    ; Guard page at entry 7
+    HW_ST/VQ r31, 0(r1)
+    ADDQ    r1, 8, r1
+    MOV     8, r2
+    MOV     32, r3
+31:
+    SLL     r2, 32, r5
+    BIS     r5, r4, r5
+    HW_ST/VQ r5, 0(r1)
+    ADDQ    r1, 8, r1
+    ADDQ    r2, 1, r2
+    SUBQ    r3, 1, r3
+    BNE     r3, 31b
+    ; Entries 48..55 (VA 0x10060000..0x1006FFFF): PFN 48..55 (SRM_MEM_BITMAP_PA)
+    LI      r1, SRM_L3_HWRPB_PA + (48 * 8)
+    LI      r2, (SRM_MEM_BITMAP_PA >> 13)
+    MOV     8, r3
+32:
+    SLL     r2, 32, r5
+    BIS     r5, r4, r5
+    HW_ST/VQ r5, 0(r1)
+    ADDQ    r1, 8, r1
+    ADDQ    r2, 1, r2
+    SUBQ    r3, 1, r3
+    BNE     r3, 32b
 
     ; Populate L3_BOOT: initially map VA 0x20000000 -> PA SRM_BOOTBLOCK_PA (1MB)
     LI      r1, SRM_L3_BOOT_PA
@@ -336,7 +406,7 @@ srm_build_hwrpb:
     HW_ST/VQ r2, HWRPB_SSN + 8(r1)
     MOV     ST_DEC_MIATA, r2            ; Systype 30 = Digital PWS 433au Miata
     HW_ST/VQ r2, HWRPB_SYSTYPE(r1)
-    MOV     7, r2
+    MOV     5, r2                       ; Sysvar 5 -> OpenVMS SYS$CPU_ROUTINES_1E05.EXE
     HW_ST/VQ r2, HWRPB_SYSVAR(r1)
     MOV     1, r2
     HW_ST/VQ r2, HWRPB_SYSREV(r1)
@@ -377,11 +447,11 @@ srm_build_hwrpb:
     HW_ST/VQ r2, 0x090(r3)              ; pal_scratch_size
     LI      r2, PAL_CONSOLE_BASE
     HW_ST/VQ r2, 0x098(r3)              ; pal_mem_pa
-    LI      r2, 0x012000
-    HW_ST/VQ r2, 0x0A0(r3)              ; pal_scratch_pa
+    LI      r2, 0x028000
+    HW_ST/VQ r2, 0x0A0(r3)              ; pal_scratch_pa (above srm_cmd_buf)
     LI      r2, 0x0001000100010128
     HW_ST/VQ r2, 0x0A8(r3)              ; Active Console pal_revision (distinct from OSF/1)
-    MOV     MIATA_CPU_EV56, r2          ; CPU major type = 7 (EV56)
+    MOV     5, r2                       ; CPU major type = 5 (EV5/EV56 family for OpenVMS 1E05)
     HW_ST/VQ r2, 0x0B0(r3)
     LI      r2, 0x6000
     HW_ST/VQ r2, 0x0D8(r3)              ; logout_area_pa
@@ -417,18 +487,21 @@ srm_build_hwrpb:
 
     ; --- CRB at 0x2580 ---
     LI      r3, HWRPB_PA + 0x0580
-    LI      r2, _srm_crb_dispatch_pd
+    LI      r2, _srm_crb_dispatch_pd + SRM_VA_OFFSET
     HW_ST/VQ r2, 0x000(r3)
+    LI      r2, _srm_crb_dispatch_pd
     HW_ST/VQ r2, 0x008(r3)
-    LI      r2, _srm_crb_fixup_pd
+    LI      r2, _srm_crb_fixup_pd + SRM_VA_OFFSET
     HW_ST/VQ r2, 0x010(r3)
+    LI      r2, _srm_crb_fixup_pd
     HW_ST/VQ r2, 0x018(r3)
     MOV     1, r2
     HW_ST/VQ r2, 0x020(r3)
     LI      r2, 32                      ; Map 32 pages (0x010000..0x04FFFF)
     HW_ST/VQ r2, 0x028(r3)
-    LI      r2, SRM_RESIDENT_PA
+    LI      r2, SRM_RESIDENT_PA + SRM_VA_OFFSET
     HW_ST/VQ r2, 0x030(r3)
+    LI      r2, SRM_RESIDENT_PA
     HW_ST/VQ r2, 0x038(r3)
     LI      r2, 32
     HW_ST/VQ r2, 0x040(r3)
@@ -455,8 +528,9 @@ srm_build_hwrpb:
     HW_ST/VQ r2, 0x050(r3)
     HW_ST/VQ r5, 0x058(r3)
     HW_ST/VQ r5, 0x060(r3)
-    LI      r2, SRM_MEM_BITMAP_PA
+    LI      r2, SRM_MEM_BITMAP_PA + SRM_VA_OFFSET
     HW_ST/VQ r2, 0x068(r3)
+    LI      r2, SRM_MEM_BITMAP_PA
     HW_ST/VQ r2, 0x070(r3)
     HW_ST/VQ r31, 0x080(r3)
     ; Cluster 2 (+0x88)
@@ -530,5 +604,5 @@ srm_build_hwrpb:
 
     .align 3
 str_dsrdb_sysname:
-    .ascii "Digital Personal WorkStation 433au"
+    .ascii "Digital Personal WorkStation Miata"
     .byte 0, 0, 0, 0, 0, 0

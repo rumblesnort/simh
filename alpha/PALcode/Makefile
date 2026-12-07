@@ -1,6 +1,6 @@
 PYTHON ?= python3
 ASM    := $(PYTHON) tools/alpha_asm.py
-SIMH   ?= ../../BIN/433au
+SIMH   ?= ../../BIN/miata
 
 BUILD_DIR := build
 RES_BIN   := $(BUILD_DIR)/resident_fw.bin

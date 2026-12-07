@@ -89,20 +89,20 @@
 .equ OSF_FRM_A2,        0x28
 
 ; OSF/1 Hardware Process Control Block (HWPCB) ([AARM3] Part II-B Ch. 2.1):
-;   +0x00: ksp
-;   +0x08: usp
-;   +0x10: ptbr (PFN)
-;   +0x18: pcc (low 32b offset, high 32b cycle history)
-;   +0x20: asn (low 32b)
-;   +0x28: unique
-;   +0x30: flags (bit 0 = FEN, bit 63 = PME)
+;   +0x00: ksp (64-bit)
+;   +0x08: usp (64-bit)
+;   +0x10: ptbr (64-bit PFN)
+;   +0x18: pcc (32-bit unsigned longword)
+;   +0x1C: asn (32-bit unsigned longword)
+;   +0x20: unique (64-bit)
+;   +0x28: flags (64-bit; bit 0 = FEN, bit 63 = PME)
 .equ OSF_PCB_KSP,       0x00
 .equ OSF_PCB_USP,       0x08
 .equ OSF_PCB_PTBR,      0x10
 .equ OSF_PCB_PCC,       0x18
-.equ OSF_PCB_ASN,       0x20
-.equ OSF_PCB_UNIQUE,    0x28
-.equ OSF_PCB_FLAGS,     0x30
+.equ OSF_PCB_ASN,       0x1C
+.equ OSF_PCB_UNIQUE,    0x20
+.equ OSF_PCB_FLAGS,     0x28
 
 ; OSF/1 wrent selector indices ([AARM3] Part II-B Ch. 3.2):
 .equ OSF_WRENT_INT,     0               ; entInt
@@ -126,12 +126,12 @@
 .equ OSF_INT_IO,        3
 .equ OSF_INT_PERF,      4
 
-; OSF/1 entMM a1 (mmcsr) codes:
+; OSF/1 entMM a1 (mmcsr) codes ([AARM3] Part II-B Sec. 3.3):
 .equ OSF_MMCSR_TNV,     0
 .equ OSF_MMCSR_ACV,     1
 .equ OSF_MMCSR_FOR,     2
-.equ OSF_MMCSR_FOW,     3
-.equ OSF_MMCSR_FOE,     4
+.equ OSF_MMCSR_FOE,     3
+.equ OSF_MMCSR_FOW,     4
 
 ; -----------------------------------------------------------------------------
 ; OpenVMS Alpha Interface Constants ([AARM3] Part II-A Ch. 2-5)
@@ -195,6 +195,7 @@
 ; -----------------------------------------------------------------------------
 .equ HWRPB_PA,          0x002000        ; Physical base address of HWRPB (8KB aligned)
 .equ HWRPB_VA,          0x10000000      ; Canonical SRM bootstrap virtual HWRPB address
+.equ SRM_VA_OFFSET,     0x10000000      ; VA = PA + SRM_VA_OFFSET for resident SRM/PAL
 .equ SRM_RESIDENT_PA,   0x010000        ; Resident PALcode + SRM base (< 256KB, safe from OS kernels)
 .equ SRM_STACK_PA,      0x038000        ; SRM firmware bootstrap stack top (32KB stack)
 .equ SRM_BOOTPT_PA,     0x040000        ; Initial 3-level SRM bootstrap page tables (40KB)

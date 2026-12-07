@@ -163,13 +163,13 @@ srm_readline:
 2:
     BEQ     s2, 1b
     SUBQ    s2, 1, s2
-    LI      a0, str_bs
+    LI      a0, 0xFFFFFC0000000000 | str_bs
     BSR     ra, srm_puts
     BR      r31, 1b
 9:
     ADDQ    s0, s2, r3
     STB     r31, 0(r3)
-    LI      a0, str_crlf
+    LI      a0, 0xFFFFFC0000000000 | str_crlf
     BSR     ra, srm_puts
     MOV     s2, v0
     LDQ     ra, 0(sp)
@@ -203,8 +203,8 @@ isp_init_ctrl:
     MOV     0x07, r3
     STW     r3, 0x04(r1)                ; PCI Command: IO + Mem + BusMaster
 1:
-    ; Save ISP1020 BAR0 base in SRM variable srm_isp_bar0
-    LI      r4, srm_isp_bar0
+    ; Save ISP1020 BAR0 base in SRM variable srm_isp_bar0 (via KSEG)
+    LI      r4, 0xFFFFFC0000000000 | srm_isp_bar0
     STQ     r2, 0(r4)
     ; Soft reset ICR if not ready: write 1 to ICR, release RISC
     LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_IO_BASE
@@ -231,15 +231,15 @@ isp_scsi_read:
     MOV     a3, s3                      ; dst PA
     MOV     a4, s4                      ; blk_sz
 
-    LI      r1, srm_isp_bar0
+    LI      r1, 0xFFFFFC0000000000 | srm_isp_bar0
     LDQ     r2, 0(r1)
     BNE     r2, 1f
     BSR     ra, isp_init_ctrl
-    LI      r1, srm_isp_bar0
+    LI      r1, 0xFFFFFC0000000000 | srm_isp_bar0
     LDQ     r2, 0(r1)
 1:
-    ; Clear 64-byte IOCB buffer
-    LI      r4, srm_isp_iocb
+    ; Clear 64-byte IOCB buffer (via KSEG; low 32b PA used for DMA)
+    LI      r4, 0xFFFFFC0000000000 | srm_isp_iocb
     MOV     8, r5
     MOV     r4, r6
 2:
@@ -327,28 +327,28 @@ isp_scsi_read:
 ; Alpha SRM Bootblock Loader & Primary Console Entry ([AARM3] Ch. 26 Sec. 26.3)
 ; -----------------------------------------------------------------------------
 srm_console_main:
-    LI      a0, str_banner
+    LI      a0, 0xFFFFFC0000000000 | str_banner
     BSR     ra, srm_puts
     ; Print detected memory MB & PALcode bases
-    LI      a0, str_mem
+    LI      a0, 0xFFFFFC0000000000 | str_mem
     BSR     ra, srm_puts
     HW_MFPR a0, PT_MEMSIZE
     SRL     a0, 20, a0
     BSR     ra, srm_puthex64
-    LI      a0, str_mb_crlf
+    LI      a0, 0xFFFFFC0000000000 | str_mb_crlf
     BSR     ra, srm_puts
 
 srm_prompt_loop:
-    LI      a0, str_prompt
+    LI      a0, 0xFFFFFC0000000000 | str_prompt
     BSR     ra, srm_puts
-    LI      a0, srm_cmd_buf
+    LI      a0, 0xFFFFFC0000000000 | srm_cmd_buf
     MOV     128, a1
     BSR     ra, srm_readline
     BEQ     v0, srm_prompt_loop
 
     ; Minimal built-in command dispatch:
     ;   'H'/'?' -> HELP, 'S' -> SHOW, 'B' -> BOOT, 'E' -> EXAMINE, 'P' -> PALINFO
-    LI      r1, srm_cmd_buf
+    LI      r1, 0xFFFFFC0000000000 | srm_cmd_buf
     LDBU    r2, 0(r1)
     ; Uppercase ASCII
     CMPLT   r2, 'a', r3
@@ -367,51 +367,51 @@ srm_prompt_loop:
     BNE     r3, cmd_boot
     CMPEQ   r2, 'P', r3
     BNE     r3, cmd_pal_info
-    LI      a0, str_unknown
+    LI      a0, 0xFFFFFC0000000000 | str_unknown
     BSR     ra, srm_puts
     BR      r31, srm_prompt_loop
 
 cmd_help:
-    LI      a0, str_help
+    LI      a0, 0xFFFFFC0000000000 | str_help
     BSR     ra, srm_puts
     BR      r31, srm_prompt_loop
 
 cmd_show:
 cmd_pal_info:
-    LI      a0, str_show_pal
+    LI      a0, 0xFFFFFC0000000000 | str_show_pal
     BSR     ra, srm_puts
     HW_MFPR a0, EV5_PAL_BASE
     BSR     ra, srm_puthex64
-    LI      a0, str_osf_base
+    LI      a0, 0xFFFFFC0000000000 | str_osf_base
     BSR     ra, srm_puts
     LI      a0, PAL_OSF1_BASE
     BSR     ra, srm_puthex64
-    LI      a0, str_vms_base
+    LI      a0, 0xFFFFFC0000000000 | str_vms_base
     BSR     ra, srm_puts
     LI      a0, PAL_VMS_BASE
     BSR     ra, srm_puthex64
-    LI      a0, str_hwrpb_base
+    LI      a0, 0xFFFFFC0000000000 | str_hwrpb_base
     BSR     ra, srm_puts
     LI      a0, HWRPB_PA
     BSR     ra, srm_puthex64
-    LI      a0, str_crlf
+    LI      a0, 0xFFFFFC0000000000 | str_crlf
     BSR     ra, srm_puts
     BR      r31, srm_prompt_loop
 
 cmd_boot:
     ; Boot from SCSI Target 4 (DKA0 RRD46 CD-ROM, 2048B blocks) by reading LBN 0
-    LI      a0, str_booting
+    LI      a0, 0xFFFFFC0000000000 | str_booting
     BSR     ra, srm_puts
     MOV     4, a0                       ; SCSI target 4 (DKA0)
     MOV     0, a1                       ; CD LBN 0
     MOV     1, a2                       ; 1 x 2048B block
-    LI      a3, srm_bb_buf
+    LI      a3, srm_bb_buf              ; Physical PA for ISP1020 DMA
     LI      a4, 2048
     BSR     ra, isp_scsi_read
     BNE     v0, cmd_boot_fail
     ; Validate Alpha SRM bootblock checksum ([AARM3] Ch. 26 Sec. 26.3):
     ; qword[60] = sector count (512B), qword[61] = start LBN (512B), qword[63] = sum(q[0..62])
-    LI      r1, srm_bb_buf
+    LI      r1, 0xFFFFFC0000000000 | srm_bb_buf
     MOV     63, r2
     MOV     0, r3
 1:
@@ -423,11 +423,11 @@ cmd_boot:
     LDQ     r4, 0(r1)                   ; q[63]
     CMPEQ   r3, r4, r5
     BEQ     r5, cmd_boot_badbb
-    LI      r1, srm_bb_buf
+    LI      r1, 0xFFFFFC0000000000 | srm_bb_buf
     LDQ     s0, 480(r1)                 ; count (512B sectors)
     LDQ     s1, 488(r1)                 ; start LBN (512B LBN)
     BEQ     s0, cmd_boot_badbb
-    ; Remap L3_BOOT (VA 0x20000000) -> PA 0x180000.. (safe across all >=32MB configs)
+    ; Remap L3_BOOT (VA 0x20000000) -> PA 0x100000.. (safe across all >=32MB configs)
     BSR     ra, srm_map_boot_va_180000
     ; Convert 512B start_lbn (s1) & count (s0) to 2048B RRD46 CD blocks
     AND     s1, 3, s2                   ; lead-in 512B sectors inside first CD block
@@ -436,15 +436,15 @@ cmd_boot:
     ADDQ    a2, 3, a2
     SRL     a2, 2, a2                   ; cd_blocks = (lead + count + 3) >> 2
     MOV     4, a0
-    LI      a3, SRM_BOOTBLOCK_PA
+    LI      a3, SRM_BOOTBLOCK_PA        ; Physical PA for ISP1020 DMA
     LI      a4, 2048
     BSR     ra, isp_scsi_read
     BNE     v0, cmd_boot_fail
     ; If start_lbn was not 2048B aligned (lead != 0), slide payload down by lead*512 bytes
     BEQ     s2, 2f
     SLL     s2, 9, r1
-    LI      r2, SRM_BOOTBLOCK_PA
-    ADDQ    r2, r1, r1                  ; src = PA + lead * 512
+    LI      r2, 0xFFFFFC0000000000 | SRM_BOOTBLOCK_PA
+    ADDQ    r2, r1, r1                  ; src = KSEG(PA) + lead * 512
     SLL     s0, 9, r3                   ; total bytes = count * 512
 1:
     LDQ     r4, 0(r1)
@@ -454,26 +454,25 @@ cmd_boot:
     SUBQ    r3, 8, r3
     BGT     r3, 1b
 2:
-    ; Flush ITB/DTB via Console PAL TBI and branch to VA 0x20000000 in Kernel mode
-    MOV     -2, a0
-    CALL_PAL tbi
+    ; Flush ITB/DTB via Console PAL MTPR_TBIA (0x1B)
+    CALL_PAL MTPR_TBIA
     LI      pv, SRM_BOOT_TARGET
     JMP     r31, (pv)
 
 cmd_boot_badbb:
-    LI      a0, str_badbb
+    LI      a0, 0xFFFFFC0000000000 | str_badbb
     BSR     ra, srm_puts
     BR      r31, srm_prompt_loop
 
 cmd_boot_fail:
-    LI      a0, str_bootfail
+    LI      a0, 0xFFFFFC0000000000 | str_bootfail
     BSR     ra, srm_puts
     BR      r31, srm_prompt_loop
 
 srm_map_boot_va_180000:
     ; Map VA 0x20000000..0x200FFFFF -> PA 0x100000..0x1FFFFF in SRM_L3_BOOT_PA (0x048000)
-    ; Runs in Kernel Mode over L3_LOW identity map using normal STQ + MB + TBI
-    LI      r1, SRM_L3_BOOT_PA
+    ; Runs in Kernel Mode via KSEG STQ + MB + TBI
+    LI      r1, 0xFFFFFC0000000000 | SRM_L3_BOOT_PA
     LI      r2, (SRM_BOOTBLOCK_PA >> 13)
     MOV     128, r3                     ; 1 MB secondary bootstrap region
     LI      r4, 0x1111                  ; KRE|KWE|ASM|V
@@ -486,8 +485,7 @@ srm_map_boot_va_180000:
     SUBQ    r3, 1, r3
     BNE     r3, 1b
     MB
-    MOV     -2, a0
-    CALL_PAL tbi
+    CALL_PAL MTPR_TBIA
     RET     (ra)
 
 ; -----------------------------------------------------------------------------
@@ -496,36 +494,46 @@ srm_map_boot_va_180000:
 _srm_halt_to_prompt:
     LI      r8, PAL_CONSOLE_BASE
     HW_MTPR r8, EV5_PAL_BASE
+    LI      r8, SRM_BOOTPT_PA
+    HW_MTPR r8, PT_VMS_PTBR
+    SRL     r8, 13, r8
+    HW_MTPR r8, PT_PTBR
     HW_MTPR r31, EV5_ICM
     HW_MTPR r31, EV5_DTB_CM
     HW_MTPR r31, EV5_ITB_IA
     HW_MTPR r31, EV5_DTB_IA
     MOV     31, r8
     HW_MTPR r8, EV5_IPL
-    LI      sp, SRM_STACK_PA
-    LI      r8, _srm_halt_kernel_entry
+    LI      sp, SRM_STACK_PA + SRM_VA_OFFSET
+    LI      r8, _srm_halt_kernel_entry + SRM_VA_OFFSET
     HW_MTPR r8, EV5_EXC_ADDR
     HW_REI
 
 _srm_halt_kernel_entry:
-    LI      a0, str_halted
+    LI      a0, 0xFFFFFC0000000000 | str_halted
     BSR     ra, srm_puts
     BR      r31, srm_prompt_loop
 
 _srm_console_trap_halt:
     LI      r8, PAL_CONSOLE_BASE
     HW_MTPR r8, EV5_PAL_BASE
+    LI      r8, SRM_BOOTPT_PA
+    HW_MTPR r8, PT_VMS_PTBR
+    SRL     r8, 13, r8
+    HW_MTPR r8, PT_PTBR
     HW_MTPR r31, EV5_ICM
     HW_MTPR r31, EV5_DTB_CM
+    HW_MTPR r31, EV5_ITB_IA
+    HW_MTPR r31, EV5_DTB_IA
     MOV     31, r8
     HW_MTPR r8, EV5_IPL
-    LI      sp, SRM_STACK_PA
-    LI      r8, _srm_trap_kernel_entry
+    LI      sp, SRM_STACK_PA + SRM_VA_OFFSET
+    LI      r8, _srm_trap_kernel_entry + SRM_VA_OFFSET
     HW_MTPR r8, EV5_EXC_ADDR
     HW_REI
 
 _srm_trap_kernel_entry:
-    LI      a0, str_trap_halt
+    LI      a0, 0xFFFFFC0000000000 | str_trap_halt
     BSR     ra, srm_puts
     BR      r31, srm_prompt_loop
 
@@ -562,12 +570,24 @@ _srm_cserve_dispatch:
     .align 3
 _srm_crb_dispatch_pd:
     .quad 0
-    .quad _srm_crb_dispatch
+    .quad _srm_crb_dispatch + SRM_VA_OFFSET
 _srm_crb_fixup_pd:
     .quad 0
-    .quad _srm_crb_fixup
+    .quad _srm_crb_fixup + SRM_VA_OFFSET
 
 _srm_crb_fixup:
+    ; CRB FIXUP(a0 = new_map0_va, a1 = new_hwrpb_va) ([AARM3] Ch. 26 Sec. 26.1.6)
+    BEQ     a0, 1f
+    LI      r1, (_srm_crb_dispatch_pd - SRM_RESIDENT_PA)
+    ADDQ    a0, r1, r1                  ; new_pd_va
+    LI      r2, (_srm_crb_dispatch - SRM_RESIDENT_PA)
+    ADDQ    a0, r2, r2                  ; new_code_va
+    LI      r3, 0xFFFFFC0000000000 | _srm_crb_dispatch_pd
+    STQ     r2, 8(r3)                   ; update _srm_crb_dispatch_pd[1]
+    LI      r3, 0xFFFFFC0000000000 | (HWRPB_PA + 0x0580)
+    STQ     r1, 0(r3)                   ; update CRB->dispatch_va
+    MB
+1:
     MOV     0, v0
     RET     (ra)
 
@@ -713,9 +733,21 @@ _srm_crb_dispatch_inner:
     SUBQ    s5, s4, r3                  ; available bytes in srm_bb_buf from offset s4
     CMPULT  s1, r3, r4
     CMOVNE  r4, s1, r3                  ; chunk = min(rem, avail)
-    LI      r1, srm_bb_buf
-    ADDQ    r1, s4, r1                  ; src = srm_bb_buf + s4
+    LI      r1, 0xFFFFFC0000000000 | srm_bb_buf
+    ADDQ    r1, s4, r1                  ; src = KSEG(srm_bb_buf) + s4
     MOV     r3, r4                      ; loop counter
+    BIS     r1, s2, r5
+    BIS     r5, r4, r5
+    AND     r5, 7, r5
+    BNE     r5, 54f
+55:
+    LDQ     r5, 0(r1)
+    STQ     r5, 0(s2)
+    ADDQ    r1, 8, r1
+    ADDQ    s2, 8, s2
+    SUBQ    r4, 8, r4
+    BNE     r4, 55b
+    BR      r31, 56f
 54:
     LDBU    r5, 0(r1)
     STB     r5, 0(s2)
@@ -723,6 +755,7 @@ _srm_crb_dispatch_inner:
     ADDQ    s2, 1, s2
     SUBQ    r4, 1, r4
     BNE     r4, 54b
+56:
     ADDQ    s3, r3, s3
     SUBQ    s1, r3, s1
     BNE     s1, 51b
@@ -743,22 +776,22 @@ _srm_crb_dispatch_inner:
 
 60: ; CCB_GET_ENV(r17=env_id, r18=buf_va, r19=maxlen)
     MOV     r17, r2
-    LI      s0, env_str_bootdev
+    LI      s0, 0xFFFFFC0000000000 | env_str_bootdev
     CMPEQ   r2, ENV_BOOT_DEV, r3
     BNE     r3, 61f
     CMPEQ   r2, ENV_BOOTDEF_DEV, r3
     BNE     r3, 61f
     CMPEQ   r2, ENV_BOOTED_DEV, r3
     BNE     r3, 61f
-    LI      s0, env_str_console
+    LI      s0, 0xFFFFFC0000000000 | env_str_console
     CMPEQ   r2, ENV_CONSOLE, r3
     BNE     r3, 61f
-    LI      s0, env_str_flags
+    LI      s0, 0xFFFFFC0000000000 | env_str_flags
     CMPEQ   r2, ENV_BOOT_OSFLAGS, r3
     BNE     r3, 61f
     CMPEQ   r2, ENV_BOOTED_OSFLAGS, r3
     BNE     r3, 61f
-    LI      s0, env_str_empty
+    LI      s0, 0xFFFFFC0000000000 | env_str_empty
 61:
     MOV     r18, s1                     ; dst
     MOV     r19, s2                     ; maxlen
@@ -789,7 +822,7 @@ _srm_crb_dispatch_inner:
 ; -----------------------------------------------------------------------------
     .align 3
 str_banner:
-    .asciz "\r\nDigital Personal WorkStation 433au Clean-Room SRM/PALcode V1.0\r\n"
+    .asciz "\r\nDigital Personal WorkStation Miata Clean-Room SRM/PALcode V1.0\r\n"
 str_mem:
     .asciz "Memory detected (MB hex): 0x"
 str_mb_crlf:

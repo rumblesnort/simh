@@ -37,8 +37,7 @@
 
     .org SRM_BOOT_TARGET                ; 0x20000000
 verify_entry:
-    LI      sp, 0x008F0000              ; Dedicated test kernel stack (identity mapped? No, use 0x780000..0x78FFF0!)
-    LI      sp, 0x0078F000
+    LI      sp, 0xFFFFFC000078F000      ; Dedicated test kernel stack (KSEG)
 
     ; -------------------------------------------------------------------------
     ; Test 1: Verify HWRPB at VA 0x10000000 & CRB Callback (CCB_PUTS / GET_ENV)
@@ -83,39 +82,37 @@ verify_entry:
     ; Test 2: Switch to OSF/1 (Tru64 / Digital UNIX) PALcode via SWPPAL(2)
     ; -------------------------------------------------------------------------
     ; Grant user-mode execute/read (ERE|URE|EWE|UWE -> 0xFF11) on pal_verify page
-    ; (VA 0x20000000 -> SRM_L3_BOOT_PA[0]) and test user stack page (0x78A000 -> SRM_L3_LOW_PA)
-    LI      r1, SRM_L3_BOOT_PA
+    ; (VA 0x20000000 -> SRM_L3_BOOT_PA[0]) and test user stack page (VA 0x20080000 -> SRM_L3_BOOT_PA[64])
+    LI      r1, 0xFFFFFC0000000000 | SRM_L3_BOOT_PA
     LDQ     r2, 0(r1)
     LI      r3, 0xFF11
     BIS     r2, r3, r2
     STQ     r2, 0(r1)
-    LI      r1, SRM_L3_LOW_PA + ((0x78A000 >> 13) * 8)
-    LDQ     r2, 0(r1)
+    LDQ     r2, (64 * 8)(r1)
     BIS     r2, r3, r2
-    STQ     r2, 0(r1)
+    STQ     r2, (64 * 8)(r1)
     MB
-    MOV     -2, a0
-    CALL_PAL TBI
+    CALL_PAL MTPR_TBIA
 
-    ; Set up OSF/1 HWPCB A at 0x500000 (PA == VA, within L3_LOW 0..8MB)
-    LI      s0, 0x500000                ; PCB A
-    LI      r1, 0x78E000                ; KSP A
+    ; Set up OSF/1 HWPCB A at PA 0x500000 (accessed via KSEG)
+    LI      s0, 0xFFFFFC0000500000      ; PCB A (KSEG)
+    LI      r1, 0xFFFFFC000078E000      ; KSP A
     STQ     r1, OSF_PCB_KSP(s0)
-    LI      r1, 0x78A000                ; USP A
+    LI      r1, 0x20081000              ; USP A (mapped RWX in L3_BOOT[64])
     STQ     r1, OSF_PCB_USP(s0)
     LI      r1, (SRM_BOOTPT_PA >> 13)   ; PTBR PFN
     STQ     r1, OSF_PCB_PTBR(s0)
-    MOV     3, r1                       ; ASN = 3
-    STQ     r1, OSF_PCB_ASN(s0)
+    MOV     3, r1                       ; ASN = 3 (32-bit)
+    STL     r1, OSF_PCB_ASN(s0)
     LI      r1, 0xCAFEBABEDEADBEEF      ; UNIQUE A
     STQ     r1, OSF_PCB_UNIQUE(s0)
     MOV     1, r1                       ; FEN = 1
     STQ     r1, OSF_PCB_FLAGS(s0)
 
-    ; Execute CALL_PAL SWPPAL(a0=2 OSF/1, a1=osf_cont, a2=PCB_A, a3=0xFFFFFFFE00000000)
+    ; Execute CALL_PAL SWPPAL(a0=2 OSF/1, a1=osf_cont, a2=0x500000, a3=0xFFFFFFFE00000000)
     MOV     PALTYPE_OSF1, a0
     LI      a1, osf_cont
-    MOV     s0, a2
+    LI      a2, 0x500000                ; Physical PA of PCB A
     LI      a3, 0xFFFFFFFE
     SLL     a3, 32, a3
     CALL_PAL SWPPAL
@@ -183,7 +180,7 @@ osf_cont:
     CALL_PAL WRENT
 
     ; Test User Mode round-trip: fake User frame on KSP -> CALL_PAL RTI -> CALL_PAL SYSCALL -> RETSYS -> Kernel!
-    LI      r1, 0x000000000078A000      ; Ensure USP is valid
+    LI      r1, 0x0000000020081000      ; Ensure USP is valid (L3_BOOT[64])
     CALL_PAL WRUSP
     LDA     sp, -OSF_FRAME_SIZE(sp)
     MOV     8, r1                       ; PS = User (bit 3=1, IPL=0)
@@ -219,35 +216,151 @@ user_entry_pc:
     CALL_PAL SYSCALL
 
 kernel_after_user:
-    ; Test OSF/1 SWPCTX to HWPCB B at 0x501000
-    LI      s2, 0x501000
-    LI      r1, 0x78D000
+    ; Test OSF/1 SWPCTX to HWPCB B at PA 0x501000 (accessed via KSEG)
+    LI      s2, 0xFFFFFC0000501000
+    LI      r1, 0xFFFFFC000078D000
     STQ     r1, OSF_PCB_KSP(s2)
-    LI      r1, 0x78C000
+    LI      r1, 0x20081000
     STQ     r1, OSF_PCB_USP(s2)
     LI      r1, (SRM_BOOTPT_PA >> 13)
     STQ     r1, OSF_PCB_PTBR(s2)
     MOV     7, r1
-    STQ     r1, OSF_PCB_ASN(s2)
+    STL     r1, OSF_PCB_ASN(s2)
     LI      r1, 0xDEADC0DE11112222
     STQ     r1, OSF_PCB_UNIQUE(s2)
     MOV     0, r1
     STQ     r1, OSF_PCB_FLAGS(s2)
-    MOV     s2, a0
+    LI      a0, 0x501000                ; Physical PA of PCB B
     CALL_PAL SWPCTX
+    LI      r1, 0x500000                ; Verify SWPCTX returned old PCBB in v0
+    CMPEQ   v0, r1, r2
+    BEQ     r2, fail_osf
+    MOV     1, a0
+    CALL_PAL WRFEN                      ; Verify WRFEN(1) persists in OSF_PCB_FLAGS
+    LDQ     r1, OSF_PCB_FLAGS(s2)
+    AND     r1, 1, r1
+    BEQ     r1, fail_osf
     CALL_PAL RDUNIQUE
     LI      r1, 0xDEADC0DE11112222
     CMPEQ   v0, r1, r2
     BEQ     r2, fail_osf
 
     ; Test OSF/1 TBI & entMM TNV fault on unmapped VA 0x00000000_0F000000
+    ; Also verify caller a0..a2 (r16..r18) survive entMM -> RTI intact!
     MOV     -2, a0
     CALL_PAL TBI
+    LI      a0, 0xAAAAAAAA11111111
+    LI      a1, 0xBBBBBBBB22222222
+    LI      a2, 0xCCCCCCCC33333333
     LI      r1, 0x000000000F000000
     LDQ     r2, 0(r1)                   ; Must trigger DTBM -> TNV -> test_ent_mm (sets mm_seen=1 and skips instr)
+    LI      r1, 0xAAAAAAAA11111111
+    CMPEQ   a0, r1, r2
+    BEQ     r2, fail_osf
+    LI      r1, 0xBBBBBBBB22222222
+    CMPEQ   a1, r1, r2
+    BEQ     r2, fail_osf
+    LI      r1, 0xCCCCCCCC33333333
+    CMPEQ   a2, r1, r2
+    BEQ     r2, fail_osf
     LI      r2, mm_seen_flag
     LDQ     r3, 0(r2)
     CMPEQ   r3, 1, r4
+    BEQ     r4, fail_osf
+    LI      a0, msg_dbg_mm
+    BSR     ra, test_puts
+
+    ; Test OSF/1 Pyxis PCI IRQ vectoring (ISP1020 bit 20 -> SCB 0x9C0) & a0..a2 preservation
+    MOV     0, a0
+    CALL_PAL SWPIPL
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_INT_BASE
+    LI      r2, (1 << 20)               ; Enable Pyxis IRQ bit 20 (ISP1020)
+    STQ     r2, PYXIS_INT_MASK(r1)
+    MB
+    ; Clear ISP1020 response queue & issue TUR to Target 4 with ICR=0x06
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_MEM_BASE + 0x04100000
+    MOV     0x11, r2                    ; INIT_RESPONSE_QUEUE
+    STW     r2, 0x70(r1)
+    MOV     8, r2
+    STW     r2, 0x72(r1)
+    LI      r2, 0x4054
+    STW     r2, 0x74(r1)
+    STW     r31, 0x76(r1)
+    STW     r31, 0x7A(r1)
+    LI      r2, 0x5000
+    STW     r2, 0xC0(r1)
+    MB
+    ; Prepare Type-1 IOCB at PA 0x541000 (PCI DMA 0x40541000) -> TUR Target 4
+    LI      r3, 0xFFFFFC0000541000
+    STQ     r31, 0(r3)
+    STQ     r31, 8(r3)
+    STQ     r31, 16(r3)
+    STQ     r31, 24(r3)
+    MOV     1, r4
+    STB     r4, 0(r3)
+    MOV     4, r4
+    STB     r4, 9(r3)
+    MB
+    MOV     6, r2                       ; Enable PCI & RISC ints
+    STW     r2, 0x08(r1)
+    MOV     0x12, r2                    ; EXECUTE_IOCB
+    STW     r2, 0x70(r1)
+    STW     r31, 0x72(r1)
+    LI      r2, 0x4054
+    STW     r2, 0x74(r1)
+    LI      r2, 0x1000
+    STW     r2, 0x76(r1)
+    LI      a0, 0x1111222233334444
+    LI      a1, 0x5555666677778888
+    LI      a2, 0x9999AAAABBBBCCCC
+    LI      r2, 0x5000                  ; Trigger IOCB + RISC IRQ!
+    STW     r2, 0xC0(r1)
+    MB
+    NOP
+    NOP
+    LI      r2, 0x1111222233334444
+    CMPEQ   a0, r2, r3
+    BEQ     r3, fail_osf
+    LI      r2, 0x5555666677778888
+    CMPEQ   a1, r2, r3
+    BEQ     r3, fail_osf
+    LI      r2, 0x9999AAAABBBBCCCC
+    CMPEQ   a2, r2, r3
+    BEQ     r3, fail_osf
+    LI      r1, osf_last_io_vec
+    LDQ     r2, 0(r1)
+    LI      r3, 0x9C0
+    CMPEQ   r2, r3, r4
+    BEQ     r4, fail_osf
+    LI      a0, msg_dbg_pci
+    BSR     ra, test_puts
+
+    ; Test OSF/1 SIO 8259A ISA IRQ vectoring (COM1 THRE IRQ 4 -> SCB 0x840)
+    LI      r1, osf_last_io_vec
+    STQ     r31, 0(r1)
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_INT_BASE
+    MOV     0x80, r2                    ; Unmask Pyxis bit 7 (8259A SIO cascade)
+    STQ     r2, PYXIS_INT_MASK(r1)
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_IO_BASE
+    MOV     0xEF, r2                    ; Unmask Master IRQ 4 in PIC1 IMR
+    STB     r2, PIC1_DATA_PORT(r1)
+    MOV     0x08, r2
+    STB     r2, COM1_BASE_PORT + UART_MCR(r1)
+    MOV     0x02, r2                    ; Enable COM1 ETBEI (THRE already 1 -> asserts IRQ 4)
+    STB     r2, COM1_BASE_PORT + UART_IER(r1)
+    MB
+    NOP
+    NOP
+    ; Mask & restore PIC1 / Pyxis after IRQ handled cleanly
+    MOV     0xFF, r2
+    STB     r2, PIC1_DATA_PORT(r1)
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_INT_BASE
+    STQ     r31, PYXIS_INT_MASK(r1)
+    MB
+    LI      r1, osf_last_io_vec
+    LDQ     r2, 0(r1)
+    LI      r3, 0x840
+    CMPEQ   r2, r3, r4
     BEQ     r4, fail_osf
 
     LI      a0, msg_t2_ok
@@ -256,14 +369,14 @@ kernel_after_user:
     ; -------------------------------------------------------------------------
     ; Test 3: Switch to OpenVMS Alpha PALcode via CALL_PAL SWPPAL(1)
     ; -------------------------------------------------------------------------
-    LI      s0, 0x502000                ; VMS HWPCB
-    LI      r1, 0x787000                ; VMS KSP
+    LI      s0, 0xFFFFFC0000502000      ; VMS HWPCB (KSEG)
+    LI      r1, 0xFFFFFC0000787000      ; VMS KSP
     STQ     r1, VMS_PCB_KSP(s0)
-    LI      r1, 0x786000                ; VMS ESP
+    LI      r1, 0xFFFFFC0000786000      ; VMS ESP
     STQ     r1, VMS_PCB_ESP(s0)
-    LI      r1, 0x785000                ; VMS SSP
+    LI      r1, 0xFFFFFC0000785000      ; VMS SSP
     STQ     r1, VMS_PCB_SSP(s0)
-    LI      r1, 0x784000                ; VMS USP
+    LI      r1, 0x20081000              ; VMS USP
     STQ     r1, VMS_PCB_USP(s0)
     LI      r1, (SRM_BOOTPT_PA >> 13)
     STQ     r1, VMS_PCB_PTBR(s0)
@@ -274,7 +387,7 @@ kernel_after_user:
 
     MOV     PALTYPE_OPENVMS, a0
     LI      a1, vms_cont
-    MOV     s0, a2
+    LI      a2, 0x502000                ; Physical PA of VMS HWPCB
     LI      a3, 0xFFFFFFFE
     SLL     a3, 32, a3
     CALL_PAL SWPPAL
@@ -290,8 +403,8 @@ vms_cont:
     CMPEQ   v0, a0, r1
     BEQ     r1, fail_vms
 
-    ; Set up OpenVMS SCB page at PA 0x510000 (PFN = 0x288)
-    LI      r1, 0x510000
+    ; Set up OpenVMS SCB page at PA 0x510000 (PFN = 0x288, accessed via KSEG)
+    LI      r1, 0xFFFFFC0000510000
     LI      r2, test_vms_chmk
     STQ     r2, SCB_CHMK(r1)            ; Vector PC
     LI      r2, 0x4321
@@ -301,10 +414,16 @@ vms_cont:
     STQ     r2, SCB_IO(r1)
     STQ     r2, SCB_IPIR(r1)
     STQ     r2, SCB_MCHK(r1)
-    SRL     r1, 13, a0                  ; PFN
+    LI      r2, test_vms_tnv
+    STQ     r2, SCB_TNV(r1)
+    LI      r2, 0x7777
+    STQ     r2, SCB_TNV + 8(r1)
+    LI      r2, test_vms_pci_intr
+    STQ     r2, 0x9C0(r1)               ; Miata ISP1020 PCI IRQ vector 0x9C0
+    LI      a0, (0x510000 >> 13)        ; PFN (0x510000 >> 13)
     CALL_PAL MTPR_SCBB
     CALL_PAL MFPR_SCBB
-    SRL     r1, 13, r2
+    LI      r2, (0x510000 >> 13)
     CMPEQ   v0, r2, r3
     BEQ     r3, fail_vms
 
@@ -383,8 +502,8 @@ vms_cont:
     CMPEQ   r2, r3, r4
     BEQ     r4, fail_vms
 
-    ; Test PROBER & PROBEW on mapped HWRPB / writable page
-    LI      a0, 0x520000                ; mapped RW in L3_LOW
+    ; Test PROBER & PROBEW on mapped HWRPB / writable page (VA 0x20080000 in L3_BOOT[64])
+    LI      a0, 0x20080000                ; mapped RW in L3_BOOT[64]
     MOV     64, a1
     MOV     0, a2
     CALL_PAL PROBER
@@ -401,6 +520,46 @@ vms_cont:
     LDQ     r1, 0(r2)
     CMPEQ   r1, 1, r2
     BEQ     r2, fail_vms
+
+    ; Test OpenVMS SCB_TNV caller R4/R5 preservation + fault arg delivery
+    LI      r4, 0x4444444444444444
+    LI      r5, 0x5555555555555555
+    LI      r1, 0x000000000F000000
+    LDQ     r2, 0(r1)
+    LI      r1, 0x4444444444444444
+    CMPEQ   r4, r1, r2
+    BEQ     r2, fail_vms
+    LI      r1, 0x5555555555555555
+    CMPEQ   r5, r1, r2
+    BEQ     r2, fail_vms
+    LI      r1, vms_tnv_seen
+    LDQ     r2, 0(r1)
+    CMPEQ   r2, 1, r3
+    BEQ     r3, fail_vms
+
+    ; Test OpenVMS Pyxis PCI IRQ (ISP1020 bit 20 -> SCB 0x9C0 at IPL 21)
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_INT_BASE
+    LI      r2, (1 << 20)
+    STQ     r2, PYXIS_INT_MASK(r1)
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_MEM_BASE + 0x04100000
+    MOV     0x12, r2
+    STW     r2, 0x70(r1)
+    STW     r31, 0x72(r1)
+    LI      r2, 0x4054
+    STW     r2, 0x74(r1)
+    LI      r2, 0x1000
+    STW     r2, 0x76(r1)
+    LI      r2, 0x5000
+    STW     r2, 0xC0(r1)
+    MB
+    NOP
+    NOP
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_INT_BASE
+    STQ     r31, PYXIS_INT_MASK(r1)
+    LI      r1, vms_pci_seen
+    LDQ     r2, 0(r1)
+    CMPEQ   r2, 1, r3
+    BEQ     r3, fail_vms
 
     LI      a0, msg_t3_ok
     BSR     ra, test_puts
@@ -430,9 +589,100 @@ test_ent_if:
     CALL_PAL RTI
 
 test_ent_int:
+    ; Verify interrupt IPL matches OSF/1 type (CLK->5, IO->4) and handle ISP/COM1/CLK
+    ; Save scratch regs not in OSF hardware frame (v0, r1, r2, r3)
+    LDA     sp, -32(sp)
+    STQ     v0,  0(sp)
+    STQ     r1,  8(sp)
+    STQ     r2, 16(sp)
+    STQ     r3, 24(sp)
+    CMPEQ   a0, OSF_INT_IO, r1
+    BEQ     r1, 1f
+    CALL_PAL RDPS
+    CMPEQ   v0, 4, r2
+    BEQ     r2, fail_osf
+    LI      r1, osf_last_io_vec
+    STQ     a1, 0(r1)
+    LI      r2, 0x9C0
+    CMPEQ   a1, r2, r3
+    BNE     r3, 2f
+    LI      r2, 0x840
+    CMPEQ   a1, r2, r3
+    BNE     r3, 3f
+    BR      r31, 9f
+2:  ; Ack ISP1020 RISC interrupt & return
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_MEM_BASE + 0x04100000
+    LI      r2, 0x7000                  ; Clear RISC Int
+    STW     r2, 0xC0(r1)
+    MB
+    BR      r31, 9f
+3:  ; Silence COM1 ETBEI + send 8259A EOI & return
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_IO_BASE
+    STB     r31, COM1_BASE_PORT + UART_IER(r1)
+    MOV     PIC_EOI, r2
+    STB     r2, PIC1_CMD_PORT(r1)
+    MB
+    BR      r31, 9f
+1:
+    CMPEQ   a0, OSF_INT_CLK, r1
+    BEQ     r1, 9f
+    CALL_PAL RDPS
+    CMPEQ   v0, 5, r2
+    BEQ     r2, fail_osf
+9:
+    LDQ     v0,  0(sp)
+    LDQ     r1,  8(sp)
+    LDQ     r2, 16(sp)
+    LDQ     r3, 24(sp)
+    LDA     sp, 32(sp)
     CALL_PAL RTI
 
 test_vms_intr:
+    CALL_PAL REI
+
+test_vms_tnv:
+    ; Verify R3=SCB param(0x7777), R4=0x0F000000, R5=0; skip faulting LDQ & REI
+    LDA     sp, -16(sp)
+    STQ     v0, 0(sp)
+    STQ     r1, 8(sp)
+    LI      r1, 0x7777
+    CMPEQ   r3, r1, r2
+    BEQ     r2, fail_vms
+    LI      r1, 0x000000000F000000
+    CMPEQ   r4, r1, r2
+    BEQ     r2, fail_vms
+    BNE     r5, fail_vms
+    MOV     1, r1
+    LI      r2, vms_tnv_seen
+    STQ     r1, 0(r2)
+    LDQ     r3, 16 + VMS_FRM_PC(sp)
+    ADDQ    r3, 4, r3
+    STQ     r3, 16 + VMS_FRM_PC(sp)
+    LDQ     v0, 0(sp)
+    LDQ     r1, 8(sp)
+    LDA     sp, 16(sp)
+    CALL_PAL REI
+
+test_vms_pci_intr:
+    ; Verify EV5 IPL == 21 (RD_PS bits <12:8>) and clear ISP1020 IRQ
+    LDA     sp, -16(sp)
+    STQ     v0, 0(sp)
+    STQ     r1, 8(sp)
+    CALL_PAL RD_PS
+    SRL     v0, 8, r1
+    AND     r1, 0x1F, r1
+    CMPEQ   r1, 21, r2
+    BEQ     r2, fail_vms
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_MEM_BASE + 0x04100000
+    LI      r2, 0x7000
+    STW     r2, 0xC0(r1)
+    MB
+    MOV     1, r1
+    LI      r2, vms_pci_seen
+    STQ     r1, 0(r2)
+    LDQ     v0, 0(sp)
+    LDQ     r1, 8(sp)
+    LDA     sp, 16(sp)
     CALL_PAL REI
 
 test_ent_mm:
@@ -492,7 +742,10 @@ fail_vms:
     .align 4
 crb_dispatch_va: .quad 0
 mm_seen_flag:    .quad 0
+osf_last_io_vec: .quad 0
 vms_chmk_seen:   .quad 0
+vms_tnv_seen:    .quad 0
+vms_pci_seen:    .quad 0
 vms_q_head:      .quad 0, 0
 vms_q_elem:      .quad 0, 0
 vms_iq_head:     .quad 0, 0
@@ -504,6 +757,8 @@ env_tmp_buf:     .space 64
 
 msg_t1:          .asciz "[TEST] HWRPB & CRB callback check...\r\n"
 msg_t1_ok:       .asciz "[PASS] HWRPB + CRB PUTS/GET_ENV\r\n"
+msg_dbg_mm:      .asciz "[PASS] OSF/1 entMM a0..a2 preserved\r\n"
+msg_dbg_pci:     .asciz "[PASS] OSF/1 Pyxis PCI IRQ 0x9C0\r\n"
 msg_t2_ok:       .asciz "[PASS] OSF/1 PALcode (SWPPAL/SWPIPL/WRENT/SYSCALL/RETSYS/RTI/SWPCTX/TBI/MM)\r\n"
 msg_t3_ok:       .asciz "[PASS] OpenVMS PALcode (SWPPAL/PRBR/SCBB/LDQP/INSQUEQ/PROBER/PROBEW/CHMK/REI)\r\n"
 msg_all_ok:      .asciz "ALL CLEAN-ROOM PAL TESTS PASSED\r\n"

@@ -183,11 +183,11 @@ con_itbm_walk:
     HW_MTPR r8, EV5_ITB_TAG
     HW_MTPR r12, EV5_ITB_PTE
     HW_REI
-1:  ; KSEG manual fill fallback
+1:  ; KSEG manual fill fallback (Kernel-only R/W/X)
     ZAPNOT  r8, 0x1F, r9                ; 40-bit PA<39:0>
     SRL     r9, 13, r9
     SLL     r9, 32, r9
-    LI      r10, 0x1F11                 ; KRE|V|ASM
+    LI      r10, 0x1111                 ; KRE|KWE|ASM|V
     BIS     r9, r10, r12
     HW_MTPR r8, EV5_ITB_TAG
     HW_MTPR r12, EV5_ITB_PTE
@@ -205,6 +205,10 @@ con_identity_itb:
 ; Console 3-level physical page table walker for DTBM ([EV5HRM] Sec. 5.2.3)
 con_dtbm_walk:
     HW_MFPR r8, EV5_VA                  ; r8 = faulting data VA
+    SRL     r8, 41, r9
+    AND     r9, 3, r9
+    CMPEQ   r9, 2, r10
+    BNE     r10, con_identity_dtb
     HW_MFPR r11, PT_VMS_PTBR
     BEQ     r11, con_identity_dtb
     SLL     r8, 21, r9
@@ -305,6 +309,14 @@ con_swppal_exec:
     HW_MTPR r9, EV5_DTB_ASN
     HW_LD/VQ r8, VMS_PCB_UNQ(a2)
     HW_MTPR r8, PT_UNIQUE
+    HW_LD/VQ r8, VMS_PCB_FEN(a2)
+    AND     r8, 1, r9
+    SLL     r9, ICSR_FPE_V, r9
+    HW_MFPR r10, EV5_ICSR
+    LI      r11, (1 << ICSR_FPE_V)
+    BIC     r10, r11, r10
+    BIS     r10, r9, r10
+    HW_MTPR r10, EV5_ICSR
 21:
     BEQ     a3, 22f
     HW_MTPR a3, EV5_IVPTBR
@@ -335,7 +347,12 @@ con_swppal_exec:
     HW_MTPR r8, PT_PTBR
     SLL     r8, 13, r9
     HW_MTPR r9, PT_VMS_PTBR             ; Keep byte PA copy synced for console/debug
-    HW_LD/VQ r8, OSF_PCB_ASN(a2)
+    HW_LD/V r8, OSF_PCB_PCC(a2)
+    RPCC    r9
+    SUBL    r8, r9, r8
+    SLL     r8, 32, r8
+    HW_MTPR r8, EV5_CC
+    HW_LD/V r8, OSF_PCB_ASN(a2)
     AND     r8, 0x7F, r8
     SLL     r8, 4, r9
     HW_MTPR r9, EV5_ITB_ASN
@@ -405,12 +422,21 @@ con_fatal_trap:
     HW_ST/VQ a1, 0(r8)
     HW_REI
 
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x05 << 6)
+    BR      r31, vms_swpctx_handler     ; 0x05 SWPCTX
+
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x06 << 6)
     ; MFPR_ASN (0x06)
     HW_MFPR v0, EV5_DTB_ASN
     SRL     v0, 57, v0
     AND     v0, 0x7F, v0
     HW_REI
+
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x07 << 6)
+    BR      r31, vms_mtpr_asten_handler ; 0x07 MTPR_ASTEN
+
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x08 << 6)
+    BR      r31, vms_mtpr_astsr_handler ; 0x08 MTPR_ASTSR
 
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x09 << 6)
     ; CSERVE (0x09): Console service hook
@@ -506,6 +532,29 @@ con_fatal_trap:
     HW_MTPR r8, PT_SCBB
     HW_REI
 
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x18 << 6)
+    ; MTPR_SIRR (0x18)
+    AND     a0, 0xF, r8
+    BEQ     r8, 1f
+    MOV     1, r9
+    SLL     r9, r8, r9
+    SLL     r9, 4, r9
+    HW_MFPR r10, EV5_SIRR
+    BIS     r10, r9, r10
+    HW_MTPR r10, EV5_SIRR
+1:  HW_REI
+
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x19 << 6)
+    ; MFPR_SISR (0x19)
+    HW_MFPR v0, EV5_SIRR
+    SRL     v0, 4, v0
+    HW_REI
+
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x1A << 6)
+    ; MFPR_TBCHK (0x1A)
+    MOV     1, v0
+    HW_REI
+
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x1B << 6)
     ; MTPR_TBIA (0x1B)
     HW_MTPR r31, EV5_ITB_IA
@@ -524,6 +573,30 @@ con_fatal_trap:
     HW_MTPR a0, EV5_DTB_IS
     HW_REI
 
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x1E << 6)
+    HW_MFPR v0, PT_ESP                  ; 0x1E MFPR_ESP
+    HW_REI
+
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x1F << 6)
+    HW_MTPR a0, PT_ESP                  ; 0x1F MTPR_ESP
+    HW_REI
+
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x20 << 6)
+    HW_MFPR v0, PT_SSP                  ; 0x20 MFPR_SSP
+    HW_REI
+
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x21 << 6)
+    HW_MTPR a0, PT_SSP                  ; 0x21 MTPR_SSP
+    HW_REI
+
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x22 << 6)
+    HW_MFPR v0, PT_USP                  ; 0x22 MFPR_USP
+    HW_REI
+
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x23 << 6)
+    HW_MTPR a0, PT_USP                  ; 0x23 MTPR_USP
+    HW_REI
+
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x24 << 6)
     ; MTPR_TBISD (0x24)
     HW_MTPR a0, EV5_DTB_IS
@@ -532,6 +605,16 @@ con_fatal_trap:
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x25 << 6)
     ; MTPR_TBISI (0x25)
     HW_MTPR a0, EV5_ITB_IS
+    HW_REI
+
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x26 << 6)
+    HW_MFPR v0, EV5_ASTEN               ; 0x26 MFPR_ASTEN
+    AND     v0, 0xF, v0
+    HW_REI
+
+    .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x27 << 6)
+    HW_MFPR v0, EV5_ASTRR               ; 0x27 MFPR_ASTSR
+    AND     v0, 0xF, v0
     HW_REI
 
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x29 << 6)
@@ -571,9 +654,8 @@ con_fatal_trap:
     HW_REI
 
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x33 << 6)
-    ; TBI (0x33) for console
-    HW_MTPR r31, EV5_ITB_IA
-    HW_MTPR r31, EV5_DTB_IA
+    ; MTPR_SYSPTBR (0x33) for OpenVMS ([AARM3] Part II-A Ch. 2)
+    HW_MTPR a0, PT_SYSPTBR
     HW_REI
 
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x35 << 6)
@@ -621,6 +703,26 @@ con_fatal_trap:
     ; BUGCHK (0x81)
     BR      r31, _srm_halt_to_prompt
 
+    .org PAL_CONSOLE_BASE + PALO_CALLUNPR + (0x02 << 6)
+    LDA     r8, SCB_CHME(r31)           ; 0x82 CHME
+    MOV     1, r10
+    BR      r31, vms_chm_dispatch
+
+    .org PAL_CONSOLE_BASE + PALO_CALLUNPR + (0x03 << 6)
+    LDA     r8, SCB_CHMK(r31)           ; 0x83 CHMK
+    MOV     0, r10
+    BR      r31, vms_chm_dispatch
+
+    .org PAL_CONSOLE_BASE + PALO_CALLUNPR + (0x04 << 6)
+    LDA     r8, SCB_CHMS(r31)           ; 0x84 CHMS
+    MOV     2, r10
+    BR      r31, vms_chm_dispatch
+
+    .org PAL_CONSOLE_BASE + PALO_CALLUNPR + (0x05 << 6)
+    LDA     r8, SCB_CHMU(r31)           ; 0x85 CHMU
+    MOV     3, r10
+    BR      r31, vms_chm_dispatch
+
     .org PAL_CONSOLE_BASE + PALO_CALLUNPR + (0x06 << 6)
     ; IMB (0x86): Instruction memory barrier ([AARM3] Ch. 6)
     MB
@@ -656,6 +758,8 @@ con_fatal_trap:
     ; RD_PS (0x91)
     HW_MFPR v0, PT_PS
     HW_REI
+    .org PAL_CONSOLE_BASE + PALO_CALLUNPR + (0x12 << 6)
+    BR      r31, vms_rei_handler        ; 0x92 REI
     .org PAL_CONSOLE_BASE + PALO_CALLUNPR + (0x13 << 6)
     BR      r31, vms_remqhil_handler    ; 0x93 REMQHIL
     .org PAL_CONSOLE_BASE + PALO_CALLUNPR + (0x14 << 6)

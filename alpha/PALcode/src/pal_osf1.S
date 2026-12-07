@@ -57,11 +57,11 @@ PAL_OSF1_BASE:
 ; -----------------------------------------------------------------------------
     .org PAL_OSF1_BASE + PALO_IACV
 osf_iaccv:
-    HW_MFPR r16, EV5_EXC_ADDR
-    BIC     r16, 3, r16                 ; a0 = faulting VA
-    MOV     OSF_MMCSR_ACV, r17          ; a1 = 1 (ACV)
-    LI      r18, -1                     ; a2 = -1 (execute fault)
-    BR      r31, osf_deliver_mm
+    HW_MFPR r8, EV5_EXC_ADDR
+    BIC     r8, 3, r8                   ; faulting VA
+    MOV     OSF_MMCSR_ACV, r9           ; mmcsr = 1 (ACV)
+    LI      r10, -1                     ; rw = -1 (execute fault)
+    BR      r31, osf_deliver_mm_va
 
 ; -----------------------------------------------------------------------------
 ; 0x0100: INTR -> Deliver to entInt(a0=type, a1=vector, a2=sysdata)
@@ -123,7 +123,7 @@ osf_mchk:
 ; -----------------------------------------------------------------------------
     .org PAL_OSF1_BASE + PALO_RSVI
 osf_rsvi:
-    MOV     OSF_IF_OPCDEC, r16
+    MOV     OSF_IF_OPCDEC, r25
     BR      r31, osf_deliver_if
 
 ; -----------------------------------------------------------------------------
@@ -132,10 +132,6 @@ osf_rsvi:
 ; -----------------------------------------------------------------------------
     .org PAL_OSF1_BASE + PALO_TRAP
 osf_arith:
-    HW_MFPR r16, EV5_EXC_SUM
-    HW_MFPR r17, EV5_EXC_MASK
-    HW_MTPR r31, EV5_EXC_SUM
-    MOV     0, r18
     BR      r31, osf_deliver_arith
 
 ; -----------------------------------------------------------------------------
@@ -144,7 +140,7 @@ osf_arith:
 ; -----------------------------------------------------------------------------
     .org PAL_OSF1_BASE + PALO_FDIS
 osf_fdis:
-    MOV     OSF_IF_FEN, r16
+    MOV     OSF_IF_FEN, r25
     BR      r31, osf_deliver_if
 
 ; -----------------------------------------------------------------------------
@@ -189,9 +185,20 @@ osf_push_frame:
     RET     (r14)
 
 ; Common vector delivery helpers ([AARM3] Part II-B Sec. 3.3)
-osf_deliver_mm:
-    ; Expects r16=va, r17=mmcsr, r18=rw_flag
+; All helpers push the caller frame FIRST before setting a0..a2 (r16..r18)
+; so RTI restores the interrupted context's original a0..a2 intact!
+osf_deliver_mm_va:
+    ; Expects r8=va, r9=mmcsr, r10=rw_flag
+    ; Invalidate stale TLB entries for faulting VA ([AARM3] Part II-B Sec. 3.3)
+    HW_MTPR r8, EV5_ITB_IS
+    HW_MTPR r8, EV5_DTB_IS
+    HW_MTPR r8, PT_ESP                  ; Preserve across potential KSP DTBM
+    HW_MTPR r9, PT_SSP
+    MOV     r10, r25
     BSR     r14, osf_push_frame
+    HW_MFPR r16, PT_ESP
+    HW_MFPR r17, PT_SSP
+    MOV     r25, r18
     HW_MFPR r8, PT_PS
     AND     r8, 7, r8                   ; Kernel mode (CM=0), keep IPL
     HW_MTPR r8, PT_PS
@@ -201,7 +208,10 @@ osf_deliver_mm:
     HW_REI
 
 osf_deliver_if:
+    ; Expects r25=IF code
     BSR     r14, osf_push_frame
+    MOV     r25, r16
+    HW_LD/Q r17, OSF_FRM_A0(sp)         ; gentrap/IF passes caller a0 in a1 ([AARM3])
     HW_MFPR r8, PT_PS
     AND     r8, 7, r8
     HW_MTPR r8, PT_PS
@@ -212,6 +222,10 @@ osf_deliver_if:
 
 osf_deliver_arith:
     BSR     r14, osf_push_frame
+    HW_MFPR r16, EV5_EXC_SUM
+    HW_MFPR r17, EV5_EXC_MASK
+    HW_MTPR r31, EV5_EXC_SUM
+    MOV     0, r18
     HW_MFPR r8, PT_PS
     AND     r8, 7, r8
     HW_MTPR r8, PT_PS
@@ -221,7 +235,16 @@ osf_deliver_arith:
     HW_REI
 
 osf_deliver_una:
+    ; Expects r8=va, r9=mm_stat
+    HW_MTPR r8, PT_ESP
+    HW_MTPR r9, PT_SSP
     BSR     r14, osf_push_frame
+    HW_MFPR r16, PT_ESP                 ; a0 = fault VA
+    HW_MFPR r8, PT_SSP
+    SRL     r8, 11, r17
+    AND     r17, 0x3F, r17              ; a1 = faulting opcode
+    SRL     r8, 6, r18
+    AND     r18, 0x1F, r18              ; a2 = faulting Ra
     HW_MFPR r8, PT_PS
     AND     r8, 7, r8
     HW_MTPR r8, PT_PS
@@ -230,27 +253,69 @@ osf_deliver_una:
     HW_MTPR r9, EV5_EXC_ADDR
     HW_REI
 
-; Interrupt delivery ([AARM3] Part II-B Sec. 3.3; [EV5HRM] Sec. 5.1.1, 5.1.17)
+; Interrupt delivery ([AARM3] Part II-B Sec. 3.3; [EV5HRM] Sec. 5.1.1, 5.1.17; [PYXIS] Ch. 3)
 osf_intr_handler:
-    HW_MFPR r12, EV5_INTID              ; r12 = highest pending hardware IPL (0..31)
-    HW_MFPR r13, EV5_ISR                ; Read Interrupt Summary Register
+    HW_MFPR r25, EV5_INTID              ; Preserve INTID across osf_push_frame
+    BSR     r14, osf_push_frame
+    MOV     r25, r12                    ; r12 = highest pending hardware IPL (0..31)
+    HW_MFPR r9, PT_ENT_INT
+    BEQ     r9, osf_rti_handler         ; If entInt not registered, unwind frame & return
     ; Clear pending hardware interrupts acknowledged by this trap
     LI      r8, 0x00000003C8000000
     HW_MTPR r8, EV5_HWINT_CLR
     ; Classify interrupt source type in r16 (a0) and vector/SCB in r17 (a1):
-    ; EV5 INTID = 0x16 (IPL 22) -> Clock timer (OSF_INT_CLK = 1)
-    ; EV5 INTID = 0x15..0x14 (IPL 21..20) -> Device I/O IRQ (OSF_INT_IO = 3)
-    ; EV5 INTID = 0x1F (IPL 31) -> Machine check / CRD (OSF_INT_MCRD = 2)
-    ; Software IPL <= 15 -> SW / IPIR (OSF_INT_IPIR = 0)
     CMPEQ   r12, 22, r8
     BNE     r8, 10f
     CMPEQ   r12, 31, r8
     BNE     r8, 11f
     CMPULT  r12, 20, r8
     BNE     r8, 12f
-    ; Hardware I/O interrupt (IPL 20, 21, 23 -> OSF/1 IPL 3, 4, 6)
+    ; Hardware I/O interrupt from 21174 Pyxis (EV5 IPL 20/21/23):
+    ; Read PYXIS_INT_REQ (0x87_A000_0000) & PYXIS_INT_MASK (0x87_A000_0040)
+    LI      r10, PYXIS_INT_BASE
+    HW_LD/VQ r8, PYXIS_INT_REQ(r10)
+    HW_LD/VQ r9, PYXIS_INT_MASK(r10)
+    AND     r8, r9, r8
+    CMPEQ   r12, 20, r9
+    BNE     r9, 13f
+    BIC     r8, 1, r8                   ; IPL 21 serves Pyxis bits 1..63
+    BR      r31, 14f
+13: AND     r8, 1, r8                   ; IPL 20 serves Pyxis bit 0
+14: BEQ     r8, osf_rti_handler         ; Spurious if cleared before PAL read
+    ; Find lowest pending Pyxis IRQ bit (0..63) in r10
+    MOV     0, r10
+15: BLBS    r8, 16f
+    SRL     r8, 1, r8
+    ADDQ    r10, 1, r10
+    BNE     r8, 15b
+    BR      r31, osf_rti_handler
+16:
+    CMPEQ   r10, 7, r9                  ; Bit 7 = Intel 82378ZB SIO Dual 8259A PIC cascade?
+    BNE     r9, 17f
+    CMPULT  r10, 8, r9
+    BNE     r9, 18f
+    ; Pyxis PCI IRQ bit (8..63) -> Miata SCB vector 0x900 + ((bit - 8) << 4)
+    SUBQ    r10, 8, r11
+    SLL     r11, 4, r11
+    LDA     r17, 0x900(r11)
+    BR      r31, 19f
+17: ; SIO ISA PIC IACK cycle via 21174 PCI_IACK (0x87_2000_0000) -> 0x800 + (irq << 4)
+    LI      r9, 0x0000008720000000
+    HW_LD/V r8, 0(r9)
+    AND     r8, 0xFF, r8
+    AND     r8, 7, r11
+    AND     r8, 0xF8, r9
+    CMPEQ   r9, 0x70, r9                ; Slave PIC base 0x70..0x77 -> IRQ 8..15
+    SLL     r9, 3, r9
+    ADDQ    r11, r9, r11
+    SLL     r11, 4, r11
+    LDA     r17, 0x800(r11)
+    BR      r31, 19f
+18: ; Direct Miata system bit (< 7) -> 0x800 + (bit << 4)
+    SLL     r10, 4, r11
+    LDA     r17, 0x800(r11)
+19:
     MOV     OSF_INT_IO, r16
-    LDA     r17, 0x800(r31)             ; Base I/O SCB vector (Pyxis IRQ)
     SUBQ    r12, 17, r13                ; Map HW IPL 20..23 -> OSF/1 IPL 3..6
     BR      r31, 20f
 10: ; Interval Clock (IPL 22 -> OSF/1 IPL 5)
@@ -268,10 +333,7 @@ osf_intr_handler:
     LDA     r17, SCB_IPIR(r31)
     MOV     2, r13
 20:
-    HW_MFPR r9, PT_ENT_INT
-    BEQ     r9, 21f                     ; Ignore hardware IRQ if entInt not yet registered
     MOV     0, r18                      ; a2 = 0 (CPU/system parameter)
-    BSR     r14, osf_push_frame
     ; Update hardware & software IPL to target interrupt IPL
     AND     r13, 7, r13
     HW_MTPR r13, PT_PS                  ; PS = Kernel (bit 3=0) | target OSF/1 IPL
@@ -279,43 +341,38 @@ osf_intr_handler:
     HW_MFPR r9, PT_ENT_INT
     BIC     r9, 3, r9
     HW_MTPR r9, EV5_EXC_ADDR
-21:
     HW_REI
 
 ; Unaligned fault handler -> entUna(a0=VA, a1=opcode, a2=Ra)
 ; Source: [AARM3] Part II-B Sec. 3.3; [EV5HRM] Sec. 5.2.6 (MM_STAT<16:6>)
 osf_algn_handler:
-    HW_MFPR r16, EV5_VA                 ; a0 = fault VA
-    HW_MFPR r8, EV5_MM_STAT
-    SRL     r8, 11, r17
-    AND     r17, 0x3F, r17              ; a1 = faulting instruction opcode
-    SRL     r8, 6, r18
-    AND     r18, 0x1F, r18              ; a2 = faulting register Ra
+    HW_MFPR r8, EV5_VA                  ; faulting VA
+    HW_MFPR r9, EV5_MM_STAT
     BR      r31, osf_deliver_una
 
 ; Data fault handler -> entMM(a0=VA, a1=mmcsr, a2=rw)
 ; Source: [AARM3] Part II-B Sec. 3.3; [EV5HRM] Sec. 5.2.6
 osf_dflt_handler:
-    HW_MFPR r16, EV5_VA                 ; a0 = VA
-    HW_MFPR r8, EV5_MM_STAT
-    AND     r8, 1, r18                  ; a2 = 1 if Write, 0 if Read
+    HW_MFPR r8, EV5_VA                  ; VA
+    HW_MFPR r11, EV5_MM_STAT
+    AND     r11, 1, r10                 ; rw = 1 if Write, 0 if Read
     ; Map MM_STAT bits (<1>=ACV, <2>=FOR, <3>=FOW, <5>=BVA) -> OSF_MMCSR_*
-    AND     r8, (1 << MM_STAT_ACV_V), r9
+    AND     r11, (1 << MM_STAT_ACV_V), r9
     BNE     r9, 1f
-    AND     r8, (1 << MM_STAT_BVA_V), r9
+    AND     r11, (1 << MM_STAT_BVA_V), r9
     BNE     r9, 1f
-    AND     r8, (1 << MM_STAT_FOR_V), r9
+    AND     r11, (1 << MM_STAT_FOR_V), r9
     BNE     r9, 2f
-    AND     r8, (1 << MM_STAT_FOW_V), r9
+    AND     r11, (1 << MM_STAT_FOW_V), r9
     BNE     r9, 3f
-    MOV     OSF_MMCSR_TNV, r17
-    BR      r31, osf_deliver_mm
-1:  MOV     OSF_MMCSR_ACV, r17
-    BR      r31, osf_deliver_mm
-2:  MOV     OSF_MMCSR_FOR, r17
-    BR      r31, osf_deliver_mm
-3:  MOV     OSF_MMCSR_FOW, r17
-    BR      r31, osf_deliver_mm
+    MOV     OSF_MMCSR_TNV, r9
+    BR      r31, osf_deliver_mm_va
+1:  MOV     OSF_MMCSR_ACV, r9
+    BR      r31, osf_deliver_mm_va
+2:  MOV     OSF_MMCSR_FOR, r9
+    BR      r31, osf_deliver_mm_va
+3:  MOV     OSF_MMCSR_FOW, r9
+    BR      r31, osf_deliver_mm_va
 
 ; OSF/1 3-Level 8KB Page Table Walker for ITBM ([AARM3] Part II-B Ch. 1; [EV5HRM] Sec. 5.1)
 osf_itbm_handler:
@@ -349,6 +406,8 @@ osf_itbm_handler:
     S8ADDQ  r9, r11, r10
     HW_LD/VQ r12, 0(r10)
     BLBC    r12, 9f
+    AND     r12, 8, r9                  ; Check PTE_FOE (bit 3)
+    BNE     r9, 10f
     ; Valid L3 PTE: fill ITB and return
     HW_MTPR r8, EV5_ITB_TAG
     HW_MTPR r12, EV5_ITB_PTE
@@ -362,11 +421,14 @@ osf_itbm_handler:
     HW_MTPR r8, EV5_ITB_TAG
     HW_MTPR r12, EV5_ITB_PTE
     HW_REI
-9:  ; Deliver TNV or FOE on I-stream to entMM(a0=va, a1=TNV(0), a2=-1)
-    MOV     r8, r16
-    MOV     OSF_MMCSR_TNV, r17
-    LI      r18, -1
-    BR      r31, osf_deliver_mm
+9:  ; Deliver TNV on I-stream to entMM(a0=va, a1=TNV(0), a2=-1)
+    MOV     OSF_MMCSR_TNV, r9
+    LI      r10, -1
+    BR      r31, osf_deliver_mm_va
+10: ; Deliver FOE on I-stream to entMM(a0=va, a1=FOE(3), a2=-1)
+    MOV     OSF_MMCSR_FOE, r9
+    LI      r10, -1
+    BR      r31, osf_deliver_mm_va
 
 ; OSF/1 Data TLB Miss Single/Double Handler ([AARM3] Part II-B Ch. 1; [EV5HRM] Sec. 5.2)
 osf_dtbm_handler:
@@ -375,6 +437,11 @@ osf_dtbm_handler:
 osf_dtbm_double:
     HW_MFPR r8, EV5_VA
 osf_dtbm_walk_common:
+    ; Check KSEG (43-bit superpage VA<42:41> == 2)
+    SRL     r8, 41, r9
+    AND     r9, 3, r9
+    CMPEQ   r9, 2, r10
+    BNE     r10, 8f
     ; Walk 3-level PT physically using PT_PTBR (PFN << 13)
     HW_MFPR r11, PT_PTBR
     SLL     r11, 13, r11
@@ -402,17 +469,26 @@ osf_dtbm_walk_common:
     HW_MTPR r12, EV5_DTB_PTE
     HW_MTPR r8, EV5_DTB_TAG
     HW_REI
+8:
+    ZAPNOT  r8, 0x1F, r9
+    SRL     r9, 13, r9
+    SLL     r9, 32, r9
+    LI      r10, 0x1111                 ; KRE|KWE|ASM|V
+    BIS     r9, r10, r12
+    HW_MTPR r12, EV5_DTB_PTE
+    HW_MTPR r8, EV5_DTB_TAG
+    HW_REI
 9:  ; Invalid page -> deliver entMM(a0=VA, a1=TNV(0), a2=MM_STAT<0>)
-    MOV     r8, r16
-    MOV     OSF_MMCSR_TNV, r17
-    HW_MFPR r9, EV5_MM_STAT
-    AND     r9, 1, r18
-    BR      r31, osf_deliver_mm
+    MOV     OSF_MMCSR_TNV, r9
+    HW_MFPR r10, EV5_MM_STAT
+    AND     r10, 1, r10
+    BR      r31, osf_deliver_mm_va
 
 ; OSF/1 SWPCTX (0x30): Swap Privileged Context ([AARM3] Part II-B Sec. 2.1, Sec. 3.2)
 ; Input: a0 (r16) = physical address of new HWPCB
 osf_swpctx_handler:
     HW_MFPR r8, PT_PCBB                 ; r8 = current HWPCB PA
+    MOV     r8, v0                      ; Return old PCBB in v0 ([AARM3] Part II-B Sec. 3.2)
     BEQ     r8, 1f
     HW_ST/VQ sp, OSF_PCB_KSP(r8)
     HW_MFPR r9, PT_USP
@@ -420,25 +496,40 @@ osf_swpctx_handler:
     HW_MFPR r9, PT_UNIQUE
     HW_ST/VQ r9, OSF_PCB_UNIQUE(r8)
     RPCC    r9
-    HW_ST/VQ r9, OSF_PCB_PCC(r8)
+    SRL     r9, 32, r10
+    ADDL    r9, r10, r9
+    HW_ST/V r9, OSF_PCB_PCC(r8)         ; 32-bit PCC store (do not clobber ASN at +0x1C!)
 1:
     HW_MTPR a0, PT_PCBB
     HW_LD/VQ sp, OSF_PCB_KSP(a0)
     HW_MTPR sp, PT_KSP
     HW_LD/VQ r9, OSF_PCB_USP(a0)
     HW_MTPR r9, PT_USP
+    HW_MFPR r11, PT_PTBR                ; Save old PTBR for TLB flush check
     HW_LD/VQ r9, OSF_PCB_PTBR(a0)
     HW_MTPR r9, PT_PTBR
     SLL     r9, 13, r10
     HW_MTPR r10, PT_VMS_PTBR
+    CMPEQ   r9, r11, r12                ; PTBR changed?
     HW_LD/VQ r9, OSF_PCB_UNIQUE(a0)
     HW_MTPR r9, PT_UNIQUE
-    HW_LD/VQ r9, OSF_PCB_ASN(a0)
+    HW_LD/V r9, OSF_PCB_PCC(a0)
+    RPCC    r10
+    SUBL    r9, r10, r9
+    SLL     r9, 32, r9
+    HW_MTPR r9, EV5_CC
+    HW_LD/V r9, OSF_PCB_ASN(a0)
     AND     r9, 0x7F, r9
     SLL     r9, 4, r10
     HW_MTPR r10, EV5_ITB_ASN
     SLL     r9, 57, r10
     HW_MTPR r10, EV5_DTB_ASN
+    BEQ     r12, 2f                     ; If PTBR changed, flush process TLBs
+    BNE     r9, 3f                      ; If ASN == 0, also flush process TLBs
+2:
+    HW_MTPR r31, EV5_ITB_IAP
+    HW_MTPR r31, EV5_DTB_IAP
+3:
     HW_LD/VQ r9, OSF_PCB_FLAGS(a0)
     AND     r9, 1, r10
     SLL     r10, ICSR_FPE_V, r10
@@ -464,16 +555,56 @@ osf_tbi_handler:
     HW_MTPR r31, EV5_ITB_IA
     HW_MTPR r31, EV5_DTB_IA
     HW_REI
-1:  HW_MTPR a1, EV5_ITB_IS
+1:  HW_MTPR a1, EV5_ITB_IS              ; 1 = tbisi
     HW_REI
-2:  HW_MTPR a1, EV5_DTB_IS
+2:  HW_MTPR a1, EV5_DTB_IS              ; 2 = tbisd
     HW_REI
-3:  HW_MTPR a1, EV5_ITB_IS
+3:  HW_MTPR a1, EV5_ITB_IS              ; 3 = tbis (both ITB & DTB)
     HW_MTPR a1, EV5_DTB_IS
     HW_REI
-4:  HW_MTPR r31, EV5_ITB_IAP
+4:  HW_MTPR r31, EV5_ITB_IAP            ; -1 = tbiap
     HW_MTPR r31, EV5_DTB_IAP
     HW_REI
+
+; OSF/1 WRFEN (0x2B) / CLRFEN (0xAE): update EV5_ICSR<FPE> & HWPCB.flags<0>
+osf_wrfen_handler:
+    AND     a0, 1, r8
+    SLL     r8, ICSR_FPE_V, r9
+    HW_MFPR r10, EV5_ICSR
+    LI      r11, (1 << ICSR_FPE_V)
+    BIC     r10, r11, r10
+    BIS     r10, r9, r10
+    HW_MTPR r10, EV5_ICSR
+    HW_MFPR r12, PT_PCBB
+    BEQ     r12, 1f
+    HW_LD/VQ r10, OSF_PCB_FLAGS(r12)
+    BIC     r10, 1, r10
+    BIS     r10, r8, r10
+    HW_ST/VQ r10, OSF_PCB_FLAGS(r12)
+1:  HW_REI
+
+osf_clrfen_handler:
+    HW_MFPR r8, EV5_ICSR
+    LI      r9, (1 << ICSR_FPE_V)
+    BIC     r8, r9, r8
+    HW_MTPR r8, EV5_ICSR
+    HW_MFPR r12, PT_PCBB
+    BEQ     r12, 1f
+    HW_LD/VQ r10, OSF_PCB_FLAGS(r12)
+    BIC     r10, 1, r10
+    HW_ST/VQ r10, OSF_PCB_FLAGS(r12)
+1:  HW_REI
+
+osf_wrasn_handler:
+    AND     a0, 0x7F, r8
+    SLL     r8, 4, r9
+    HW_MTPR r9, EV5_ITB_ASN
+    SLL     r8, 57, r9
+    HW_MTPR r9, EV5_DTB_ASN
+    HW_MFPR r12, PT_PCBB
+    BEQ     r12, 1f
+    HW_ST/V r8, OSF_PCB_ASN(r12)
+1:  HW_REI
 
 ; OSF/1 WRENT (0x34): Write Exception Entry Vector ([AARM3] Part II-B Sec. 3.2)
 ; a0 = handler VA, a1 = vector selector (0..5)
@@ -653,14 +784,7 @@ osf_syscall_handler:
 
     .org PAL_OSF1_BASE + PALO_CALLPR + (0x2B << 6)
     ; 0x2B: wrfen
-    AND     a0, 1, r8
-    SLL     r8, ICSR_FPE_V, r8
-    HW_MFPR r9, EV5_ICSR
-    LI      r10, (1 << ICSR_FPE_V)
-    BIC     r9, r10, r9
-    BIS     r9, r8, r9
-    HW_MTPR r9, EV5_ICSR
-    HW_REI
+    BR      r31, osf_wrfen_handler
 
     .org PAL_OSF1_BASE + PALO_CALLPR + (0x2D << 6)
     ; 0x2D: wrvptptr
@@ -670,12 +794,7 @@ osf_syscall_handler:
 
     .org PAL_OSF1_BASE + PALO_CALLPR + (0x2E << 6)
     ; 0x2E: wrasn
-    AND     a0, 0x7F, r8
-    SLL     r8, 4, r9
-    HW_MTPR r9, EV5_ITB_ASN
-    SLL     r8, 57, r9
-    HW_MTPR r9, EV5_DTB_ASN
-    HW_REI
+    BR      r31, osf_wrasn_handler
 
     .org PAL_OSF1_BASE + PALO_CALLPR + (0x30 << 6)
     ; 0x30: swpctx
@@ -753,12 +872,12 @@ osf_syscall_handler:
 ; -----------------------------------------------------------------------------
     .org PAL_OSF1_BASE + PALO_CALLUNPR + (0x00 << 6)
     ; 0x80: bpt
-    MOV     OSF_IF_BPT, r16
+    MOV     OSF_IF_BPT, r25
     BR      r31, osf_deliver_if
 
     .org PAL_OSF1_BASE + PALO_CALLUNPR + (0x01 << 6)
     ; 0x81: bugchk
-    MOV     OSF_IF_BUGCHK, r16
+    MOV     OSF_IF_BUGCHK, r25
     BR      r31, osf_deliver_if
 
     .org PAL_OSF1_BASE + PALO_CALLUNPR + (0x03 << 6)
@@ -785,17 +904,13 @@ osf_syscall_handler:
     HW_REI
 
     .org PAL_OSF1_BASE + PALO_CALLUNPR + (0x2A << 6)
-    ; 0xAA: gentrap -> entIF(a0=2), pass original a0 in kernel frame if needed
-    MOV     OSF_IF_GENTRAP, r16
+    ; 0xAA: gentrap -> entIF(a0=2, a1=caller_a0)
+    MOV     OSF_IF_GENTRAP, r25
     BR      r31, osf_deliver_if
 
     .org PAL_OSF1_BASE + PALO_CALLUNPR + (0x2E << 6)
     ; 0xAE: clrfen
-    HW_MFPR r8, EV5_ICSR
-    LI      r9, (1 << ICSR_FPE_V)
-    BIC     r8, r9, r8
-    HW_MTPR r8, EV5_ICSR
-    HW_REI
+    BR      r31, osf_clrfen_handler
 
     .org PAL_OSF1_BASE + 0x4000
 PAL_OSF1_END:
