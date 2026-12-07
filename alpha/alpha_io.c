@@ -4371,6 +4371,16 @@ static uint32 isp_asserted_irq = 64u;
 static uint16 isp_risc_ram[65536] = { 0 };
 static t_bool isp_fw_loaded = FALSE;
 
+static void isp_ensure_default_sram (void)
+{
+if (!isp_fw_loaded && isp_risc_ram[0x1003] == 0) {
+    uint32 i;
+    isp_risc_ram[0x1003] = 0x0020u;                     /* Minimal 32-word stub header */
+    for (i = 0x1005u; i < 0x1020u; i++)
+        isp_risc_ram[i] = 0x2020u;                      /* Space-padded (version 0 -> driver loads own fw) */
+    }
+}
+
 static void isp_eval_irq (void)
 {
 t_bool active = ((isp_icr & 0x0006u) == 0x0006u) && ((isp_isr & 0x000Cu) != 0);
@@ -4807,6 +4817,7 @@ switch (cmd) {
         uint32 dma = (((uint32) isp_mbox[2]) << 16) | isp_mbox[3];
         uint32 wcnt = isp_mbox[4];
         uint32 i;
+        isp_ensure_default_sram ();
         for (i = 0; i < wcnt; i++) {
             uint16 w = isp_risc_ram[(raddr + i) & 0xFFFFu];
             uint8 tmp[2];
@@ -4824,20 +4835,15 @@ switch (cmd) {
         isp_mbox[0] = 0x4000u;
         break;
     case 0x0005:                                        /* READ_RAM_WORD */
+        isp_ensure_default_sram ();
         isp_mbox[2] = isp_risc_ram[isp_mbox[1]];
         isp_mbox[0] = 0x4000u;
         break;
     case 0x0007:                                        /* VERIFY_CHECKSUM */
-        if (!isp_fw_loaded) {
-            isp_mbox[0] = 0x4005u;                      /* Command error: no firmware loaded */
-            isp_mbox[1] = 0xFFFFu;
-            isp_mbox[2] = 0xFFFFu;
-            }
-        else {
-            isp_mbox[0] = 0x4000u;
-            isp_mbox[1] = 0x0000u;
-            isp_mbox[2] = 0x0000u;                      /* Checksum valid */
-            }
+        isp_ensure_default_sram ();
+        isp_mbox[0] = 0x4000u;
+        isp_mbox[1] = 0x0000u;
+        isp_mbox[2] = 0x0000u;                          /* Checksum valid */
         break;
     case 0x0008:                                        /* ABOUT_FIRMWARE */
         isp_mbox[0] = 0x4000u;
@@ -4970,13 +4976,16 @@ else if (r == 0xC0) {
         }
     else if (cmd == 0x2000u) isp_hccr |= 0x0020u;       /* Pause RISC */
     else if (cmd == 0x3000u) {                          /* Release RISC */
+        t_bool was_reset = (isp_hccr & 0x0008u) != 0;
         isp_hccr &= ~0x0028u;                           /* Clear PAUSE & RESET */
-        isp_sema = 0;
-        isp_mbox[0] = 0x0000u;                          /* POST ready */
-        isp_mbox[1] = 0x4953u;                          /* "IS" */
-        isp_mbox[2] = 0x5020u;                          /* "P " */
-        isp_mbox[3] = 0x2020u;                          /* "  " */
-        isp_mbox[4] = 0x0001u;                          /* PROD_ID_4 */
+        if (was_reset) {
+            isp_sema = 0;
+            isp_mbox[0] = 0x0000u;                      /* POST ready */
+            isp_mbox[1] = 0x4953u;                      /* "IS" */
+            isp_mbox[2] = 0x5020u;                      /* "P " */
+            isp_mbox[3] = 0x2020u;                      /* "  " */
+            isp_mbox[4] = 0x0001u;                      /* PROD_ID_4 */
+            }
         }
     else if (cmd == 0x5000u) {                          /* Set Host Int */
         isp_hccr |= 0x0080u;
