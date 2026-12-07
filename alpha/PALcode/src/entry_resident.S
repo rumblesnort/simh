@@ -144,14 +144,14 @@ srm_pic_rtc_init:
     MOV     0xFF, r2                    ; OCW1 mask all
     STB     r2, PIC1_DATA_PORT(r1)
     STB     r2, PIC2_DATA_PORT(r1)
-    ; Configure MC146818 RTC (Reg A = 0x26 -> 1024 Hz periodic rate, Reg B = 0x02 -> 24h)
+    ; Configure MC146818 RTC (Reg A = 0x26 -> 1024 Hz periodic rate, Reg B = 0x06 -> DM binary | 24h)
     MOV     RTC_REG_A, r2
     STB     r2, RTC_ADDR_PORT(r1)
     MOV     0x26, r2
     STB     r2, RTC_DATA_PORT(r1)
     MOV     RTC_REG_B, r2
     STB     r2, RTC_ADDR_PORT(r1)
-    MOV     0x02, r2
+    MOV     0x06, r2
     STB     r2, RTC_DATA_PORT(r1)
     MB
     RET     (ra)
@@ -431,7 +431,7 @@ srm_build_hwrpb:
     HW_ST/VQ r2, HWRPB_CRB_OFF(r1)
     LI      r2, 0x0700
     HW_ST/VQ r2, HWRPB_MDT_OFF(r1)
-    LI      r2, 0x0A00
+    LI      r2, HWRPB_PA + 0x0A00
     HW_ST/VQ r2, HWRPB_CONFIG_OFF(r1)
     LI      r2, 0x0900
     HW_ST/VQ r2, HWRPB_DSRDB_OFF(r1)
@@ -588,7 +588,7 @@ srm_build_hwrpb:
     SUBQ    r6, 1, r6
     BNE     r6, 6b
 
-    ; --- ISACFG Table at 0x2A00 (HWRPB_CONFIG_OFF = 0x0A00) ---
+    ; --- ISACFG Table at 0x2A00 (HWRPB_CONFIG_OFF = HWRPB_PA + 0x0A00 = 0x2A00) ---
     ; Header (0x20 bytes): +0x10 = num_entries (3)
     ; Each entry is 0xC8 bytes: +0x00=entry_type(1), +0x08=slot, +0x10=dev(0),
     ; +0x20..0x48=iobase[0..5], +0x50..0x88=mem/rom, +0x90=enable(1),
