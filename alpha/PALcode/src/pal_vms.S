@@ -293,13 +293,6 @@ vms_iaccv_handler:
     LDA     r8, SCB_ACV(r31)
     BR      r31, vms_post_scb_fault_same_ipl
 
-vms_algn_handler:
-    HW_MFPR r9, EV5_VA
-    HW_MFPR r10, EV5_MM_STAT
-    AND     r10, 1, r10
-    LDA     r8, SCB_ALIGN(r31)
-    BR      r31, vms_post_scb_fault_same_ipl
-
 vms_dflt_handler:
     HW_MFPR r9, EV5_VA                  ; r4_arg = faulting VA
     HW_MTPR r9, EV5_ITB_IS
@@ -1433,3 +1426,396 @@ vms_amovrm_handler:
 2:
     MOV     1, r18
     HW_REI
+
+; -----------------------------------------------------------------------------
+; OpenVMS In-Place Unaligned Data Access Fixup ([AARM3] Part II-A Sec. 5.4;
+; [EV5HRM] Sec. 5.2.6 EV5_MM_STAT<16:6>: opcode<16:11>, Ra<10:6>, WR<0>)
+; Emulates LDWU/STW/LDL/STL/LDQ/STQ, advances EXC_ADDR by +4, and either
+; returns via HW_REI (DATFX!=0) or posts SCB_ALIGN (DATFX==0).
+; -----------------------------------------------------------------------------
+vms_algn_handler:
+    HW_MFPR r8, EV5_VA
+    HW_MFPR r9, EV5_MM_STAT
+    HW_MTPR r8, PT_ENT_UNA              ; Save faulting VA
+    HW_MTPR r9, PT_ENT_IF               ; Save MM_STAT
+    SRL     r9, 11, r10
+    AND     r10, 0x3F, r10              ; r10 = opcode
+    CMPEQ   r10, 0x0C, r12              ; LDWU
+    BNE     r12, 1f
+    CMPEQ   r10, 0x0D, r12              ; STW
+    BNE     r12, 1f
+    CMPEQ   r10, 0x28, r12              ; LDL
+    BNE     r12, 2f
+    CMPEQ   r10, 0x2C, r12              ; STL
+    BNE     r12, 2f
+    CMPEQ   r10, 0x29, r12              ; LDQ
+    BNE     r12, 3f
+    CMPEQ   r10, 0x2D, r12              ; STQ
+    BNE     r12, 3f
+    ; Unsupported unaligned opcode -> SCB_RSVI
+    LDA     r8, SCB_RSVI(r31)
+    BR      r31, vms_post_scb_same_ipl
+1:  MOV     2, r11
+    BR      r31, 4f
+2:  MOV     4, r11
+    BR      r31, 4f
+3:  MOV     8, r11
+4:
+    HW_MTPR r11, PT_KGP                 ; Save access size across PT walk
+    BIC     r8, 7, r8                   ; va_lo = va & ~7
+    BSR     r14, vms_algn_va_to_pa
+    HW_MTPR r12, PT_ENT_SYS             ; Save pa_lo
+    HW_MFPR r8, PT_ENT_UNA
+    HW_MFPR r11, PT_KGP                 ; Restore access size
+    ADDQ    r8, r11, r9
+    SUBQ    r9, 1, r9
+    BIC     r9, 7, r9                   ; va_hi = (va + size - 1) & ~7
+    BIC     r8, 7, r8                   ; va_lo
+    CMPEQ   r8, r9, r10
+    BNE     r10, 5f
+    MOV     r9, r8
+    BSR     r14, vms_algn_va_to_pa
+    MOV     r12, r25                    ; r25 = pa_hi
+    BR      r31, 6f
+5:  MOV     r12, r25                    ; pa_hi == pa_lo
+6:
+    HW_MFPR r8, PT_ENT_UNA              ; r8 = va
+    HW_MFPR r9, PT_ENT_IF               ; r9 = mm_stat
+    HW_MFPR r11, PT_ENT_SYS             ; r11 = pa_lo
+    SRL     r9, 11, r10
+    AND     r10, 0x3F, r10
+    CMPEQ   r10, 0x0C, r12              ; LDWU
+    BNE     r12, vms_algn_ldwu
+    CMPEQ   r10, 0x28, r12              ; LDL
+    BNE     r12, vms_algn_ldl
+    CMPEQ   r10, 0x29, r12              ; LDQ
+    BNE     r12, vms_algn_ldq
+    ; Store (STW=0x0D, STL=0x2C, STQ=0x2D): fetch Ra value into r13
+    SRL     r9, 6, r10
+    AND     r10, 0x1F, r10
+    BSR     r14, vms_algn_get_reg       ; r13 = R[Ra]
+    HW_MFPR r8, PT_ENT_UNA
+    HW_MFPR r9, PT_ENT_IF
+    HW_MFPR r11, PT_ENT_SYS
+    SRL     r9, 11, r10
+    AND     r10, 0x3F, r10
+    CMPEQ   r10, 0x0D, r12              ; STW
+    BNE     r12, vms_algn_stw
+    CMPEQ   r10, 0x2C, r12              ; STL
+    BNE     r12, vms_algn_stl
+    ; STQ (0x2D)
+    HW_LD/VQ r9, 0(r11)
+    MSKQL   r9, r8, r9
+    INSQL   r13, r8, r12
+    BIS     r9, r12, r9
+    HW_ST/VQ r9, 0(r11)
+    CMPEQ   r11, r25, r12
+    BNE     r12, vms_algn_finish
+    HW_LD/VQ r10, 0(r25)
+    MSKQH   r10, r8, r10
+    INSQH   r13, r8, r12
+    BIS     r10, r12, r10
+    HW_ST/VQ r10, 0(r25)
+    BR      r31, vms_algn_finish
+
+vms_algn_stw:
+    HW_LD/VQ r9, 0(r11)
+    MSKWL   r9, r8, r9
+    INSWL   r13, r8, r12
+    BIS     r9, r12, r9
+    HW_ST/VQ r9, 0(r11)
+    CMPEQ   r11, r25, r12
+    BNE     r12, vms_algn_finish
+    HW_LD/VQ r10, 0(r25)
+    MSKWH   r10, r8, r10
+    INSWH   r13, r8, r12
+    BIS     r10, r12, r10
+    HW_ST/VQ r10, 0(r25)
+    BR      r31, vms_algn_finish
+
+vms_algn_stl:
+    HW_LD/VQ r9, 0(r11)
+    MSKLL   r9, r8, r9
+    INSLL   r13, r8, r12
+    BIS     r9, r12, r9
+    HW_ST/VQ r9, 0(r11)
+    CMPEQ   r11, r25, r12
+    BNE     r12, vms_algn_finish
+    HW_LD/VQ r10, 0(r25)
+    MSKLH   r10, r8, r10
+    INSLH   r13, r8, r12
+    BIS     r10, r12, r10
+    HW_ST/VQ r10, 0(r25)
+    BR      r31, vms_algn_finish
+
+vms_algn_ldwu:
+    HW_LD/VQ r9, 0(r11)
+    HW_LD/VQ r10, 0(r25)
+    EXTWL   r9, r8, r13
+    EXTWH   r10, r8, r12
+    BIS     r13, r12, r13
+    BR      r31, vms_algn_ld_wb
+
+vms_algn_ldl:
+    HW_LD/VQ r9, 0(r11)
+    HW_LD/VQ r10, 0(r25)
+    EXTLL   r9, r8, r13
+    EXTLH   r10, r8, r12
+    BIS     r13, r12, r13
+    ADDL    r31, r13, r13               ; Sign-extend 32-bit LDL result
+    BR      r31, vms_algn_ld_wb
+
+vms_algn_ldq:
+    HW_LD/VQ r9, 0(r11)
+    HW_LD/VQ r10, 0(r25)
+    EXTQL   r9, r8, r13
+    EXTQH   r10, r8, r12
+    BIS     r13, r12, r13
+
+vms_algn_ld_wb:
+    HW_MFPR r10, PT_ENT_IF
+    SRL     r10, 6, r10
+    AND     r10, 0x1F, r10
+    BSR     r14, vms_algn_set_reg
+
+vms_algn_finish:
+    HW_MFPR r8, EV5_EXC_ADDR
+    BIC     r8, 3, r8
+    ADDQ    r8, 4, r8                   ; Advance PC past unaligned instruction
+    HW_MTPR r8, EV5_EXC_ADDR
+    HW_MFPR r11, PT_SCRATCH             ; Check DATFX (MTPR_DATFX)
+    AND     r11, 1, r11
+    BNE     r11, vms_algn_rei
+    HW_MFPR r9, PT_ENT_UNA              ; r4 = faulting VA
+    HW_MFPR r10, PT_ENT_IF
+    AND     r10, 1, r10                 ; r5 = 0 (read) / 1 (write)
+    LDA     r8, SCB_ALIGN(r31)
+    BR      r31, vms_post_scb_fault_same_ipl
+vms_algn_rei:
+    HW_REI
+
+; Walk 3-level VMS PT for 8-byte aligned VA in r8 -> PA in r12 (or SCB_TNV)
+vms_algn_va_to_pa:
+    SRL     r8, 41, r9
+    AND     r9, 3, r9
+    CMPEQ   r9, 2, r10
+    BNE     r10, 1f
+    HW_MFPR r11, PT_VMS_PTBR
+    BEQ     r11, vms_algn_tnv
+    SLL     r8, 21, r9
+    SRL     r9, 54, r9
+    S8ADDQ  r9, r11, r10
+    HW_LD/VQ r12, 0(r10)
+    BLBC    r12, vms_algn_tnv
+    SRL     r12, 32, r12
+    SLL     r12, 13, r11
+    SLL     r8, 31, r9
+    SRL     r9, 54, r9
+    S8ADDQ  r9, r11, r10
+    HW_LD/VQ r12, 0(r10)
+    BLBC    r12, vms_algn_tnv
+    SRL     r12, 32, r12
+    SLL     r12, 13, r11
+    SLL     r8, 41, r9
+    SRL     r9, 54, r9
+    S8ADDQ  r9, r11, r10
+    HW_LD/VQ r12, 0(r10)
+    BLBC    r12, vms_algn_tnv
+    SRL     r12, 32, r12
+    SLL     r12, 13, r12
+    LDA     r10, 0x1FFF(r31)
+    AND     r8, r10, r10
+    BIS     r12, r10, r12
+    RET     (r14)
+1:  ZAPNOT  r8, 0x1F, r12
+    RET     (r14)
+
+vms_algn_tnv:
+    HW_MFPR r9, PT_ENT_UNA
+    HW_MFPR r10, PT_ENT_IF
+    AND     r10, 1, r10
+    LDA     r8, SCB_TNV(r31)
+    BR      r31, vms_post_scb_fault_same_ipl
+
+; Read architectural register r10 (0..31) into r13 (preserves r0..r2 via PALtemps)
+vms_algn_get_reg:
+    HW_MTPR r0, PT_ENT_INT
+    HW_MTPR r1, PT_ENT_ARITH
+    HW_MTPR r2, PT_ENT_MM
+    MOV     r10, r0
+    HW_MFPR r2, EV5_ICSR
+    LI      r1, (1 << ICSR_SDE_V)
+    BIC     r2, r1, r2
+    HW_MTPR r2, EV5_ICSR                ; Disable shadow regs to read architectural R8..R14/R25
+    LI      r2, vms_algn_rd_tbl
+    S8ADDQ  r0, r2, r2
+    JMP     r31, (r2)
+vms_algn_rd_done:
+    HW_MFPR r2, EV5_ICSR
+    LI      r0, (1 << ICSR_SDE_V)
+    BIS     r2, r0, r2
+    HW_MTPR r2, EV5_ICSR                ; Re-enable shadow regs
+    MOV     r1, r13
+    HW_MFPR r2, PT_ENT_MM
+    HW_MFPR r1, PT_ENT_ARITH
+    HW_MFPR r0, PT_ENT_INT
+    RET     (r14)
+
+; Write r13 into architectural register r10 (0..31)
+vms_algn_set_reg:
+    HW_MTPR r0, PT_ENT_INT
+    HW_MTPR r1, PT_ENT_ARITH
+    HW_MTPR r2, PT_ENT_MM
+    HW_MTPR r13, PT_KGP
+    MOV     r10, r0
+    HW_MFPR r2, EV5_ICSR
+    LI      r1, (1 << ICSR_SDE_V)
+    BIC     r2, r1, r2
+    HW_MTPR r2, EV5_ICSR                ; Disable shadow regs
+    HW_MFPR r1, PT_KGP
+    LI      r2, vms_algn_wr_tbl
+    S8ADDQ  r0, r2, r2
+    JMP     r31, (r2)
+vms_algn_wr_done:
+    HW_MFPR r2, EV5_ICSR
+    LI      r0, (1 << ICSR_SDE_V)
+    BIS     r2, r0, r2
+    HW_MTPR r2, EV5_ICSR                ; Re-enable shadow regs
+    HW_MFPR r2, PT_ENT_MM
+    HW_MFPR r1, PT_ENT_ARITH
+    HW_MFPR r0, PT_ENT_INT
+    RET     (r14)
+
+    .align 3
+vms_algn_rd_tbl:
+    HW_MFPR r1, PT_ENT_INT
+    BR      r31, vms_algn_rd_done
+    HW_MFPR r1, PT_ENT_ARITH
+    BR      r31, vms_algn_rd_done
+    HW_MFPR r1, PT_ENT_MM
+    BR      r31, vms_algn_rd_done
+    MOV     r3, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r4, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r5, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r6, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r7, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r8, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r9, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r10, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r11, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r12, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r13, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r14, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r15, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r16, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r17, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r18, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r19, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r20, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r21, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r22, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r23, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r24, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r25, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r26, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r27, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r28, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r29, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r30, r1
+    BR      r31, vms_algn_rd_done
+    MOV     r31, r1
+    BR      r31, vms_algn_rd_done
+
+    .align 3
+vms_algn_wr_tbl:
+    HW_MTPR r1, PT_ENT_INT
+    BR      r31, vms_algn_wr_done
+    HW_MTPR r1, PT_ENT_ARITH
+    BR      r31, vms_algn_wr_done
+    HW_MTPR r1, PT_ENT_MM
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r3
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r4
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r5
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r6
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r7
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r8
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r9
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r10
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r11
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r12
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r13
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r14
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r15
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r16
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r17
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r18
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r19
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r20
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r21
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r22
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r23
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r24
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r25
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r26
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r27
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r28
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r29
+    BR      r31, vms_algn_wr_done
+    MOV     r1, r30
+    BR      r31, vms_algn_wr_done
+    BIS     r31, r31, r31
+    BR      r31, vms_algn_wr_done
