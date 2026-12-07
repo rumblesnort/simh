@@ -680,13 +680,13 @@ osf_rti_handler:
     AND     r8, 0xF, r8
     AND     r8, 8, r10                  ; Returning to User Mode (PS<3>==1)?
     BEQ     r10, 1f
-    ; Kernel -> User transition: IPL becomes 0, save KSP, load USP, set CM=User(1=MODE_E)
+    ; Kernel -> User transition: IPL becomes 0, save KSP, load USP, set CM=User(3=MODE_U)
     MOV     8, r8                       ; PS = User (bit 3=1), IPL=0
     HW_MTPR r8, PT_PS
     HW_MTPR r31, EV5_IPL
     HW_MTPR sp, PT_KSP
     HW_MFPR sp, PT_USP
-    MOV     HW_MODE_E, r11              ; OSF/1 User executes in EV5 Executive (mode 1)
+    MOV     HW_MODE_U, r11              ; OSF/1 User checks URE/UWE via EV5 User (mode 3)
     HW_MTPR r11, EV5_ICM
     HW_MTPR r11, EV5_DTB_CM
     BIC     r9, 3, r9
@@ -719,7 +719,7 @@ osf_retsys_handler:
     HW_MTPR r31, EV5_IPL
     HW_MTPR sp, PT_KSP
     HW_MFPR sp, PT_USP
-    MOV     HW_MODE_E, r11
+    MOV     HW_MODE_U, r11
     HW_MTPR r11, EV5_ICM
     HW_MTPR r11, EV5_DTB_CM
     BIC     r9, 3, r9
