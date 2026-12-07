@@ -506,23 +506,23 @@ srm_build_hwrpb:
     HW_ST/VQ r2, 0x040(r3)
 
     ; --- MEMDSC at 0x2700 ---
-    ; Cluster 0: PFN 0..0xFF (0..2MB reserved for HWRPB/PAL/SRM/PT/secondary boot)
-    ; Cluster 1: PFN 0x100..(total_pages - 1) (free OS RAM >= 2MB)
-    ; Cluster 2: PFN (total_pages - 1) (1 reserved page)
+    ; Cluster 0: PFN 0..0x7F (0..1MB reserved for HWRPB/PAL/SRM/PT/bitmap)
+    ; Cluster 1: PFN 0x80..(total_pages - 0x40) (free OS RAM >= 1MB, includes SRM_BOOTBLOCK_PA)
+    ; Cluster 2: PFN (total_pages - 0x40)..(total_pages - 1) (64 reserved pages)
     LI      r3, HWRPB_PA + 0x0700
     MOV     3, r2
     HW_ST/VQ r2, 0x010(r3)
     ; Cluster 0 (+0x18)
     HW_ST/VQ r31, 0x018(r3)
-    LI      r2, 0x100
+    LI      r2, 0x80
     HW_ST/VQ r2, 0x020(r3)
     MOV     1, r2
     HW_ST/VQ r2, 0x048(r3)
     ; Cluster 1 (+0x50)
     HW_MFPR r4, PT_MEMSIZE
     SRL     r4, 13, r4
-    LI      r2, 0x100
-    LDA     r6, 0x140(r31)              ; Reserve 0x100 (Cluster 0) + 0x40 (Cluster 2)
+    LI      r2, 0x80
+    LDA     r6, 0xC0(r31)               ; Reserve 0x80 (Cluster 0) + 0x40 (Cluster 2)
     SUBQ    r4, r6, r5
     HW_ST/VQ r2, 0x050(r3)
     HW_ST/VQ r5, 0x058(r3)
