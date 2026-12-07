@@ -1,4 +1,4 @@
-## 433au simulator
+## miata simulator
 ##
 ## This is an automagically generated file. Do NOT EDIT.
 ## Any changes you make will be overwritten!!
@@ -14,7 +14,7 @@ if (HAVE_UNITY_FRAMEWORK AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit-tests/CMak
   add_subdirectory(unit-tests)
 endif ()
 
-add_simulator(433au
+add_simulator(miata
     SOURCES
         alpha_500au_syslist.c
         alpha_cpu.c
@@ -28,9 +28,10 @@ add_simulator(433au
         alpha_sys.c
         alpha_tulip.c
         alpha_periph.c
+        alpha_storage.c
     INCLUDES
         ${CMAKE_CURRENT_SOURCE_DIR}
     FEATURE_FULL64
-    LABEL 433au
+    LABEL miata
     PKG_FAMILY experimental
-    TEST 433au)
+    TEST miata)

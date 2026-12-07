@@ -189,9 +189,12 @@ endif
 ifneq (,$(findstring pdp8,${MAKECMDGOALS}))
   VIDEO_USEFUL = true
 endif
-# building 433au (DEC 21143 Tulip NIC), pdp11, any pdp10, any 3b2, or any vax simulator could use networking support
-ifneq (,$(findstring 433au,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
+# building miata (DEC 21143 Tulip NIC + PCI VGA), pdp11, any pdp10, any 3b2, or any vax simulator could use networking support
+ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
   NETWORK_USEFUL = true
+  ifneq (,$(findstring miata,${MAKECMDGOALS}))
+    VIDEO_USEFUL = true
+  endif
   ifneq (,$(findstring all,${MAKECMDGOALS}))
     BUILD_MULTIPLE = s
     BUILD_MULTIPLE_VERB = are
@@ -2241,15 +2244,16 @@ CDC1700_OPT = -I ${CDC1700D}
 ### Unsupported/Incomplete simulators
 ###
 
-# Alpha (PWS 433au / AS500) adds DEC 21143 Tulip NIC + ISA/PCI peripherals and requires
-# NETWORK_OPT (PCAP/VDE/NAT/UDP) plus AIO_CCDEFS (async disk/console I/O) for UNIX/VMS guests.
+# Alpha (Digital Personal WorkStation Miata) adds DEC 21143 Tulip NIC + ISA/PCI peripherals and requires
+# NETWORK_OPT (PCAP/VDE/NAT/UDP), VIDEO_CCDEFS/LDFLAGS, plus AIO_CCDEFS (async disk/console I/O) for UNIX/VMS guests.
 ALPHAD = ${SIMHD}/alpha
 ALPHA = ${ALPHAD}/alpha_500au_syslist.c ${ALPHAD}/alpha_cpu.c \
     ${ALPHAD}/alpha_ev5_cons.c ${ALPHAD}/alpha_ev5_pal.c \
     ${ALPHAD}/alpha_ev5_tlb.c ${ALPHAD}/alpha_fpi.c \
     ${ALPHAD}/alpha_fpv.c ${ALPHAD}/alpha_io.c \
-    ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c ${ALPHAD}/alpha_tulip.c ${ALPHAD}/alpha_periph.c
-ALPHA_OPT = -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${AIO_CCDEFS}
+    ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c ${ALPHAD}/alpha_tulip.c ${ALPHAD}/alpha_periph.c \
+    ${ALPHAD}/alpha_storage.c
+ALPHA_OPT = -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
 
 SAGED = ${SIMHD}/SAGE
 SAGE = ${SAGED}/sage_cpu.c ${SAGED}/sage_sys.c ${SAGED}/sage_stddev.c \
@@ -2282,7 +2286,7 @@ ALL = pdp1 pdp4 pdp7 pdp8 pdp9 pdp15 pdp11 pdp10 \
 
 all : ${ALL}
 
-EXPERIMENTAL = 433au pdq3 sage
+EXPERIMENTAL = miata pdq3 sage
 
 experimental : ${EXPERIMENTAL}
 
@@ -2909,13 +2913,13 @@ ifneq (,$(call find_test,${SIGMAD},sigma))
 	$@ $(call find_test,${SIGMAD},sigma) ${TEST_ARG}
 endif
 
-433au : ${BIN}433au${EXE}
+miata : ${BIN}miata${EXE}
 
-${BIN}433au${EXE} : ${ALPHA} ${SIM}
+${BIN}miata${EXE} : ${ALPHA} ${SIM}
 	${MKDIRBIN}
 	${CC} ${ALPHA} ${SIM} ${ALPHA_OPT} ${CC_OUTSPEC} ${LDFLAGS}
-ifneq (,$(call find_test,${ALPHAD},433au))
-	$@ $(call find_test,${ALPHAD},433au) ${TEST_ARG}
+ifneq (,$(call find_test,${ALPHAD},miata))
+	$@ $(call find_test,${ALPHAD},miata) ${TEST_ARG}
 endif
 
 sage : ${BIN}sage${EXE}
