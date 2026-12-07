@@ -595,7 +595,7 @@ srm_build_hwrpb:
     ; +0x98..0xA4=dmachan[0..3], +0xA8..0xB4=irq[0..3], +0xB8=handle
     LI      r3, HWRPB_PA + 0x0A00
     MOV     3, r2
-    HW_ST/VL r2, 0x010(r3)              ; num_entries = 3
+    HW_ST/V r2, 0x010(r3)              ; num_entries = 3
     LI      r5, 0x8000000000000000      ; ISA_NOT_USED (64-bit)
     LI      r6, 0x80000000              ; ISA_NOT_USED (32-bit)
     ADDQ    r3, 0x020, r4
@@ -612,7 +612,7 @@ srm_build_hwrpb:
     MOV     8, r8
     ADDQ    r4, 0x098, r9
 9:
-    HW_ST/VL r6, 0(r9)
+    HW_ST/V r6, 0(r9)
     ADDQ    r9, 4, r9
     SUBQ    r8, 1, r8
     BNE     r8, 9b
@@ -623,38 +623,38 @@ srm_build_hwrpb:
     ; Entry 0: COM1 (slot 0, iobase[0]=0x3F8, irq[0]=4)
     ADDQ    r3, 0x020, r4
     MOV     1, r2
-    HW_ST/VL r2, 0x000(r4)
-    HW_ST/VL r2, 0x090(r4)
+    HW_ST/V r2, 0x000(r4)
+    HW_ST/V r2, 0x090(r4)
     LI      r2, 0x3F8
     HW_ST/VQ r2, 0x020(r4)
     MOV     4, r2
-    HW_ST/VL r2, 0x0A8(r4)
+    HW_ST/V r2, 0x0A8(r4)
     LI      r2, 0x00000000314D4F43      ; "COM1\0"
     HW_ST/VQ r2, 0x0B8(r4)
     ; Entry 1: COM2 (slot 1, iobase[0]=0x2F8, irq[0]=3)
     ADDQ    r4, 0x0C8, r4
     MOV     1, r2
-    HW_ST/VL r2, 0x000(r4)
-    HW_ST/VL r2, 0x008(r4)
-    HW_ST/VL r2, 0x090(r4)
+    HW_ST/V r2, 0x000(r4)
+    HW_ST/V r2, 0x008(r4)
+    HW_ST/V r2, 0x090(r4)
     LI      r2, 0x2F8
     HW_ST/VQ r2, 0x020(r4)
     MOV     3, r2
-    HW_ST/VL r2, 0x0A8(r4)
+    HW_ST/V r2, 0x0A8(r4)
     LI      r2, 0x00000000324D4F43      ; "COM2\0"
     HW_ST/VQ r2, 0x0B8(r4)
     ; Entry 2: LPT1 (slot 2, iobase[0]=0x378, irq[0]=7)
     ADDQ    r4, 0x0C8, r4
     MOV     1, r2
-    HW_ST/VL r2, 0x000(r4)
+    HW_ST/V r2, 0x000(r4)
     MOV     2, r2
-    HW_ST/VL r2, 0x008(r4)
+    HW_ST/V r2, 0x008(r4)
     MOV     1, r2
-    HW_ST/VL r2, 0x090(r4)
+    HW_ST/V r2, 0x090(r4)
     LI      r2, 0x378
     HW_ST/VQ r2, 0x020(r4)
     MOV     7, r2
-    HW_ST/VL r2, 0x0A8(r4)
+    HW_ST/V r2, 0x0A8(r4)
     LI      r2, 0x000000003154504C      ; "LPT1\0"
     HW_ST/VQ r2, 0x0B8(r4)
 
