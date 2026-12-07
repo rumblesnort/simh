@@ -4776,6 +4776,10 @@ static void isp_exec_mbox (void)
 {
 uint16 cmd = isp_mbox[0];
 switch (cmd) {
+    case 0x0002:                                        /* EXECUTE_FIRMWARE */
+        isp_mbox[0] = 0x4000u;
+        isp_mbox[1] = 0x0000u;
+        break;
     case 0x0007:                                        /* VERIFY_CHECKSUM */
         isp_mbox[0] = 0x4000u;
         isp_mbox[1] = 0x0000u;
@@ -4828,6 +4832,9 @@ static uint32 isp_reg_rd (uint32 off, uint32 lnt)
 uint16 v = 0;
 uint32 r = off & 0xFEu;
 
+if (lnt == L_LONG)
+    return isp_reg_rd (off, L_WORD) | (isp_reg_rd (off + 2u, L_WORD) << 16);
+
 if (r == 0x00) v = 0x1077u;
 else if (r == 0x02) v = 0x1020u;
 else if (r == 0x04) v = isp_cfg0;
@@ -4840,7 +4847,12 @@ else if ((r >= 0x70) && (r <= 0x7E)) v = isp_mbox[(r - 0x70) >> 1];
 else if ((r >= 0x80) && (r <= 0xBE)) v = isp_sxp_reg[(r - 0x80) >> 1];
 else if (r == 0xC0) v = isp_hccr;
 
-if (lnt == L_BYTE) return (off & 1)? ((v >> 8) & M8): (v & M8);
+if (lnt == L_BYTE) {
+    uint32 bv = (off & 1)? ((v >> 8) & M8): (v & M8);
+    sim_debug (CIA_DBG_ISP, &cia_dev, "reg_rd off=0x%02X lnt=%u -> 0x%04X\n", off, lnt, bv);
+    return bv;
+    }
+sim_debug (CIA_DBG_ISP, &cia_dev, "reg_rd off=0x%02X lnt=%u -> 0x%04X\n", off, lnt, v);
 return v;
 }
 
@@ -4849,13 +4861,27 @@ static void isp_reg_wr (uint32 off, uint32 val, uint32 lnt)
 uint16 v = (uint16) (val & M16);
 uint32 r = off & 0xFEu;
 
+if (lnt == L_LONG) {
+    isp_reg_wr (off, val & M16, L_WORD);
+    isp_reg_wr (off + 2u, (val >> 16) & M16, L_WORD);
+    return;
+    }
+
+sim_debug (CIA_DBG_ISP, &cia_dev, "reg_wr off=0x%02X lnt=%u <- 0x%04X\n", off, lnt, v);
+
 if (r == 0x04) isp_cfg0 = v;
 else if (r == 0x06) isp_cfg1 = v;
 else if (r == 0x08) {
     if (v & 0x0001u) {                                  /* ICR SOFT_RESET auto-clears */
         isp_icr = 0; isp_isr = 0; isp_sema = 0;
         isp_hccr = 0x0020u;
-        isp_mbox[0] = 0;
+        isp_req_len = isp_rsp_len = 0;
+        isp_req_in = isp_req_out = isp_rsp_in = isp_rsp_out = 0;
+        isp_mbox[0] = 0x0000u;
+        isp_mbox[1] = 0x4953u;                          /* "IS" */
+        isp_mbox[2] = 0x5020u;                          /* "P " */
+        isp_mbox[3] = 0x2020u;                          /* "  " */
+        isp_mbox[4] = 0x0001u;                          /* PROD_ID_4 */
         isp_blk_sz = 2048u;
         }
     else
@@ -4880,12 +4906,24 @@ else if ((r >= 0x80) && (r <= 0xBE)) isp_sxp_reg[(r - 0x80) >> 1] = v;
 else if (r == 0xC0) {
     uint16 cmd = v & 0xF000u;
     if (cmd == 0x1000u) {                               /* Reset RISC */
-        isp_hccr = 0x0020u;
+        isp_hccr = 0x0028u;                             /* PAUSE | RESET */
         isp_isr = 0;
+        isp_sema = 0;
+        isp_req_len = isp_rsp_len = 0;
+        isp_req_in = isp_req_out = isp_rsp_in = isp_rsp_out = 0;
+        isp_mbox[0] = 0x0004u;                          /* Busy while in reset */
         isp_eval_irq ();
         }
     else if (cmd == 0x2000u) isp_hccr |= 0x0020u;       /* Pause RISC */
-    else if (cmd == 0x3000u) isp_hccr &= ~0x0020u;      /* Release RISC */
+    else if (cmd == 0x3000u) {                          /* Release RISC */
+        isp_hccr &= ~0x0028u;                           /* Clear PAUSE & RESET */
+        isp_sema = 0;
+        isp_mbox[0] = 0x0000u;                          /* POST ready */
+        isp_mbox[1] = 0x4953u;                          /* "IS" */
+        isp_mbox[2] = 0x5020u;                          /* "P " */
+        isp_mbox[3] = 0x2020u;                          /* "  " */
+        isp_mbox[4] = 0x0001u;                          /* PROD_ID_4 */
+        }
     else if (cmd == 0x5000u) {                          /* Set Host Int */
         isp_hccr |= 0x0080u;
         isp_exec_mbox ();
