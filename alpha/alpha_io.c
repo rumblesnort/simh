@@ -4368,6 +4368,8 @@ static uint32 isp_rsp_addr = 0, isp_rsp_len = 0, isp_rsp_in = 0, isp_rsp_out = 0
 static uint16 isp_sxp_reg[64] = { 0 };
 static uint8  isp_sense[18] = { 0x70, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 static uint32 isp_asserted_irq = 64u;
+static uint16 isp_risc_ram[65536] = { 0 };
+static t_bool isp_fw_loaded = FALSE;
 
 static void isp_eval_irq (void)
 {
@@ -4776,14 +4778,66 @@ static void isp_exec_mbox (void)
 {
 uint16 cmd = isp_mbox[0];
 switch (cmd) {
+    case 0x0001:                                        /* LOAD_RAM */
+    case 0x0009:                                        /* LOAD_RISC_RAM */
+    case 0x000B: {                                      /* LOAD_RISC_RAM_64 */
+        uint32 raddr = isp_mbox[1];
+        uint32 dma = (((uint32) isp_mbox[2]) << 16) | isp_mbox[3];
+        uint32 wcnt = isp_mbox[4];
+        uint32 i;
+        for (i = 0; i < wcnt; i++) {
+            uint8 tmp[2];
+            if (!cia_dma_rd (dma + (i * 2u), tmp, 2u))
+                break;
+            isp_risc_ram[(raddr + i) & 0xFFFFu] = ((uint16) tmp[0]) | (((uint16) tmp[1]) << 8);
+            }
+        if (wcnt > 0)
+            isp_fw_loaded = TRUE;
+        isp_mbox[0] = 0x4000u;
+        break;
+        }
     case 0x0002:                                        /* EXECUTE_FIRMWARE */
         isp_mbox[0] = 0x4000u;
         isp_mbox[1] = 0x0000u;
         break;
-    case 0x0007:                                        /* VERIFY_CHECKSUM */
+    case 0x0003:                                        /* DUMP_RAM */
+    case 0x000A:                                        /* DUMP_RISC_RAM */
+    case 0x000C: {                                      /* DUMP_RISC_RAM_64 */
+        uint32 raddr = isp_mbox[1];
+        uint32 dma = (((uint32) isp_mbox[2]) << 16) | isp_mbox[3];
+        uint32 wcnt = isp_mbox[4];
+        uint32 i;
+        for (i = 0; i < wcnt; i++) {
+            uint16 w = isp_risc_ram[(raddr + i) & 0xFFFFu];
+            uint8 tmp[2];
+            tmp[0] = (uint8) (w & M8);
+            tmp[1] = (uint8) ((w >> 8) & M8);
+            if (!cia_dma_wr (dma + (i * 2u), tmp, 2u))
+                break;
+            }
         isp_mbox[0] = 0x4000u;
-        isp_mbox[1] = 0x0000u;
-        isp_mbox[2] = 0x0000u;                          /* Checksum valid */
+        break;
+        }
+    case 0x0004:                                        /* WRITE_RAM_WORD */
+        isp_risc_ram[isp_mbox[1]] = isp_mbox[2];
+        isp_fw_loaded = TRUE;
+        isp_mbox[0] = 0x4000u;
+        break;
+    case 0x0005:                                        /* READ_RAM_WORD */
+        isp_mbox[2] = isp_risc_ram[isp_mbox[1]];
+        isp_mbox[0] = 0x4000u;
+        break;
+    case 0x0007:                                        /* VERIFY_CHECKSUM */
+        if (!isp_fw_loaded) {
+            isp_mbox[0] = 0x4005u;                      /* Command error: no firmware loaded */
+            isp_mbox[1] = 0xFFFFu;
+            isp_mbox[2] = 0xFFFFu;
+            }
+        else {
+            isp_mbox[0] = 0x4000u;
+            isp_mbox[1] = 0x0000u;
+            isp_mbox[2] = 0x0000u;                      /* Checksum valid */
+            }
         break;
     case 0x0008:                                        /* ABOUT_FIRMWARE */
         isp_mbox[0] = 0x4000u;
