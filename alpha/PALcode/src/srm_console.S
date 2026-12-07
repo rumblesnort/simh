@@ -863,7 +863,7 @@ str_badbb:
 str_bootfail:
     .asciz "SCSI boot read error\r\n"
 env_str_bootdev_name:
-    .asciz "dka400.4.0.1008.0"
+    .asciz "DKA400"
 env_str_booted_dev:
     .asciz "SCSI 0 1008 0 4 400 0 0"
 env_str_console:
