@@ -792,6 +792,11 @@ _srm_crb_dispatch_inner:
     BNE     r3, 61f
     CMPEQ   r2, ENV_BOOTED_OSFLAGS, r3
     BNE     r3, 61f
+    LI      s0, 0xFFFFFC0000000000 | env_str_empty
+    CMPEQ   r2, ENV_BOOT_FILE, r3
+    BNE     r3, 61f
+    CMPEQ   r2, ENV_BOOTED_FILE, r3
+    BNE     r3, 61f
     LI      v0, 0x8000000000000000      ; Unknown env_id -> error
     BR      r31, 99f
 61:

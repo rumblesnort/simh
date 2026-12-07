@@ -1868,7 +1868,10 @@ if (((idx <= 0x09) || (idx == 0x32)) && !(rtc_ram[0x0B] & 0x80))
     rtc_sync_to_ram ();
 val = rtc_ram[idx];
 if (idx == 0x0A) {
-    val &= 0x7Fu;                                       /* UIP = 0 (always ready) */
+    if (!(rtc_ram[0x0B] & 0x80u) && (rtc_tick_div >= 1020u))
+        val |= 0x80u;                                   /* UIP = 1 (~4ms before 1Hz tick) */
+    else
+        val &= 0x7Fu;                                   /* UIP = 0 */
     }
 else if (idx == 0x0C) {
     /* Reading Reg C clears interrupt flags (PF/AF/UF/IRQF) and deasserts IRQ8 */
