@@ -346,6 +346,8 @@ vms_intr_handler:
     BNE     r11, 17f
     CMPULT  r10, 8, r11
     BNE     r11, 18f
+    ; INTENTIONAL QUIRK: Pyxis PCI IRQ bit (8..63) -> Miata SCB vector 0x900 + ((bit - 8) << 4).
+    ; Matches real Miata SRM V7.2-1 shifted PCI SCB vectoring expected by OpenVMS.
     SUBQ    r10, 8, r11
     SLL     r11, 4, r11
     LDA     r8, 0x900(r11)

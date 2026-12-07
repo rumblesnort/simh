@@ -235,7 +235,7 @@
 .equ HWRPB_CTB_OFF,     0x0B8           ; Offset to CTB table
 .equ HWRPB_CRB_OFF,     0x0C0           ; Offset to CRB
 .equ HWRPB_MDT_OFF,     0x0C8           ; Offset to MEMDSC
-.equ HWRPB_CONFIG_OFF,  0x0D0           ; Offset to Config block (CDB)
+.equ HWRPB_CONFIG_OFF,  0x0D0           ; Offset to Config block (INTENTIONAL QUIRK: DU40E/Tru64 read as PA)
 .equ HWRPB_FRU_OFF,     0x0D8           ; Offset to FRU table (0)
 .equ HWRPB_SAVE_VA,     0x0E0           ; Save Term routine VA
 .equ HWRPB_SAVE_VAL,    0x0E8

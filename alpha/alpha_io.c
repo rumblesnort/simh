@@ -1400,7 +1400,7 @@ if ((pa >= CIA_MCR_BASE) && (pa < CIA_MCR_END)) {
 /* 7. CIA PCI DMA Windows & SG TLB */
 if ((pa >= CIA_WIN_BASE) && (pa < CIA_WIN_END)) {
     switch (off & 0xFFC0) {
-        case CIA_WIN_TBIA:    break;
+        case CIA_WIN_TBIA:    break;          /* INTENTIONAL QUIRK: CIA_BROKEN_TBIA_SIZE erratum; OSes use dummy-page/arena invalidation */
         case CIA_WIN_W0_BASE: cia_wbase[0] = v32; break;
         case CIA_WIN_W0_MASK: cia_wmask[0] = v32; break;
         case CIA_WIN_T0_BASE: cia_tbase[0] = v32; break;
@@ -1443,7 +1443,7 @@ if ((pa >= PYXIS_INT_BASE) && (pa < PYXIS_INT_END)) {
             pyxis_int_mask = val;
             pyxis_eval_irq ();
             break;
-        case PYXIS_INT_HILO:
+        case PYXIS_INT_HILO:  /* INTENTIONAL QUIRK: OSes preserve SRM handoff polarity across MX5/MiataGL */
             sim_debug (CIA_DBG_IRQ, &cia_dev, "wr PYXIS_INT_HILO=0x%016llX\n",
                        (unsigned long long) val);
             pyxis_int_hilo = val;
@@ -1455,7 +1455,7 @@ if ((pa >= PYXIS_INT_BASE) && (pa < PYXIS_INT_END)) {
             break;
         case PYXIS_GPO:       pyxis_gpo = val; break;
         case PYXIS_INT_CNFG:  pyxis_int_cnfg = v32; break;
-        case PYXIS_RT_COUNT:  pyxis_rt_count = val; break;
+        case PYXIS_RT_COUNT:  pyxis_rt_count = val; break; /* INTENTIONAL QUIRK: OSes preserve SRM handoff RT_COUNT */
         case PYXIS_INT_TIME:  pyxis_int_time = v32; break;
         case PYXIS_IIC_CTRL:  pyxis_iic_ctrl = v32; break;
         default:              break;

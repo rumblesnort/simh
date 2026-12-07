@@ -302,7 +302,10 @@ osf_intr_handler:
     BNE     r9, 17f
     CMPULT  r10, 8, r9
     BNE     r9, 18f
-    ; Pyxis PCI IRQ bit (8..63) -> Miata SCB vector 0x900 + ((bit - 8) << 4)
+    ; INTENTIONAL QUIRK: Pyxis PCI IRQ bit (8..63) -> Miata SCB vector 0x900 + ((bit - 8) << 4).
+    ; Real Miata SRM V7.2-1 drops the low 8 Pyxis bits and shifts PCI SCB vectors;
+    ; Linux (sys_miata.c miata_srm_device_interrupt), NetBSD (dec_550.c), OpenBSD,
+    ; Digital UNIX, and Tru64 all hardcode this workaround. Linear 0x800+(bit<<4) breaks PCI IRQs.
     SUBQ    r10, 8, r11
     SLL     r11, 4, r11
     LDA     r17, 0x900(r11)

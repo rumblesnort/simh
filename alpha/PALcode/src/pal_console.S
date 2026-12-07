@@ -528,8 +528,9 @@ con_fatal_trap:
 
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x17 << 6)
     ; MTPR_SCBB (0x17): Set OpenVMS SCB physical base & activate OpenVMS PALcode
-    ; ([AARM3] Part II-A Ch. 5: SRM console runs OpenVMS PALcode by default;
-    ;  OpenVMS APB installs its SCB directly without calling SWPPAL.)
+    ; INTENTIONAL QUIRK ([AARM3] Part II-A Ch. 5): Real DEC SRM runs OpenVMS PALcode
+    ; by default (pal_revision == palcode_avail[0] == palcode_avail[1]), so OpenVMS
+    ; APB.EXE installs its SCB via MTPR_SCBB without ever calling SWPPAL(1).
     SLL     a0, 13, r8
     HW_MTPR r8, PT_SCBB
     BEQ     r8, 1f

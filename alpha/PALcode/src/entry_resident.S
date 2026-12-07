@@ -81,7 +81,10 @@ _resident_srom_entry:
     MOV     1, r9                       ; CIA_CNFG_BWEN = 0x1
     HW_ST/VQ r9, PYXIS_CSR_CNFG(r8)
     ; Clear pending Pyxis error status & configure 1GB DMA Window 1 (0x40000000 -> PA 0)
-    ; Keep Window 0 disabled so Digital UNIX/Tru64 W0 SG setup does not clobber 0x40000000
+    ; INTENTIONAL QUIRK: Keep Window 0 disabled and place the 1GB direct DMA window in
+    ; Window 1. Digital UNIX, Tru64, NetBSD, and OpenBSD work around CIA/Pyxis DMA errata
+    ; by overwriting Window 0 with an 8MB SG window (0x00800003) while assuming SRM's 1GB
+    ; direct window lives in Window 1.
     LI      r9, 0x00000FFF
     LI      r10, PYXIS_CSR_BASE + 0x8200
     HW_ST/VQ r9, 0(r10)                 ; Clear PYXIS_ERR (W1C)
@@ -93,7 +96,10 @@ _resident_srom_entry:
     LI      r9, 0x3FF00000              ; W1_MASK = 1GB - 1MB
     HW_ST/VQ r9, 0x040(r8)
     HW_ST/VQ r31, 0x080(r8)             ; T1_BASE = 0
-    ; Mask Pyxis PCI interrupts cleanly while in polled console
+    ; Mask Pyxis PCI interrupts cleanly while in polled console.
+    ; INTENTIONAL QUIRK: Leave PYXIS_INT_HILO and PYXIS_RT_COUNT unmodified; real Miata
+    ; MX5 vs. MiataGL SRM V7.2-1 handoff inconsistencies caused OS kernels to preserve
+    ; SRM's pre-configured polarity/routing state rather than reprogramming them.
     LI      r8, PYXIS_INT_BASE
     HW_ST/VQ r31, PYXIS_INT_MASK(r8)
     ; Configure disjoint Sparse Mem (0x80C) and Sparse I/O A/B (0x02000000) ([PYXIS] Ch. 3)
@@ -183,7 +189,7 @@ srm_pci_init:
     STL     r2, 0x14(r1)
     MOV     0x07, r2                    ; Command: IO + Mem + BusMaster
     STW     r2, 0x04(r1)
-    MOV     12, r2                      ; Pyxis IRQ bit 20 -> SRM dec 550 irq 12 (20 - 8)
+    MOV     12, r2                      ; INTENTIONAL QUIRK: Miata SRM shifted PCI IRQ (bit 20 - 8 = 12) for OSes
     STB     r2, 0x3C(r1)
 
     ; 3. DEC 21143 Tulip NICs on Bus 1 (Slot 7 = TU0, plus optional Slots 9..11)
@@ -403,7 +409,7 @@ srm_build_hwrpb:
     HW_ST/VQ r2, HWRPB_SSN + 8(r1)
     MOV     ST_DEC_MIATA, r2            ; Systype 30 = Digital PWS 433au Miata
     HW_ST/VQ r2, HWRPB_SYSTYPE(r1)
-    MOV     5, r2                       ; Sysvar 5 -> OpenVMS SYS$CPU_ROUTINES_1E05.EXE
+    MOV     5, r2                       ; INTENTIONAL QUIRK: Miata SRM reports SYSVAR=5 (EV5) so OpenVMS 8.4 loads 1E05 (no 1E07 exists)
     HW_ST/VQ r2, HWRPB_SYSVAR(r1)
     MOV     1, r2
     HW_ST/VQ r2, HWRPB_SYSREV(r1)
@@ -431,7 +437,7 @@ srm_build_hwrpb:
     HW_ST/VQ r2, HWRPB_CRB_OFF(r1)
     LI      r2, 0x0700
     HW_ST/VQ r2, HWRPB_MDT_OFF(r1)
-    LI      r2, HWRPB_PA + 0x0A00
+    LI      r2, HWRPB_PA + 0x0A00       ; INTENTIONAL QUIRK: DU40E/Tru64 treat rpb_config_off (0x0D0) as PA 0x2A00, not offset 0x0A00
     HW_ST/VQ r2, HWRPB_CONFIG_OFF(r1)
     LI      r2, 0x0900
     HW_ST/VQ r2, HWRPB_DSRDB_OFF(r1)
@@ -450,7 +456,7 @@ srm_build_hwrpb:
     HW_ST/VQ r2, 0x0A0(r3)              ; pal_scratch_pa (above srm_cmd_buf)
     LI      r2, 0x0001000100010702
     HW_ST/VQ r2, 0x0A8(r3)              ; Active Console pal_revision (7.2-1)
-    MOV     5, r2                       ; CPU major type = 5 (EV5/EV56 family for OpenVMS 1E05)
+    MOV     5, r2                       ; INTENTIONAL QUIRK: Report EV5 major type 5 (not EV56=7) for OpenVMS 1E05; Unix/Linux use AMASK for BWX
     HW_ST/VQ r2, 0x0B0(r3)
     LI      r2, 0x6000
     HW_ST/VQ r2, 0x0D8(r3)              ; logout_area_pa

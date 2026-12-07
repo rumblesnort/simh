@@ -63,10 +63,10 @@
 ; Pyxis Interrupt Controller Offsets (from PYXIS_INT_BASE):
 .equ PYXIS_INT_REQ,         0x0000
 .equ PYXIS_INT_MASK,        0x0040
-.equ PYXIS_INT_HILO,        0x00C0
+.equ PYXIS_INT_HILO,        0x00C0      ; INTENTIONAL QUIRK: OSes preserve SRM handoff polarity (MX5/MiataGL)
 .equ PYXIS_INT_ROUTE,       0x0140
 .equ PYXIS_INT_CNFG,        0x01C0
-.equ PYXIS_RT_COUNT,        0x0200
+.equ PYXIS_RT_COUNT,        0x0200      ; INTENTIONAL QUIRK: OSes preserve SRM handoff RT_COUNT state
 
 ; Pyxis DMA Window 0 Offsets (from PYXIS_WIN_BASE):
 .equ PYXIS_W0_BASE,         0x0400
