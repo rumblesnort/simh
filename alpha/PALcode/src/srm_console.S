@@ -577,15 +577,24 @@ _srm_crb_fixup_pd:
 
 _srm_crb_fixup:
     ; CRB FIXUP(a0 = new_map0_va, a1 = new_hwrpb_va) ([AARM3] Ch. 26 Sec. 26.1.6)
+    ; OpenVMS Calling Standard: preserve R2..R15 (use caller-saved r1, r22..r24 only).
     BEQ     a0, 1f
+    LI      r24, 0xFFFFFC0000000000 | (HWRPB_PA + 0x0580)
+    STQ     a0, 0x30(r24)               ; update CRB->map[0].va = new_map0_va
     LI      r1, (_srm_crb_dispatch_pd - SRM_RESIDENT_PA)
-    ADDQ    a0, r1, r1                  ; new_pd_va
-    LI      r2, (_srm_crb_dispatch - SRM_RESIDENT_PA)
-    ADDQ    a0, r2, r2                  ; new_code_va
-    LI      r3, 0xFFFFFC0000000000 | _srm_crb_dispatch_pd
-    STQ     r2, 8(r3)                   ; update _srm_crb_dispatch_pd[1]
-    LI      r3, 0xFFFFFC0000000000 | (HWRPB_PA + 0x0580)
-    STQ     r1, 0(r3)                   ; update CRB->dispatch_va
+    ADDQ    a0, r1, r1                  ; new dispatch_pd VA
+    LI      r22, (_srm_crb_dispatch - SRM_RESIDENT_PA)
+    ADDQ    a0, r22, r22                ; new dispatch code VA
+    LI      r23, 0xFFFFFC0000000000 | _srm_crb_dispatch_pd
+    STQ     r22, 8(r23)                 ; update _srm_crb_dispatch_pd[1]
+    STQ     r1, 0x00(r24)               ; update CRB->dispatch_va
+    LI      r1, (_srm_crb_fixup_pd - SRM_RESIDENT_PA)
+    ADDQ    a0, r1, r1                  ; new fixup_pd VA
+    LI      r22, (_srm_crb_fixup - SRM_RESIDENT_PA)
+    ADDQ    a0, r22, r22                ; new fixup code VA
+    LI      r23, 0xFFFFFC0000000000 | _srm_crb_fixup_pd
+    STQ     r22, 8(r23)                 ; update _srm_crb_fixup_pd[1]
+    STQ     r1, 0x10(r24)               ; update CRB->fixup_va
     MB
 1:
     MOV     0, v0
