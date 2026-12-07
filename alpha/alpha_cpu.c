@@ -500,12 +500,13 @@ while (reason == 0) {
         intr_summ = pal_eval_intr (1);
         break;
 
-    case OP_LDQ_U:                                      /* LDQ_U */
-        dsp = I_GETMDSP (ir);
-        ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
-        res = ReadQ (ea & ~7);                          /* ignore ea<2:0> */
-        if (ra != 31) R[ra] = res;
-        intr_summ = pal_eval_intr (1);
+    case OP_LDQ_U:                                      /* LDQ_U (UNOP if ra == 31) */
+        if (ra != 31) {
+            dsp = I_GETMDSP (ir);
+            ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
+            R[ra] = ReadQ (ea & ~7);                    /* ignore ea<2:0> */
+            intr_summ = pal_eval_intr (1);
+            }
         break;
 
     case OP_LDWU:                                       /* LDWU */
@@ -604,20 +605,23 @@ while (reason == 0) {
         WriteQ (ea, FR[ra]);                            /* no swizzling needed */
         break;
 
-    case OP_LDL:                                        /* LDL */
-        dsp = I_GETMDSP (ir);
-        ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
-        res = ReadL (ea);
-        if (ra != 31) R[ra] = SEXT_L_Q (res);
-        intr_summ = pal_eval_intr (1);
+    case OP_LDL:                                        /* LDL (prefetch if ra == 31) */
+        if (ra != 31) {
+            dsp = I_GETMDSP (ir);
+            ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
+            res = ReadL (ea);
+            R[ra] = SEXT_L_Q (res);
+            intr_summ = pal_eval_intr (1);
+            }
         break;
 
-    case OP_LDQ:                                        /* LDQ */
-        dsp = I_GETMDSP (ir);
-        ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
-        res = ReadQ (ea);
-        if (ra != 31) R[ra] = res;
-        intr_summ = pal_eval_intr (1);
+    case OP_LDQ:                                        /* LDQ (prefetch if ra == 31) */
+        if (ra != 31) {
+            dsp = I_GETMDSP (ir);
+            ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
+            R[ra] = ReadQ (ea);
+            intr_summ = pal_eval_intr (1);
+            }
         break;
 
     case OP_LDL_L:                                      /* LDL_L */

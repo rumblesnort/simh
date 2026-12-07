@@ -4774,10 +4774,12 @@ switch (cdb[0]) {
 
 static void isp_run_req_queue (void)
 {
-if (isp_req_len == 0 || isp_req_addr == 0)
+uint32 steps = 0;
+if (isp_req_len == 0 || isp_req_addr == 0 || isp_req_in >= isp_req_len)
     return;
-while (isp_req_out != isp_req_in) {
+while (isp_req_out != isp_req_in && steps < isp_req_len) {
     uint32 pa = isp_req_addr + (isp_req_out * 64u);
+    steps++;
     isp_req_out = (isp_req_out + 1u) % isp_req_len;
     isp_mbox[4] = (uint16) isp_req_in;
     isp_exec_iocb (pa);
@@ -4951,12 +4953,14 @@ else if (r == 0x08) {
 else if (r == 0x0C) isp_sema = v & 1u;
 else if ((r >= 0x70) && (r <= 0x7E)) {
     uint32 idx = (r - 0x70) >> 1;
-    if (idx == 4 && isp_req_len > 0) {
+    if (lnt == L_BYTE)
+        v &= M8;
+    if (idx == 4 && isp_req_len > 0 && v < isp_req_len) {
         isp_req_in = v;
         isp_run_req_queue ();
         isp_mbox[4] = (uint16) isp_req_out;
         }
-    else if (idx == 5 && isp_rsp_len > 0) {
+    else if (idx == 5 && isp_rsp_len > 0 && v < isp_rsp_len) {
         isp_rsp_out = v;
         }
     else
