@@ -151,7 +151,7 @@ def main() -> int:
     if args.fw_elf:
         cmd = f'SET CPU 256M\nLOAD {args.fw_elf}\nEXPECT ">>> " QUIT\nGO\n'
         res = subprocess.run([args.simh], input=cmd, text=True, capture_output=True, timeout=5)
-        if "Clean-Room SRM/PALcode V1.0" not in res.stdout:
+        if "Digital Personal Workstation 433au (MIATA)" not in res.stdout:
             raise AssertionError(f"ELF64 boot check failed!\n{res.stdout}")
         print("[PASS] ELF64 direct LOAD & boot check verified")
 

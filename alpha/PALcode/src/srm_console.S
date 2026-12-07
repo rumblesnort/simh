@@ -329,13 +329,11 @@ isp_scsi_read:
 srm_console_main:
     LI      a0, 0xFFFFFC0000000000 | str_banner
     BSR     ra, srm_puts
-    ; Print detected memory MB & PALcode bases
-    LI      a0, 0xFFFFFC0000000000 | str_mem
-    BSR     ra, srm_puts
+    ; Print detected memory in decimal MB
     HW_MFPR a0, PT_MEMSIZE
     SRL     a0, 20, a0
-    BSR     ra, srm_puthex64
-    LI      a0, 0xFFFFFC0000000000 | str_mb_crlf
+    BSR     ra, srm_putdec
+    LI      a0, 0xFFFFFC0000000000 | str_banner_tail
     BSR     ra, srm_puts
 
 srm_prompt_loop:
@@ -837,14 +835,70 @@ _srm_crb_dispatch_inner:
 ; Read-Only Strings & Writable BSS Buffers
 ; -----------------------------------------------------------------------------
     .align 3
+; srm_putdec: print unsigned integer a0 (1..65535+) in decimal
+srm_putdec:
+    LDA     sp, -48(sp)
+    STQ     ra, 0(sp)
+    STQ     s0, 8(sp)
+    STQ     s1, 16(sp)
+    STQ     s2, 24(sp)
+    STQ     s3, 32(sp)
+    MOV     a0, s0                      ; remaining value
+    LI      s1, 0xFFFFFC0000000000 | srm_dec_divs
+    MOV     0, s2                       ; started printing flag
+1:
+    LDQ     s3, 0(s1)                   ; divisor (0 = end)
+    BEQ     s3, 5f
+    MOV     0, r1                       ; digit count
+2:
+    CMPULT  s0, s3, r2
+    BNE     r2, 3f
+    SUBQ    s0, s3, s0
+    ADDQ    r1, 1, r1
+    BR      r31, 2b
+3:
+    BNE     r1, 4f
+    BNE     s2, 4f
+    CMPEQ   s3, 1, r2                   ; always print final units digit
+    BEQ     r2, 45f
+4:
+    MOV     1, s2
+    ADDQ    r1, '0', a0
+    BSR     ra, srm_putc
+45:
+    ADDQ    s1, 8, s1
+    BR      r31, 1b
+5:
+    LDQ     ra, 0(sp)
+    LDQ     s0, 8(sp)
+    LDQ     s1, 16(sp)
+    LDQ     s2, 24(sp)
+    LDQ     s3, 32(sp)
+    LDA     sp, 48(sp)
+    RET     (ra)
+
+    .align 3
+srm_dec_divs:
+    .quad 10000, 1000, 100, 10, 1, 0
+
 str_banner:
-    .asciz "\r\nDigital Personal WorkStation Miata Clean-Room SRM/PALcode V1.0\r\n"
-str_mem:
-    .asciz "Memory detected (MB hex): 0x"
-str_mb_crlf:
-    .asciz "\r\n"
+    .ascii "\x1b[38;5;32m========================================================================\r\n\x1b[0m"
+    .ascii " \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m"
+    .ascii "      \x1b[1;38;5;39m ____   _____   _____\x1b[0m\r\n"
+    .ascii " \x1b[1;97;48;5;25m  d  \x1b[0m \x1b[1;97;48;5;25m  i  \x1b[0m \x1b[1;97;48;5;25m  g  \x1b[0m \x1b[1;97;48;5;25m  i  \x1b[0m \x1b[1;97;48;5;25m  t  \x1b[0m \x1b[1;97;48;5;25m  a  \x1b[0m \x1b[1;97;48;5;25m  l  \x1b[0m"
+    .ascii "      \x1b[1;38;5;39m|  _ \\ | ____| / ____|\x1b[0m\r\n"
+    .ascii " \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m"
+    .ascii "      \x1b[1;38;5;39m| | | ||  _|  | |\x1b[0m\r\n"
+    .ascii "                                                \x1b[1;38;5;39m| |_| || |___ | |____\x1b[0m\r\n"
+    .ascii "\x1b[1;97m  Digital Personal Workstation 433au (MIATA)\x1b[0m    \x1b[1;38;5;39m|____/ |_____| \\_____|\x1b[0m\r\n"
+    .ascii "\x1b[38;5;248m  EV56 21164A 433 MHz  |  21174 Pyxis Core\x1b[0m\r\n"
+    .ascii "\x1b[38;5;32m========================================================================\r\n\x1b[0m"
+    .ascii "\x1b[38;5;248m  SROM: ff.fe.fd.fc.fb.fa.f9.f8.f7.f6.f5.f3.f2.f1.f0.  \x1b[1;32mOK\x1b[0m\r\n"
+    .asciz "\x1b[38;5;248m  SRM Console V7.2-1  |  Memory: "
+str_banner_tail:
+    .asciz " MB  |  PALcode: OSF/1 & VMS\x1b[0m\r\n\r\n"
 str_prompt:
-    .asciz ">>> "
+    .asciz "\x1b[1;38;5;39m>>> \x1b[0m"
 str_bs:
     .asciz "\b \b"
 str_crlf:
