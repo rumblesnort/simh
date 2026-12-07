@@ -80,16 +80,19 @@ _resident_srom_entry:
     LI      r8, PYXIS_CSR_BASE
     MOV     1, r9                       ; CIA_CNFG_BWEN = 0x1
     HW_ST/VQ r9, PYXIS_CSR_CNFG(r8)
-    ; Clear pending Pyxis error status & configure 1GB DMA Window 0 (0x40000000 -> PA 0)
+    ; Clear pending Pyxis error status & configure 1GB DMA Window 1 (0x40000000 -> PA 0)
+    ; Keep Window 0 disabled so Digital UNIX/Tru64 W0 SG setup does not clobber 0x40000000
     LI      r9, 0x00000FFF
     LI      r10, PYXIS_CSR_BASE + 0x8200
     HW_ST/VQ r9, 0(r10)                 ; Clear PYXIS_ERR (W1C)
     LI      r8, PYXIS_WIN_BASE + 0x400
-    LI      r9, 0x40000001              ; W0_BASE = 1GB | W_EN
+    HW_ST/VQ r31, 0x000(r8)             ; W0_BASE = 0 (disabled)
+    LI      r8, PYXIS_WIN_BASE + 0x500
+    LI      r9, 0x40000001              ; W1_BASE = 1GB | W_EN
     HW_ST/VQ r9, 0x000(r8)
-    LI      r9, 0x3FF00000              ; W0_MASK = 1GB - 1MB
+    LI      r9, 0x3FF00000              ; W1_MASK = 1GB - 1MB
     HW_ST/VQ r9, 0x040(r8)
-    HW_ST/VQ r31, 0x080(r8)             ; T0_BASE = 0
+    HW_ST/VQ r31, 0x080(r8)             ; T1_BASE = 0
     ; Mask Pyxis PCI interrupts cleanly while in polled console
     LI      r8, PYXIS_INT_BASE
     HW_ST/VQ r31, PYXIS_INT_MASK(r8)

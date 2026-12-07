@@ -189,6 +189,8 @@ osf_push_frame:
 ; so RTI restores the interrupted context's original a0..a2 intact!
 osf_deliver_mm_va:
     ; Expects r8=va, r9=mmcsr, r10=rw_flag
+    HW_MFPR r11, PT_ENT_MM
+    BEQ     r11, osf_mm_unhandled
     ; Invalidate stale TLB entries for faulting VA ([AARM3] Part II-B Sec. 3.3)
     HW_MTPR r8, EV5_ITB_IS
     HW_MTPR r8, EV5_DTB_IS
@@ -206,6 +208,12 @@ osf_deliver_mm_va:
     BIC     r9, 3, r9
     HW_MTPR r9, EV5_EXC_ADDR
     HW_REI
+
+osf_mm_unhandled:
+    HW_MFPR a0, EV5_EXC_ADDR
+    MOV     r8, a1
+    MOV     r9, a2
+    BR      r31, _srm_console_trap_halt
 
 osf_deliver_if:
     ; Expects r25=IF code
