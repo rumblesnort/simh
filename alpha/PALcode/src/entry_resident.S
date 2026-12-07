@@ -434,6 +434,8 @@ srm_build_hwrpb:
     HW_ST/VQ r2, HWRPB_CRB_OFF(r1)
     LI      r2, 0x0700
     HW_ST/VQ r2, HWRPB_MDT_OFF(r1)
+    LI      r2, 0x0A00
+    HW_ST/VQ r2, HWRPB_CONFIG_OFF(r1)
     LI      r2, 0x0900
     HW_ST/VQ r2, HWRPB_DSRDB_OFF(r1)
 
@@ -460,7 +462,7 @@ srm_build_hwrpb:
     LI      r2, 0x0001000100010128
     HW_ST/VQ r2, 0x1D0(r3)              ; palcode_avail[0] (Console)
     HW_ST/VQ r2, 0x1D8(r3)              ; palcode_avail[1] (OpenVMS)
-    LI      r2, 0x0001000200010128
+    LI      r2, 0x0001000200020128
     HW_ST/VQ r2, 0x1E0(r3)              ; palcode_avail[2] (OSF/1)
 
     ; --- CTB at 0x2480 (Format 4 WorkStation/Serial CTB; [AARM3] Ch. 26, Sec. 26.1.3) ---
@@ -587,6 +589,57 @@ srm_build_hwrpb:
     ADDQ    r5, 8, r5
     SUBQ    r6, 1, r6
     BNE     r6, 6b
+
+    ; --- ISACFG Table at 0x2A00 (HWRPB_CONFIG_OFF = 0x0A00) ---
+    ; Header (0x20 bytes): +0x10 = num_entries (3)
+    ; Each entry is 0xC8 bytes: +0x00=en0(1), +0x08=slot, +0x10=dev,
+    ; +0x20=irq0, +0x50=iobase0, +0x58=iolen0, +0x90=en1(1), +0xB8=handle
+    LI      r3, HWRPB_PA + 0x0A00
+    MOV     3, r2
+    HW_ST/VL r2, 0x010(r3)              ; num_entries = 3
+    ; Entry 0: COM1 (0x3F8, len 8, IRQ 4)
+    ADDQ    r3, 0x020, r4
+    MOV     1, r2
+    HW_ST/VL r2, 0x000(r4)
+    HW_ST/VL r2, 0x090(r4)
+    MOV     4, r2
+    HW_ST/VQ r2, 0x020(r4)              ; irq0 = 4
+    LI      r2, 0x3F8
+    HW_ST/VQ r2, 0x050(r4)              ; iobase0 = 0x3F8
+    MOV     8, r2
+    HW_ST/VQ r2, 0x058(r4)              ; iolen0 = 8
+    LI      r2, 0x00000000314D4F43      ; "COM1\0"
+    HW_ST/VQ r2, 0x0B8(r4)
+    ; Entry 1: COM2 (0x2F8, len 8, IRQ 3)
+    ADDQ    r4, 0x0C8, r4
+    MOV     1, r2
+    HW_ST/VL r2, 0x000(r4)
+    HW_ST/VL r2, 0x008(r4)              ; slot = 1
+    HW_ST/VL r2, 0x090(r4)
+    MOV     3, r2
+    HW_ST/VQ r2, 0x020(r4)              ; irq0 = 3
+    LI      r2, 0x2F8
+    HW_ST/VQ r2, 0x050(r4)              ; iobase0 = 0x2F8
+    MOV     8, r2
+    HW_ST/VQ r2, 0x058(r4)              ; iolen0 = 8
+    LI      r2, 0x00000000324D4F43      ; "COM2\0"
+    HW_ST/VQ r2, 0x0B8(r4)
+    ; Entry 2: LPT1 (0x378, len 4, IRQ 7)
+    ADDQ    r4, 0x0C8, r4
+    MOV     1, r2
+    HW_ST/VL r2, 0x000(r4)
+    MOV     2, r2
+    HW_ST/VL r2, 0x008(r4)              ; slot = 2
+    MOV     1, r2
+    HW_ST/VL r2, 0x090(r4)
+    MOV     7, r2
+    HW_ST/VQ r2, 0x020(r4)              ; irq0 = 7
+    LI      r2, 0x378
+    HW_ST/VQ r2, 0x050(r4)              ; iobase0 = 0x378
+    MOV     4, r2
+    HW_ST/VQ r2, 0x058(r4)              ; iolen0 = 4
+    LI      r2, 0x000000003154504C      ; "LPT1\0"
+    HW_ST/VQ r2, 0x0B8(r4)
 
     ; --- HWRPB Header Checksum ---
     MOV     r1, r4
