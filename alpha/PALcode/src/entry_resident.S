@@ -522,7 +522,7 @@ srm_build_hwrpb:
     HW_MFPR r4, PT_MEMSIZE
     SRL     r4, 13, r4
     LI      r2, 0x100
-    LDA     r6, 0x101(r31)
+    LDA     r6, 0x140(r31)              ; Reserve 0x100 (Cluster 0) + 0x40 (Cluster 2)
     SUBQ    r4, r6, r5
     HW_ST/VQ r2, 0x050(r3)
     HW_ST/VQ r5, 0x058(r3)
@@ -532,11 +532,12 @@ srm_build_hwrpb:
     LI      r2, SRM_MEM_BITMAP_PA
     HW_ST/VQ r2, 0x070(r3)
     HW_ST/VQ r31, 0x080(r3)
-    ; Cluster 2 (+0x88)
-    SUBQ    r4, 1, r6
+    ; Cluster 2 (+0x88): 64 reserved pages at top of RAM (keeps Cluster 1 multiple of 64)
+    SUBQ    r4, 0x40, r6
     HW_ST/VQ r6, 0x088(r3)
-    MOV     1, r2
+    MOV     0x40, r2
     HW_ST/VQ r2, 0x090(r3)
+    MOV     1, r2
     HW_ST/VQ r2, 0x0B8(r3)
 
     ; Populate Cluster 1 all-1s bitmap at SRM_MEM_BITMAP_PA
@@ -589,63 +590,71 @@ srm_build_hwrpb:
 
     ; --- ISACFG Table at 0x2A00 (HWRPB_CONFIG_OFF = 0x0A00) ---
     ; Header (0x20 bytes): +0x10 = num_entries (3)
-    ; Each entry is 0xC8 bytes: +0x00=en0(1), +0x08=slot, +0x10=dev,
-    ; +0x20=irq0, +0x28=irq1(unused=bit63), +0x50=iobase0, +0x58=iolen0,
-    ; +0x60..+0x78=io1/io2(unused=bit63), +0x90=en1(1), +0xB8=handle
+    ; Each entry is 0xC8 bytes: +0x00=entry_type(1), +0x08=slot, +0x10=dev(0),
+    ; +0x20..0x48=iobase[0..5], +0x50..0x88=mem/rom, +0x90=enable(1),
+    ; +0x98..0xA4=dmachan[0..3], +0xA8..0xB4=irq[0..3], +0xB8=handle
     LI      r3, HWRPB_PA + 0x0A00
     MOV     3, r2
     HW_ST/VL r2, 0x010(r3)              ; num_entries = 3
-    LI      r5, 0x8000000000000000      ; ISA_NOT_USED (bit 63)
-    ; Entry 0: COM1 (0x3F8, len 8, IRQ 4)
+    LI      r5, 0x8000000000000000      ; ISA_NOT_USED (64-bit)
+    LI      r6, 0x80000000              ; ISA_NOT_USED (32-bit)
+    ADDQ    r3, 0x020, r4
+    ; Pre-fill all 3 entries' unused resource slots (+0x28..+0x88 = r5, +0x98..+0xB4 = r6)
+    MOV     3, r7
+7:
+    MOV     13, r8
+    ADDQ    r4, 0x028, r9
+8:
+    HW_ST/VQ r5, 0(r9)
+    ADDQ    r9, 8, r9
+    SUBQ    r8, 1, r8
+    BNE     r8, 8b
+    MOV     8, r8
+    ADDQ    r4, 0x098, r9
+9:
+    HW_ST/VL r6, 0(r9)
+    ADDQ    r9, 4, r9
+    SUBQ    r8, 1, r8
+    BNE     r8, 9b
+    ADDQ    r4, 0x0C8, r4
+    SUBQ    r7, 1, r7
+    BNE     r7, 7b
+
+    ; Entry 0: COM1 (slot 0, iobase[0]=0x3F8, irq[0]=4)
     ADDQ    r3, 0x020, r4
     MOV     1, r2
     HW_ST/VL r2, 0x000(r4)
     HW_ST/VL r2, 0x090(r4)
-    MOV     4, r2
-    HW_ST/VQ r2, 0x020(r4)              ; irq0 = 4
-    HW_ST/VQ r5, 0x028(r4)              ; irq1 = unused
     LI      r2, 0x3F8
-    HW_ST/VQ r2, 0x050(r4)              ; iobase0 = 0x3F8
-    MOV     8, r2
-    HW_ST/VQ r2, 0x058(r4)              ; iolen0 = 8
-    HW_ST/VQ r5, 0x068(r4)              ; iolen1 = unused
-    HW_ST/VQ r5, 0x078(r4)              ; iolen2 = unused
+    HW_ST/VQ r2, 0x020(r4)
+    MOV     4, r2
+    HW_ST/VL r2, 0x0A8(r4)
     LI      r2, 0x00000000314D4F43      ; "COM1\0"
     HW_ST/VQ r2, 0x0B8(r4)
-    ; Entry 1: COM2 (0x2F8, len 8, IRQ 3)
+    ; Entry 1: COM2 (slot 1, iobase[0]=0x2F8, irq[0]=3)
     ADDQ    r4, 0x0C8, r4
     MOV     1, r2
     HW_ST/VL r2, 0x000(r4)
-    HW_ST/VL r2, 0x008(r4)              ; slot = 1
+    HW_ST/VL r2, 0x008(r4)
     HW_ST/VL r2, 0x090(r4)
-    MOV     3, r2
-    HW_ST/VQ r2, 0x020(r4)              ; irq0 = 3
-    HW_ST/VQ r5, 0x028(r4)              ; irq1 = unused
     LI      r2, 0x2F8
-    HW_ST/VQ r2, 0x050(r4)              ; iobase0 = 0x2F8
-    MOV     8, r2
-    HW_ST/VQ r2, 0x058(r4)              ; iolen0 = 8
-    HW_ST/VQ r5, 0x068(r4)              ; iolen1 = unused
-    HW_ST/VQ r5, 0x078(r4)              ; iolen2 = unused
+    HW_ST/VQ r2, 0x020(r4)
+    MOV     3, r2
+    HW_ST/VL r2, 0x0A8(r4)
     LI      r2, 0x00000000324D4F43      ; "COM2\0"
     HW_ST/VQ r2, 0x0B8(r4)
-    ; Entry 2: LPT1 (0x378, len 4, IRQ 7)
+    ; Entry 2: LPT1 (slot 2, iobase[0]=0x378, irq[0]=7)
     ADDQ    r4, 0x0C8, r4
     MOV     1, r2
     HW_ST/VL r2, 0x000(r4)
     MOV     2, r2
-    HW_ST/VL r2, 0x008(r4)              ; slot = 2
+    HW_ST/VL r2, 0x008(r4)
     MOV     1, r2
     HW_ST/VL r2, 0x090(r4)
-    MOV     7, r2
-    HW_ST/VQ r2, 0x020(r4)              ; irq0 = 7
-    HW_ST/VQ r5, 0x028(r4)              ; irq1 = unused
     LI      r2, 0x378
-    HW_ST/VQ r2, 0x050(r4)              ; iobase0 = 0x378
-    MOV     4, r2
-    HW_ST/VQ r2, 0x058(r4)              ; iolen0 = 4
-    HW_ST/VQ r5, 0x068(r4)              ; iolen1 = unused
-    HW_ST/VQ r5, 0x078(r4)              ; iolen2 = unused
+    HW_ST/VQ r2, 0x020(r4)
+    MOV     7, r2
+    HW_ST/VL r2, 0x0A8(r4)
     LI      r2, 0x000000003154504C      ; "LPT1\0"
     HW_ST/VQ r2, 0x0B8(r4)
 
