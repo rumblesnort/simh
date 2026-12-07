@@ -420,6 +420,10 @@ vms_cont:
     STQ     r2, SCB_TNV + 8(r1)
     LI      r2, test_vms_pci_intr
     STQ     r2, 0x9C0(r1)               ; Miata ISP1020 PCI IRQ vector 0x9C0
+    LI      r2, test_vms_sisr3
+    STQ     r2, (SCB_SISR0 + 0x30)(r1)  ; IPL 3 software interrupt
+    LI      r2, test_vms_kast
+    STQ     r2, SCB_KAST(r1)            ; Kernel AST vector 0x240
     LI      a0, (0x510000 >> 13)        ; PFN (0x510000 >> 13)
     CALL_PAL MTPR_SCBB
     CALL_PAL MFPR_SCBB
@@ -561,6 +565,38 @@ vms_cont:
     CMPEQ   r2, 1, r3
     BEQ     r3, fail_vms
 
+    ; Test OpenVMS MTPR_SIRR(3) / MFPR_SISR / PS<IP> / REI
+    MOV     3, a0
+    CALL_PAL MTPR_IPL
+    MOV     3, a0
+    CALL_PAL MTPR_SIRR
+    CALL_PAL MFPR_SISR
+    CMPEQ   v0, 0x08, r1
+    BEQ     r1, fail_vms
+    MOV     0, a0
+    CALL_PAL MTPR_IPL                   ; Delivers IPL 3 software interrupt ONCE
+    CALL_PAL MFPR_SISR
+    BNE     v0, fail_vms
+    CALL_PAL RD_PS
+    AND     v0, 0x04, r1                ; PS<IP> must be 0 after REI
+    BNE     r1, fail_vms
+    LI      r1, vms_sisr3_seen
+    LDQ     r2, 0(r1)
+    CMPEQ   r2, 1, r3
+    BEQ     r3, fail_vms
+
+    ; Test OpenVMS MTPR_ASTEN(0x1F) / MTPR_ASTSR(0x1F) / SCB_KAST
+    MOV     0x1F, a0
+    CALL_PAL MTPR_ASTEN                 ; Enable Kernel AST
+    MOV     0x1F, a0
+    CALL_PAL MTPR_ASTSR                 ; Request Kernel AST -> delivers ONCE at IPL 0
+    CALL_PAL MFPR_ASTSR
+    BNE     v0, fail_vms
+    LI      r1, vms_kast_seen
+    LDQ     r2, 0(r1)
+    CMPEQ   r2, 1, r3
+    BEQ     r3, fail_vms
+
     LI      a0, msg_t3_ok
     BSR     ra, test_puts
     LI      a0, msg_all_ok
@@ -640,6 +676,37 @@ test_ent_int:
 test_vms_intr:
     CALL_PAL REI
 
+test_vms_sisr3:
+    ; Verify RD_PS has IPL=3 (0x300) and PS<IP>=1 (0x004) -> 0x304
+    LDA     sp, -16(sp)
+    STQ     v0, 0(sp)
+    STQ     r1, 8(sp)
+    CALL_PAL RD_PS
+    LI      r1, 0x304
+    CMPEQ   v0, r1, r1
+    BEQ     r1, fail_vms
+    LI      r1, vms_sisr3_seen
+    LDQ     v0, 0(r1)
+    ADDQ    v0, 1, v0
+    STQ     v0, 0(r1)
+    LDQ     v0, 0(sp)
+    LDQ     r1, 8(sp)
+    LDA     sp, 16(sp)
+    CALL_PAL REI
+
+test_vms_kast:
+    LDA     sp, -16(sp)
+    STQ     v0, 0(sp)
+    STQ     r1, 8(sp)
+    LI      r1, vms_kast_seen
+    LDQ     v0, 0(r1)
+    ADDQ    v0, 1, v0
+    STQ     v0, 0(r1)
+    LDQ     v0, 0(sp)
+    LDQ     r1, 8(sp)
+    LDA     sp, 16(sp)
+    CALL_PAL REI
+
 test_vms_tnv:
     ; Verify R3=SCB param(0x7777), R4=0x0F000000, R5=0; skip faulting LDQ & REI
     LDA     sp, -16(sp)
@@ -658,6 +725,37 @@ test_vms_tnv:
     LDQ     r3, 16 + VMS_FRM_PC(sp)
     ADDQ    r3, 4, r3
     STQ     r3, 16 + VMS_FRM_PC(sp)
+    LDQ     v0, 0(sp)
+    LDQ     r1, 8(sp)
+    LDA     sp, 16(sp)
+    CALL_PAL REI
+
+test_vms_sisr3:
+    ; Verify RD_PS has IPL=3 (0x300) and PS<IP>=1 (0x004) -> 0x304
+    LDA     sp, -16(sp)
+    STQ     v0, 0(sp)
+    STQ     r1, 8(sp)
+    CALL_PAL RD_PS
+    LI      r1, 0x304
+    CMPEQ   v0, r1, r1
+    BEQ     r1, fail_vms
+    LI      r1, vms_sisr3_seen
+    LDQ     v0, 0(r1)
+    ADDQ    v0, 1, v0
+    STQ     v0, 0(r1)
+    LDQ     v0, 0(sp)
+    LDQ     r1, 8(sp)
+    LDA     sp, 16(sp)
+    CALL_PAL REI
+
+test_vms_kast:
+    LDA     sp, -16(sp)
+    STQ     v0, 0(sp)
+    STQ     r1, 8(sp)
+    LI      r1, vms_kast_seen
+    LDQ     v0, 0(r1)
+    ADDQ    v0, 1, v0
+    STQ     v0, 0(r1)
     LDQ     v0, 0(sp)
     LDQ     r1, 8(sp)
     LDA     sp, 16(sp)
@@ -685,6 +783,37 @@ test_vms_pci_intr:
     LDA     sp, 16(sp)
     CALL_PAL REI
 
+test_vms_sisr3:
+    ; Verify RD_PS has IPL=3 (0x300) and PS<IP>=1 (0x004) -> 0x304
+    LDA     sp, -16(sp)
+    STQ     v0, 0(sp)
+    STQ     r1, 8(sp)
+    CALL_PAL RD_PS
+    LI      r1, 0x304
+    CMPEQ   v0, r1, r1
+    BEQ     r1, fail_vms
+    LI      r1, vms_sisr3_seen
+    LDQ     v0, 0(r1)
+    ADDQ    v0, 1, v0
+    STQ     v0, 0(r1)
+    LDQ     v0, 0(sp)
+    LDQ     r1, 8(sp)
+    LDA     sp, 16(sp)
+    CALL_PAL REI
+
+test_vms_kast:
+    LDA     sp, -16(sp)
+    STQ     v0, 0(sp)
+    STQ     r1, 8(sp)
+    LI      r1, vms_kast_seen
+    LDQ     v0, 0(r1)
+    ADDQ    v0, 1, v0
+    STQ     v0, 0(r1)
+    LDQ     v0, 0(sp)
+    LDQ     r1, 8(sp)
+    LDA     sp, 16(sp)
+    CALL_PAL REI
+
 test_ent_mm:
     ; Set mm_seen_flag=1, advance saved PC in frame by 4 bytes so LDQ skips, and RTI!
     MOV     1, r1
@@ -703,6 +832,37 @@ test_vms_chmk:
     MOV     1, r1
     LI      r2, vms_chmk_seen
     STQ     r1, 0(r2)
+    CALL_PAL REI
+
+test_vms_sisr3:
+    ; Verify RD_PS has IPL=3 (0x300) and PS<IP>=1 (0x004) -> 0x304
+    LDA     sp, -16(sp)
+    STQ     v0, 0(sp)
+    STQ     r1, 8(sp)
+    CALL_PAL RD_PS
+    LI      r1, 0x304
+    CMPEQ   v0, r1, r1
+    BEQ     r1, fail_vms
+    LI      r1, vms_sisr3_seen
+    LDQ     v0, 0(r1)
+    ADDQ    v0, 1, v0
+    STQ     v0, 0(r1)
+    LDQ     v0, 0(sp)
+    LDQ     r1, 8(sp)
+    LDA     sp, 16(sp)
+    CALL_PAL REI
+
+test_vms_kast:
+    LDA     sp, -16(sp)
+    STQ     v0, 0(sp)
+    STQ     r1, 8(sp)
+    LI      r1, vms_kast_seen
+    LDQ     v0, 0(r1)
+    ADDQ    v0, 1, v0
+    STQ     v0, 0(r1)
+    LDQ     v0, 0(sp)
+    LDQ     r1, 8(sp)
+    LDA     sp, 16(sp)
     CALL_PAL REI
 
 ; Direct COM1 print helper (uses KSEG BWX IO so it works regardless of active PAL!)
@@ -746,6 +906,8 @@ osf_last_io_vec: .quad 0
 vms_chmk_seen:   .quad 0
 vms_tnv_seen:    .quad 0
 vms_pci_seen:    .quad 0
+vms_sisr3_seen:  .quad 0
+vms_kast_seen:   .quad 0
 vms_q_head:      .quad 0, 0
 vms_q_elem:      .quad 0, 0
 vms_iq_head:     .quad 0, 0

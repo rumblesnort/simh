@@ -548,7 +548,7 @@ con_fatal_trap:
     BEQ     r8, 1f
     MOV     1, r9
     SLL     r9, r8, r9
-    SLL     r9, 4, r9
+    SLL     r9, 3, r9
     HW_MFPR r10, EV5_SIRR
     BIS     r10, r9, r10
     HW_MTPR r10, EV5_SIRR
@@ -557,7 +557,7 @@ con_fatal_trap:
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x19 << 6)
     ; MFPR_SISR (0x19)
     HW_MFPR v0, EV5_SIRR
-    SRL     v0, 4, v0
+    SRL     v0, 3, v0
     HW_REI
 
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x1A << 6)

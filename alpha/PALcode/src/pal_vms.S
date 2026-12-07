@@ -110,7 +110,8 @@ vms_post_scb_common:
     ; so nested DTB misses on virtual stack frame writes cannot clobber them.
     HW_MTPR r8, PT_ENT_UNA              ; SCB offset
     HW_MTPR r9, PT_ENT_IF               ; Target IPL
-    HW_MTPR r10, PT_ENT_SYS             ; Target mode
+    HW_MTPR r10, PT_ENT_SYS             ; Target mode<1:0> | PS<IP> in bit 2
+    AND     r10, 3, r10                 ; Extract target mode (0..3)
     HW_MFPR r13, EV5_EXC_ADDR
     BIC     r13, 3, r13
     HW_MTPR r13, PT_ENT_MM              ; Caller PC
@@ -174,9 +175,12 @@ vms_post_scb_common:
     HW_MFPR r8, PT_ENT_UNA
     HW_MFPR r9, PT_ENT_IF
     HW_MFPR r10, PT_ENT_SYS
-    ; Build new PS = (new_ipl << 8) | (new_mode << 3) (SPA=0, SW=0)
+    ; Build new PS = (new_ipl << 8) | (new_mode << 3) | new_ip (SPA=0, SW=0)
     SLL     r9, 8, r12
-    SLL     r10, 3, r13
+    AND     r10, 3, r13
+    SLL     r13, 3, r13
+    BIS     r12, r13, r12
+    AND     r10, 4, r13
     BIS     r12, r13, r12
     HW_MTPR r12, PT_PS
     HW_MTPR r9, EV5_IPL
@@ -209,7 +213,7 @@ vms_post_scb_fault_same_ipl:
     BR      r31, vms_post_scb_common
 
 vms_post_scb_kernel:
-    MOV     0, r10                      ; Kernel mode
+    MOV     4, r10                      ; Kernel mode (0) + PS<IP> (bit 2 = 4)
     BR      r31, vms_post_scb_full
 
 vms_post_scb_same_ipl:
@@ -319,7 +323,12 @@ vms_intr_handler:
     LI      r8, 0x00000003C8000000
     HW_MTPR r8, EV5_HWINT_CLR
     CMPEQ   r9, 2, r8
-    BNE     r8, 10f                     ; AST interrupt
+    BEQ     r8, 9f
+    HW_MFPR r10, EV5_SIRR
+    AND     r10, 0x20, r10              ; Level 2 software interrupt (SIRR<5>) takes priority over AST
+    BNE     r10, 12f
+    BR      r31, 10f                    ; AST interrupt
+9:
     CMPEQ   r9, 22, r8
     BNE     r8, 11f                     ; Interval Clock
     CMPULT  r9, 16, r8
@@ -369,22 +378,30 @@ vms_intr_handler:
     LDA     r8, 0x800(r11)
     BR      r31, vms_post_scb_kernel
 10: ; Deliver AST for highest enabled pending mode -> SCB 0x240 + 0x10*mode
-    HW_MFPR r10, EV5_ASTRR
+    HW_MFPR r13, EV5_ASTRR
     HW_MFPR r11, EV5_ASTEN
-    AND     r10, r11, r10
+    AND     r13, r11, r10
     AND     r10, 1, r12
     BNE     r12, 20f
     AND     r10, 2, r12
     BNE     r12, 21f
     AND     r10, 4, r12
     BNE     r12, 22f
+    BIC     r13, 8, r13
+    HW_MTPR r13, EV5_ASTRR
     LDA     r8, SCB_UAST(r31)
     BR      r31, vms_post_scb_kernel
-20: LDA     r8, SCB_KAST(r31)
+20: BIC     r13, 1, r13
+    HW_MTPR r13, EV5_ASTRR
+    LDA     r8, SCB_KAST(r31)
     BR      r31, vms_post_scb_kernel
-21: LDA     r8, SCB_EAST(r31)
+21: BIC     r13, 2, r13
+    HW_MTPR r13, EV5_ASTRR
+    LDA     r8, SCB_EAST(r31)
     BR      r31, vms_post_scb_kernel
-22: LDA     r8, SCB_SAST(r31)
+22: BIC     r13, 4, r13
+    HW_MTPR r13, EV5_ASTRR
+    LDA     r8, SCB_SAST(r31)
     BR      r31, vms_post_scb_kernel
 11: LDA     r8, SCB_CLOCK(r31)
     BR      r31, vms_post_scb_kernel
@@ -392,10 +409,10 @@ vms_intr_handler:
     SLL     r9, 4, r8
     LDA     r10, SCB_SISR0(r31)
     ADDQ    r8, r10, r8
-    ; Clear pending bit in SIRR
+    ; Clear pending bit in EV5_SIRR<18:4> (level L is bit L+3 = (1<<L)<<3)
     MOV     1, r10
     SLL     r10, r9, r10
-    SLL     r10, 4, r10
+    SLL     r10, 3, r10
     HW_MFPR r11, EV5_SIRR
     BIC     r11, r10, r11
     HW_MTPR r11, EV5_SIRR
@@ -555,14 +572,7 @@ vms_dtbm_handler:
     HW_REI
 
     .org PAL_VMS_BASE + PALO_CALLPR + (0x0C << 6)
-    AND     a0, 1, r8                    ; 0x0C MTPR_FEN
-    SLL     r8, ICSR_FPE_V, r8
-    HW_MFPR r9, EV5_ICSR
-    LI      r10, (1 << ICSR_FPE_V)
-    BIC     r9, r10, r9
-    BIS     r9, r8, r9
-    HW_MTPR r9, EV5_ICSR
-    HW_REI
+    BR      r31, vms_mtpr_fen_handler    ; 0x0C MTPR_FEN
 
     .org PAL_VMS_BASE + PALO_CALLPR + (0x0D << 6)
     HW_REI                               ; 0x0D MTPR_IPIR (UP no-op)
@@ -618,19 +628,19 @@ vms_dtbm_handler:
     HW_REI
 
     .org PAL_VMS_BASE + PALO_CALLPR + (0x18 << 6)
-    AND     a0, 0xF, r8                  ; 0x18 MTPR_SIRR (level 1..15)
+    AND     a0, 0xF, r8                  ; 0x18 MTPR_SIRR (level 1..15 -> EV5_SIRR<18:4>)
     BEQ     r8, 1f
     MOV     1, r9
     SLL     r9, r8, r9
-    SLL     r9, 4, r9
+    SLL     r9, 3, r9
     HW_MFPR r10, EV5_SIRR
     BIS     r10, r9, r10
     HW_MTPR r10, EV5_SIRR
 1:  HW_REI
 
     .org PAL_VMS_BASE + PALO_CALLPR + (0x19 << 6)
-    HW_MFPR v0, EV5_SIRR                 ; 0x19 MFPR_SISR
-    SRL     v0, 4, v0
+    HW_MFPR v0, EV5_SIRR                 ; 0x19 MFPR_SISR (SISR<15:1>)
+    SRL     v0, 3, v0
     HW_REI
 
     .org PAL_VMS_BASE + PALO_CALLPR + (0x1A << 6)
@@ -708,8 +718,7 @@ vms_dtbm_handler:
     HW_REI
 
     .org PAL_VMS_BASE + PALO_CALLPR + (0x2E << 6)
-    HW_MTPR a0, PT_SCRATCH               ; 0x2E MTPR_DATFX
-    HW_REI
+    BR      r31, vms_mtpr_datfx_handler  ; 0x2E MTPR_DATFX
 
     .org PAL_VMS_BASE + PALO_CALLPR + (0x30 << 6)
     HW_MFPR v0, PT_VIRBND                ; 0x30 MFPR_VIRBND
@@ -930,29 +939,58 @@ vms_mtpr_ipl_handler:
     HW_REI
 
 vms_mtpr_asten_handler:
-    ; [AARM3] Part II-A Sec. 4.3: a0<3:0> sets bits, a0<7:4> clears bits
+    ; [AARM3] Part II-A Sec. 2.5.1: new = ((old & a0<3:0>) | a0<7:4>) & 0xF
     HW_MFPR r8, EV5_ASTEN
     AND     r8, 0xF, v0
     AND     a0, 0xF, r9
-    BIS     r8, r9, r8
+    AND     r8, r9, r8
     SRL     a0, 4, r9
     AND     r9, 0xF, r9
-    BIC     r8, r9, r8
-    AND     r8, 0xF, r8
+    BIS     r8, r9, r8
     HW_MTPR r8, EV5_ASTEN
     HW_REI
 
 vms_mtpr_astsr_handler:
+    ; [AARM3] Part II-A Sec. 2.5.2: new = ((old & a0<3:0>) | a0<7:4>) & 0xF
     HW_MFPR r8, EV5_ASTRR
     AND     r8, 0xF, v0
     AND     a0, 0xF, r9
-    BIS     r8, r9, r8
+    AND     r8, r9, r8
     SRL     a0, 4, r9
     AND     r9, 0xF, r9
-    BIC     r8, r9, r8
-    AND     r8, 0xF, r8
+    BIS     r8, r9, r8
     HW_MTPR r8, EV5_ASTRR
     HW_REI
+
+vms_mtpr_fen_handler:
+    AND     a0, 1, r8
+    SLL     r8, ICSR_FPE_V, r9
+    HW_MFPR r10, EV5_ICSR
+    LI      r11, (1 << ICSR_FPE_V)
+    BIC     r10, r11, r10
+    BIS     r10, r9, r10
+    HW_MTPR r10, EV5_ICSR
+    HW_MFPR r9, PT_PCBB
+    BEQ     r9, 1f
+    HW_LD/VQ r10, VMS_PCB_FEN(r9)
+    BIC     r10, 1, r10
+    BIS     r10, r8, r10
+    HW_ST/VQ r10, VMS_PCB_FEN(r9)
+1:  HW_REI
+
+vms_mtpr_datfx_handler:
+    AND     a0, 1, r8
+    HW_MTPR r8, PT_SCRATCH
+    HW_MFPR r9, PT_PCBB
+    BEQ     r9, 1f
+    HW_LD/VQ r10, VMS_PCB_FEN(r9)
+    SLL     r8, 63, r8
+    LI      r11, 1
+    SLL     r11, 63, r11
+    BIC     r10, r11, r10
+    BIS     r10, r8, r10
+    HW_ST/VQ r10, VMS_PCB_FEN(r9)
+1:  HW_REI
 
 vms_swasten_handler:
     ; Swap AST enable bit for current mode: a0<0> = new state, returns old bit in v0
@@ -983,11 +1021,11 @@ vms_swpctx_handler:
     HW_ST/VQ r9, VMS_PCB_SSP(r8)
     HW_MFPR r9, PT_USP
     HW_ST/VQ r9, VMS_PCB_USP(r8)
-    HW_MFPR r9, EV5_ASTRR
-    HW_MFPR r10, EV5_ASTEN
+    HW_MFPR r9, EV5_ASTEN
+    HW_MFPR r10, EV5_ASTRR
     SLL     r10, 4, r10
     BIS     r9, r10, r9
-    HW_ST/VQ r9, VMS_PCB_ASTSR_EN(r8)
+    HW_ST/VQ r9, VMS_PCB_ASTSR_EN(r8)   ; ASTEN<3:0>, ASTSR<7:4> per [AARM3] Sec. 4.1
     HW_MFPR r9, PT_UNIQUE
     HW_ST/VQ r9, VMS_PCB_UNQ(r8)
     RPCC    r9
@@ -1004,20 +1042,27 @@ vms_swpctx_handler:
     HW_MTPR r9, PT_USP
     HW_LD/VQ r9, VMS_PCB_PTBR(a0)
     SLL     r9, 13, r9
-    HW_MTPR r9, PT_VMS_PTBR
+    HW_MFPR r10, PT_VMS_PTBR
+    CMPEQ   r9, r10, r11
+    BNE     r11, 2f
+    HW_MTPR r31, EV5_ITB_IAP
+    HW_MTPR r31, EV5_DTB_IAP
+2:  HW_MTPR r9, PT_VMS_PTBR
     HW_LD/VQ r9, VMS_PCB_ASN(a0)
     AND     r9, 0x7F, r9
     SLL     r9, 4, r10
     HW_MTPR r10, EV5_ITB_ASN
     SLL     r9, 57, r10
     HW_MTPR r10, EV5_DTB_ASN
-    HW_LD/VQ r9, VMS_PCB_ASTSR_EN(a0)
+    HW_LD/VQ r9, VMS_PCB_ASTSR_EN(a0)   ; ASTEN<3:0>, ASTSR<7:4>
     AND     r9, 0xF, r10
-    HW_MTPR r10, EV5_ASTRR
+    HW_MTPR r10, EV5_ASTEN
     SRL     r9, 4, r10
     AND     r10, 0xF, r10
-    HW_MTPR r10, EV5_ASTEN
+    HW_MTPR r10, EV5_ASTRR
     HW_LD/VQ r9, VMS_PCB_FEN(a0)
+    SRL     r9, 63, r10
+    HW_MTPR r10, PT_SCRATCH             ; Restore DATFX<63> -> PT_SCRATCH<0>
     AND     r9, 1, r10
     SLL     r10, ICSR_FPE_V, r10
     HW_MFPR r11, EV5_ICSR

@@ -156,7 +156,7 @@
 .equ VMS_PCB_USP,       0x18
 .equ VMS_PCB_PTBR,      0x20
 .equ VMS_PCB_ASN,       0x28
-.equ VMS_PCB_ASTSR_EN,  0x30            ; ASTSR<3:0> at +0x30, ASTEN<3:0> at +0x34 (or flags)
+.equ VMS_PCB_ASTSR_EN,  0x30            ; ASTEN<3:0> at +0x30, ASTSR<7:4> per [AARM3] Sec. 4.1
 .equ VMS_PCB_FEN,       0x38            ; bit 0 = FEN, bit 63 = PME
 .equ VMS_PCB_CC,        0x40
 .equ VMS_PCB_UNQ,       0x48
