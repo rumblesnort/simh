@@ -527,10 +527,19 @@ con_fatal_trap:
     HW_REI
 
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x17 << 6)
-    ; MTPR_SCBB (0x17)
+    ; MTPR_SCBB (0x17): Set OpenVMS SCB physical base & activate OpenVMS PALcode
+    ; ([AARM3] Part II-A Ch. 5: SRM console runs OpenVMS PALcode by default;
+    ;  OpenVMS APB installs its SCB directly without calling SWPPAL.)
     SLL     a0, 13, r8
     HW_MTPR r8, PT_SCBB
-    HW_REI
+    BEQ     r8, 1f
+    HW_MFPR r9, EV5_IPL
+    AND     r9, 0x1F, r9
+    SLL     r9, 8, r9
+    HW_MTPR r9, PT_PS                   ; Sync OpenVMS PS<12:8> = current EV5 IPL, CM=0
+    LI      r9, PAL_VMS_BASE
+    HW_MTPR r9, EV5_PAL_BASE            ; Activate full OpenVMS PALcode vectors
+1:  HW_REI
 
     .org PAL_CONSOLE_BASE + PALO_CALLPR + (0x18 << 6)
     ; MTPR_SIRR (0x18)

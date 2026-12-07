@@ -163,28 +163,29 @@ vms_post_scb_common:
     HW_ST/Q r5, VMS_FRM_R5(sp)
     HW_ST/Q r6, VMS_FRM_R6(sp)
     HW_ST/Q r7, VMS_FRM_R7(sp)
-    ; Now sp page is guaranteed in DTB: store saved PC & old PS, then reload regs
+    ; Now sp page is guaranteed in DTB: store saved PC & old PS|SPA, then reload regs
     HW_MFPR r13, PT_ENT_MM
     HW_ST/Q r13, VMS_FRM_PC(sp)
     HW_MFPR r11, PT_PS
-    HW_ST/Q r11, VMS_FRM_PS(sp)         ; old PS saved in frame
+    HW_MFPR r12, PT_ENT_INT
+    SLL     r12, 56, r12
+    BIS     r11, r12, r11
+    HW_ST/Q r11, VMS_FRM_PS(sp)         ; old PS | (SPA << 56) saved in frame
     HW_MFPR r8, PT_ENT_UNA
     HW_MFPR r9, PT_ENT_IF
     HW_MFPR r10, PT_ENT_SYS
-    HW_MFPR r12, PT_ENT_INT
-    ; Build new PS = (align << 56) | (new_ipl << 8) | (new_mode << 3)
-    SLL     r12, 56, r12
-    SLL     r9, 8, r13
-    BIS     r12, r13, r12
+    ; Build new PS = (new_ipl << 8) | (new_mode << 3) (SPA=0, SW=0)
+    SLL     r9, 8, r12
     SLL     r10, 3, r13
     BIS     r12, r13, r12
     HW_MTPR r12, PT_PS
     HW_MTPR r9, EV5_IPL
-    ; Read SCB entry at PT_SCBB + r8: Q0 = handler PC, Q1 = software parameter -> r2
+    ; Read SCB entry at PT_SCBB + r8: Q0 = handler PC -> r2, Q1 = parameter -> r3
     HW_MFPR r11, PT_SCBB
     ADDQ    r11, r8, r11
     HW_LD/VQ r12, 0(r11)                ; Vector PC
-    HW_LD/VQ r3, 8(r11)                 ; Vector parameter -> R3 per VMS SCB spec
+    MOV     r12, r2                     ; Vector PC -> R2 per [AARM3] Part II-A Sec. 5.3
+    HW_LD/VQ r3, 8(r11)                 ; Vector parameter -> R3 per [AARM3] Part II-A Sec. 5.3
     HW_MFPR r13, PT_KGP
     BEQ     r13, 6f
     HW_MTPR r31, PT_KGP
@@ -229,10 +230,10 @@ vms_rei_handler:
     HW_LD/Q r8, VMS_FRM_PC(sp)          ; saved PC
     HW_LD/Q r9, VMS_FRM_PS(sp)          ; target PS
     LDA     sp, VMS_FRAME_SIZE(sp)
-    HW_MFPR r11, PT_PS                  ; Current PS holds SPA<61:56> from trap entry
-    SRL     r11, 56, r10
+    SRL     r9, 56, r10                 ; Saved PS on stack holds SPA<61:56>
     AND     r10, 0x3F, r10
-    ADDQ    sp, r10, sp                 ; undo current PS<SPA> pre-alignment
+    ADDQ    sp, r10, sp                 ; undo saved PS<SPA> pre-alignment
+    HW_MFPR r11, PT_PS
     ; Determine current mode & target mode
     SRL     r11, 3, r11
     AND     r11, 3, r11                 ; cur_mode
@@ -288,7 +289,7 @@ vms_rei_handler:
 vms_iaccv_handler:
     HW_MFPR r9, EV5_EXC_ADDR
     BIC     r9, 3, r9                   ; r4_arg = faulting VA
-    MOV     1, r10                      ; r5_arg = MMW
+    LI      r10, -1                     ; r5_arg = -1 (I-stream MMF)
     LDA     r8, SCB_ACV(r31)
     BR      r31, vms_post_scb_fault_same_ipl
 
@@ -301,6 +302,8 @@ vms_algn_handler:
 
 vms_dflt_handler:
     HW_MFPR r9, EV5_VA                  ; r4_arg = faulting VA
+    HW_MTPR r9, EV5_ITB_IS
+    HW_MTPR r9, EV5_DTB_IS
     HW_MFPR r11, EV5_MM_STAT
     AND     r11, 1, r10                 ; r5_arg = write flag
     AND     r11, (1 << MM_STAT_ACV_V), r12
@@ -447,12 +450,12 @@ vms_itbm_handler:
     HW_REI
 9:
     MOV     r8, r9
-    MOV     0, r10
+    LI      r10, -1
     LDA     r8, SCB_TNV(r31)
     BR      r31, vms_post_scb_fault_same_ipl
 10:
     MOV     r8, r9
-    MOV     0, r10
+    LI      r10, -1
     LDA     r8, SCB_FOE(r31)
     BR      r31, vms_post_scb_fault_same_ipl
 
