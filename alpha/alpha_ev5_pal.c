@@ -69,6 +69,21 @@ t_uint64 ev5_dtb_pte = 0;                               /* DTLB pte */
 t_uint64 ev5_dtb_pte_temp = 0;                          /* DTLB readout */
 t_uint64 ev5_dc_test_tag = 0;                           /* Dcache test tag */
 t_uint64 ev5_dc_test_tag_temp = 0;                      /* Dcache tag readout */
+/* EV56 Cbox L2 Scache & Off-Chip L3 B-Cache Module State ([EV5HRM] Sec. 5.3) */
+t_uint64 ev5_sc_ctl = 0x0000000000000007ULL;            /* L2 Scache enabled (sets 0..2) */
+t_uint64 ev5_sc_stat = 0;
+t_uint64 ev5_sc_addr = 0;
+t_uint64 ev5_bc_ctl = BC_CTL_BC_EN;                     /* L3 B-Cache enabled */
+t_uint64 ev5_bc_cfg = 0x0000000000000012ULL;            /* 2MB L3 B-Cache (Miata default) */
+t_uint64 ev5_bc_tag = 0;
+t_uint64 ev5_ei_addr = 0;
+t_uint64 ev5_ei_stat = 0x00000000F0000000ULL;           /* Clean no-error status */
+t_uint64 ev5_fill_syn = 0;
+t_uint64 ev5_ld_lock = 0;
+uint32 bcache_size_mb = 2;                              /* 0 (none), 1, 2, or 4 MB */
+t_uint64 bcache_hits = 0;
+t_uint64 bcache_misses = 0;
+t_uint64 bcache_flushes = 0;
 uint32 ev5_itb_tag = 0;                                 /* ITLB tag (vpn) */
 uint32 ev5_dtb_tag = 0;                                 /* DTLB tag (vpn) */
 uint32 ev5_icperr = 0;                                  /* Icache par err */
@@ -193,6 +208,182 @@ DEVICE ev5pal_dev = {
     NULL, NULL, NULL,
     NULL, 0, 0, NULL, NULL, NULL,
     NULL, NULL, NULL, &ev5pal_description
+    };
+
+/* L3 B-Cache Module Device & EV56 Cbox MMIO CSRs (PA 0xFFFFF00000..0xFFFFF003FF) */
+
+static void bcache_sync_cfg (void)
+{
+uint32 sz_code = 0;
+if (bcache_size_mb == 1) sz_code = 1;
+else if (bcache_size_mb == 2) sz_code = 2;
+else if (bcache_size_mb == 4) sz_code = 3;
+ev5_bc_cfg = (ev5_bc_cfg & ~BC_CFG_SZ_MASK) | sz_code;
+if (bcache_size_mb == 0)
+    ev5_bc_ctl &= ~BC_CTL_BC_EN;
+else
+    ev5_bc_ctl |= BC_CTL_BC_EN;
+}
+
+t_bool bcache_rd (t_uint64 pa, t_uint64 *val, uint32 lnt)
+{
+uint32 off = (uint32) (pa - CBOX_BASE);
+t_uint64 r = 0;
+
+if ((off & ~0x3F8u) != 0) {
+    *val = 0;
+    return TRUE;
+    }
+switch (off & 0x3F8u) {
+    case CBOX_FILL_SYN: r = ev5_fill_syn; break;
+    case CBOX_SC_CTL:   r = ev5_sc_ctl; break;
+    case CBOX_SC_STAT:  r = ev5_sc_stat; break;
+    case CBOX_BC_TAG:   r = ev5_bc_tag; break;
+    case CBOX_BC_CTL:   r = ev5_bc_ctl; break;
+    case CBOX_EI_ADDR:  r = ev5_ei_addr; break;
+    case CBOX_EI_STAT:  r = ev5_ei_stat; break;
+    case CBOX_SC_ADDR:  r = ev5_sc_addr; break;
+    case CBOX_BC_CFG:   r = ev5_bc_cfg; break;
+    case CBOX_LD_LOCK:  r = ev5_ld_lock; break;
+    default:            r = 0; break;
+    }
+switch (lnt) {
+    case L_BYTE: *val = (r >> ((pa & 7u) * 8u)) & M8; break;
+    case L_WORD: *val = (r >> ((pa & 6u) * 8u)) & M16; break;
+    case L_LONG: *val = (pa & 4u)? ((r >> 32) & M32): (r & M32); break;
+    default:     *val = r; break;
+    }
+return TRUE;
+}
+
+t_bool bcache_wr (t_uint64 pa, t_uint64 val, uint32 lnt)
+{
+uint32 off = (uint32) (pa - CBOX_BASE) & 0x3F8u;
+t_uint64 v = val;
+(void) lnt;
+
+switch (off) {
+    case CBOX_SC_CTL:
+        ev5_sc_ctl = v & 0x000000000000FFFFULL;
+        if (v & 0x100u) bcache_flushes++;
+        break;
+    case CBOX_SC_STAT:
+        ev5_sc_stat &= ~(v & 0x000000000000FFFFULL);
+        break;
+    case CBOX_BC_TAG:
+        /* Latch L3 tag probe address; report valid/hit status when B-cache enabled */
+        ev5_bc_tag = (bcache_size_mb > 0 && (ev5_bc_ctl & BC_CTL_BC_EN))?
+            ((v & ~0x3Full) | 0x01u): (v & ~0x3Full);
+        if (bcache_size_mb > 0 && (ev5_bc_ctl & BC_CTL_BC_EN))
+            bcache_hits++;
+        else
+            bcache_misses++;
+        break;
+    case CBOX_BC_CTL:
+        ev5_bc_ctl = v & 0x000000000FFFFFFFULL;
+        if (bcache_size_mb == 0)
+            ev5_bc_ctl &= ~BC_CTL_BC_EN;
+        break;
+    case CBOX_EI_STAT:
+        ev5_ei_stat &= ~(v & EI_STAT_W1C);
+        break;
+    case CBOX_BC_CFG:
+        ev5_bc_cfg = v;
+        bcache_sync_cfg ();
+        break;
+    default:
+        break;
+    }
+return TRUE;
+}
+
+static t_stat bcache_set_size (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+(void) uptr; (void) cptr; (void) desc;
+bcache_size_mb = (uint32) val;
+bcache_sync_cfg ();
+return SCPE_OK;
+}
+
+static t_stat bcache_show_cfg (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+(void) uptr; (void) val; (void) desc;
+if (bcache_size_mb == 0)
+    fprintf (st, "L3 B-Cache disabled (no module installed)");
+else
+    fprintf (st, "%uMB L3 B-Cache module (BC_CTL=0x%llX, BC_CFG=0x%llX, %s)",
+             bcache_size_mb,
+             (unsigned long long) ev5_bc_ctl,
+             (unsigned long long) ev5_bc_cfg,
+             (ev5_bc_ctl & BC_CTL_BC_EN)? "enabled": "bypassed");
+return SCPE_OK;
+}
+
+static t_stat bcache_reset (DEVICE *dptr)
+{
+(void) dptr;
+ev5_sc_ctl = 0x0000000000000007ULL;
+ev5_sc_stat = 0;
+ev5_sc_addr = 0;
+ev5_ei_addr = 0;
+ev5_ei_stat = 0x00000000F0000000ULL;
+ev5_fill_syn = 0;
+ev5_bc_tag = 0;
+ev5_bc_cfg = 0x0000000000000010ULL;
+bcache_sync_cfg ();
+bcache_hits = 0;
+bcache_misses = 0;
+bcache_flushes = 0;
+return SCPE_OK;
+}
+
+static DIB bcache_dib = { CBOX_BASE, CBOX_END, &bcache_rd, &bcache_wr, 0 };
+static UNIT bcache_unit = { UDATA (NULL, 0, 0) };
+
+static REG bcache_reg[] = {
+    { DRDATA (SIZE_MB, bcache_size_mb, 4) },
+    { HRDATA (BC_CTL, ev5_bc_ctl, 64) },
+    { HRDATA (BC_CFG, ev5_bc_cfg, 64) },
+    { HRDATA (BC_TAG, ev5_bc_tag, 64) },
+    { HRDATA (SC_CTL, ev5_sc_ctl, 64) },
+    { HRDATA (SC_STAT, ev5_sc_stat, 64) },
+    { HRDATA (SC_ADDR, ev5_sc_addr, 64) },
+    { HRDATA (EI_STAT, ev5_ei_stat, 64) },
+    { HRDATA (EI_ADDR, ev5_ei_addr, 64) },
+    { HRDATA (FILL_SYN, ev5_fill_syn, 64) },
+    { DRDATA (HITS, bcache_hits, 64), REG_RO },
+    { DRDATA (MISSES, bcache_misses, 64), REG_RO },
+    { DRDATA (FLUSHES, bcache_flushes, 64), REG_RO },
+    { NULL }
+    };
+
+static const char *bcache_description (DEVICE *dptr)
+{
+(void) dptr;
+return "Digital PWS Miata L3 B-Cache SSRAM module & EV56 Cbox CSRs (NONE/1MB/2MB/4MB)";
+}
+
+static MTAB bcache_mod[] = {
+    { MTAB_XTD|MTAB_VDV, 0, "CFG", NULL,
+      NULL, &bcache_show_cfg, NULL, "Display L3 B-Cache configuration" },
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "NONE",
+      &bcache_set_size, NULL, NULL, "Remove L3 B-Cache module (0MB)" },
+    { MTAB_XTD|MTAB_VDV, 1, NULL, "1M",
+      &bcache_set_size, NULL, NULL, "Install 1MB L3 B-Cache module" },
+    { MTAB_XTD|MTAB_VDV, 2, NULL, "2M",
+      &bcache_set_size, NULL, NULL, "Install 2MB L3 B-Cache module (Miata default)" },
+    { MTAB_XTD|MTAB_VDV, 4, NULL, "4M",
+      &bcache_set_size, NULL, NULL, "Install 4MB L3 B-Cache module" },
+    { 0 }
+    };
+
+DEVICE bcache_dev = {
+    "BCACHE", &bcache_unit, bcache_reg, bcache_mod,
+    1, 16, 12, 8, 16, 64,
+    NULL, NULL, &bcache_reset,
+    NULL, NULL, NULL,
+    &bcache_dib, DEV_DIB | DEV_DISABLE, 0, NULL, NULL, NULL,
+    NULL, NULL, NULL, &bcache_description
     };
 
 /* EV5 interrupt dispatch - reached from top of instruction loop -

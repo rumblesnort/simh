@@ -237,6 +237,19 @@ t_bool alpha_vga_enabled (void);
 void isa_set_irq_ext (uint32 irq, t_bool active);
 void alpha_pci_cfg_wr_bytes (uint8 *cfg, uint32 reg, uint32 val, uint32 lnt, uint32 ro_lo, uint32 ro_hi);
 
+/* StorageWorks HSZ40/HSZ50 & KZPAC-CB (Mylex DAC960PD/PU) */
+uint32 kz_pci_cfg_rd (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 lnt, t_bool *hit);
+void kz_pci_cfg_wr (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 val, uint32 lnt, t_bool *hit);
+uint32 kz_pci_io_rd (uint32 port, uint32 lnt, t_bool *hit);
+void kz_pci_io_wr (uint32 port, uint32 val, uint32 lnt, t_bool *hit);
+uint32 kz_pci_mem_rd (uint32 addr, uint32 lnt, t_bool *hit);
+void kz_pci_mem_wr (uint32 addr, uint32 val, uint32 lnt, t_bool *hit);
+t_bool hsz_is_enabled (void);
+void hsz_exec_scsi (const uint8 *iocb, uint32 handle, uint8 lun, const uint8 *cdb,
+                    uint32 (*dma_xfer)(const uint8 *, uint8 *, uint32, t_bool),
+                    void (*status_cb)(uint32, uint16, uint16, uint16, uint32),
+                    uint8 *sense_out);
+
 /* Alpha Disk Support (sim_disk: AUTO/SIMH/RAW/VHD + GZIP) */
 
 #include "sim_disk.h"

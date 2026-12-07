@@ -407,15 +407,19 @@ intr_summ = pal_eval_intr (1);                          /* eval interrupts */
 
 /* Main instruction loop */
 
+{
+t_uint64 idle_loop_pc = 0;
+t_uint64 idle_loop_end = 0;
+t_uint64 idle_snap_r[31] = { 0 };
+uint32 idle_loop_cnt = 0;
+t_bool idle_loop_wr = FALSE;
+
 while (reason == 0) {
 
     int32 i;
     uint32 op, ra, rb, rc, fnc, sc, s32, t32, sgn;
     t_int64 s1, s2, sr;
     t_uint64 ea, dsp, rbv, res, s64, t64, seq_pc;
-    static t_uint64 idle_loop_pc = 0;
-    static uint32 idle_loop_cnt = 0;
-    static t_bool idle_loop_wr = FALSE;
 
     if (cpu_astop) {                                    /* debug stop? */
         cpu_astop = 0;                                  /* clear */
@@ -429,6 +433,8 @@ while (reason == 0) {
         }
 
     if (intr_summ && !pal_mode) {                       /* interrupt pending? */
+        idle_loop_cnt = 0;
+        idle_loop_wr = FALSE;
         reason = pal_proc_intr (intr_summ);             /* pal processing */
         intr_summ = pal_eval_intr (1);                  /* eval interrupts */
         continue;
@@ -1601,13 +1607,22 @@ while (reason == 0) {
     if (sim_idle_enab) {
         if (op == OP_STB || op == OP_STW || op == OP_STL || op == OP_STQ ||
             op == OP_STQ_U || op == OP_STL_C || op == OP_STQ_C ||
-            op == OP_STF || op == OP_STG || op == OP_STS || op == OP_STT)
+            op == OP_STF || op == OP_STG || op == OP_STS || op == OP_STT ||
+            op == OP_BSR || op == OP_JMP || op == OP_PAL)
             idle_loop_wr = TRUE;
-        else if ((PC < seq_pc) && !pal_mode && (itlb_cm == MODE_K) &&
-                 (ev5_ipl == 0) && !intr_summ) {
-            if (!idle_loop_wr && ((seq_pc - PC) <= 0x200u)) {
-                if (PC == idle_loop_pc) {
-                    if (++idle_loop_cnt >= 4u) {
+        if (pal_mode || (itlb_cm != MODE_K) || (ev5_ipl != 0) ||
+            intr_summ || trap_summ) {
+            idle_loop_cnt = 0;
+            idle_loop_wr = FALSE;
+            }
+        else if (PC < seq_pc) {
+            /* Only treat tight, read-only kernel IPL-0 spin-wait loops with
+               completely unchanged architectural GPR state over many consecutive
+               iterations as idle, avoiding false triggers on work/copy/scan loops. */
+            if (!idle_loop_wr && ((seq_pc - PC) <= 0x40u)) {
+                if (PC == idle_loop_pc && seq_pc == idle_loop_end &&
+                    memcmp (R, idle_snap_r, sizeof (idle_snap_r)) == 0) {
+                    if (++idle_loop_cnt >= 512u) {
                         sim_idle (TMR_CLK, 0);
                         intr_summ = pal_eval_intr (1);
                         idle_loop_cnt = 0;
@@ -1615,6 +1630,8 @@ while (reason == 0) {
                     }
                 else {
                     idle_loop_pc = PC;
+                    idle_loop_end = seq_pc;
+                    memcpy (idle_snap_r, R, sizeof (idle_snap_r));
                     idle_loop_cnt = 1;
                     }
                 }
@@ -1630,6 +1647,7 @@ while (reason == 0) {
         intr_summ = pal_eval_intr (1);                  /* eval interrupts */
         }
     }                                                   /* end while */
+}
 pcc_l = pcc_l & M32;
 pcq_r->qptr = pcq_p;                                    /* update pc q ptr */
 pc_align = ((uint32) PC) & 3;                           /* separate PC<1:0> */
@@ -1933,7 +1951,7 @@ return SCPE_OK;
 t_stat cpu_show_model (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 {
 (void) uptr; (void) val; (void) desc;
-fprintf (st, "model=Digital PWS 433au (Miata) / DEC Alpha 21164A (EV56)");
+fprintf (st, "model=Digital Personal WorkStation Miata / DEC Alpha 21164A (EV56)");
 return SCPE_OK;
 }
 
@@ -1996,7 +2014,7 @@ for (mptr = dptr->modifiers; mptr && (mptr->mask != 0); mptr++) {
         max_mem = (mptr->match >> 20);
     }
 snprintf (buf, sizeof (buf),
-    "DEC Alpha 21164A (EV56) CPU on PWS 433au (Miata), %uMB-%uMB memory",
+    "DEC Alpha 21164A (EV56) CPU on Digital PWS Miata, %uMB-%uMB memory",
     min_mem, max_mem);
 return buf;
 }

@@ -72,7 +72,7 @@ extern TLBENT *dtlb_lookup (uint32 vpn);
 
 /* 21172 CIA / 21174 Pyxis Core Logic Chipset State */
 
-uint32 cia_rev = 0x00000101;                            /* Pyxis rev 1 (Miata) */
+uint32 cia_rev = 0x00000102;                            /* Pyxis rev 2 (MiataGL clean silicon) */
 uint32 cia_pci_lat = 0;
 uint32 cia_ctrl = 0;
 uint32 cia_cnfg = 0;
@@ -231,7 +231,7 @@ REG rom_reg[] = {
 static const char *rom_description (DEVICE *dptr)
 {
 (void) dptr;
-return "Digital PWS 433au (Miata) 64MB SRM / console Flash ROM window";
+return "Digital PWS Miata 64MB SRM / console Flash ROM window";
 }
 
 static MTAB rom_mod[] = {
@@ -585,8 +585,29 @@ return (sz_code << 1) | 0x1u;
 
 static uint8 sio_cfg[256] = {
     0x86, 0x80, 0x84, 0x04, 0x07, 0x00, 0x00, 0x02,     /* Intel 82378ZB SIO */
-    0x03, 0x00, 0x01, 0x06, 0x00, 0x00, 0x00, 0x00      /* PCI-ISA Bridge */
+    0x03, 0x00, 0x01, 0x06, 0x00, 0x00, 0x00, 0x00,     /* PCI-ISA Bridge */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,     /* 0x40..0x4F: ISA Control */
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x43,     /* UBCSA=0x03, UBCSB=0x43 (RTC/KBC/FDC) */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x80, 0x80, 0x80, 0x80, 0x00, 0x00, 0x00, 0x00      /* 0x60..0x63: PIRQ0..3 */
     };
+
+/* SMC FDC37C935 Ultra Super I/O Configuration & LPT1 State (0x3F0/0x3F1, 0x370/0x371, LPT 0x378) */
+static uint8 superio_unlocked = 0;                      /* 0=locked, 1=key1, 2=unlocked */
+static uint8 superio_idx = 0;
+static uint8 superio_ldn = 0;
+static uint8 superio_global[256] = { 0 };
+static uint8 superio_dev_regs[10][256];
+static uint8 lpt_data = 0;
+static uint8 lpt_stat = 0xDF;                           /* Not busy, ack, select, no error */
+static uint8 lpt_ctrl = 0x0C;                           /* Init + Select Printer */
 
 static uint8 p2p_cfg[256] = {
     0x11, 0x10, 0x24, 0x00, 0x07, 0x00, 0x00, 0x02,     /* DEC 21152 PCI-PCI Bridge */
@@ -733,6 +754,8 @@ if ((bus == 0) && (slot == 7) && (func == 0)) {
     t_bool tu_hit = FALSE;
     uint32 tv = tu_pci_cfg_rd (bus, slot, func, reg, lnt, &tu_hit);
     if (tu_hit) return tv;
+    tv = kz_pci_cfg_rd (bus, slot, func, reg, lnt, &tu_hit);
+    if (tu_hit) return tv;
     tv = ide_pci_cfg_rd (bus, slot, func, reg, lnt, &tu_hit);
     if (tu_hit) return tv;
     tv = vga_pci_cfg_rd (bus, slot, func, reg, lnt, &tu_hit);
@@ -829,6 +852,9 @@ if ((bus == 0) && (slot == 7) && (func == 0)) {
     tu_pci_cfg_wr (bus, slot, func, reg, val, lnt, &tu_hit);
     if (tu_hit) return;
     tu_hit = FALSE;
+    kz_pci_cfg_wr (bus, slot, func, reg, val, lnt, &tu_hit);
+    if (tu_hit) return;
+    tu_hit = FALSE;
     ide_pci_cfg_wr (bus, slot, func, reg, val, lnt, &tu_hit);
     if (tu_hit) return;
     tu_hit = FALSE;
@@ -876,6 +902,17 @@ else if ((p >= 0x03F8) && (p <= 0x03FF))
     v = uart_rd (0, p & 7);
 else if ((p >= 0x02F8) && (p <= 0x02FF))
     v = uart_rd (1, p & 7);
+else if ((p >= 0x0378) && (p <= 0x037A)) {
+    if (p == 0x0378) v = lpt_data;
+    else if (p == 0x0379) v = lpt_stat;
+    else v = lpt_ctrl;
+    }
+else if (((p == 0x03F0 || p == 0x03F1) && superio_unlocked == 2) ||
+         (p == 0x0370 || p == 0x0371)) {
+    if ((p & 1) == 0) v = superio_idx;
+    else if (superio_idx < 0x30u) v = superio_global[superio_idx];
+    else v = (superio_ldn < 10u)? superio_dev_regs[superio_ldn][superio_idx]: 0;
+    }
 else if (p == 0x0080)
     v = 0;
 else if ((isp_cfg[0x04] & 1) && ((p & ~0xFFu) == (isp_bar0 () & 0xFF00u)))
@@ -883,6 +920,7 @@ else if ((isp_cfg[0x04] & 1) && ((p & ~0xFFu) == (isp_bar0 () & 0xFF00u)))
 else {
     t_bool hit = FALSE;
     uint32 tv = tu_pci_io_rd (p, lnt, &hit);
+    if (!hit) tv = kz_pci_io_rd (p, lnt, &hit);
     if (!hit) tv = fdc_io_rd (p, lnt, &hit);
     if (!hit) tv = dma8237_io_rd (p, lnt, &hit);
     if (!hit) tv = ide_pci_io_rd (p, lnt, &hit);
@@ -925,11 +963,31 @@ else if ((p >= 0x03F8) && (p <= 0x03FF))
     uart_wr (0, p & 7, b);
 else if ((p >= 0x02F8) && (p <= 0x02FF))
     uart_wr (1, p & 7, b);
+else if ((p >= 0x0378) && (p <= 0x037A)) {
+    if (p == 0x0378) lpt_data = b;
+    else if (p == 0x037A) lpt_ctrl = b & 0x3Fu;
+    }
+else if (p == 0x03F0 && superio_unlocked < 2 && b == 0x55) {
+    superio_unlocked++;
+    }
+else if (((p == 0x03F0 || p == 0x03F1) && superio_unlocked == 2) ||
+         (p == 0x0370 || p == 0x0371)) {
+    if ((p & 1) == 0) {
+        if (b == 0xAA) superio_unlocked = 0;
+        else superio_idx = b;
+        }
+    else {
+        if (superio_idx == 0x07u) superio_ldn = (b < 10u)? b: 0;
+        else if (superio_idx < 0x30u) superio_global[superio_idx] = b;
+        else if (superio_ldn < 10u) superio_dev_regs[superio_ldn][superio_idx] = b;
+        }
+    }
 else if ((isp_cfg[0x04] & 1) && ((p & ~0xFFu) == (isp_bar0 () & 0xFF00u)))
     isp_reg_wr (p & 0xFFu, val, lnt);
 else {
     t_bool hit = FALSE;
     tu_pci_io_wr (p, val, lnt, &hit);
+    if (!hit) kz_pci_io_wr (p, val, lnt, &hit);
     if (!hit) fdc_io_wr (p, val, lnt, &hit);
     if (!hit) dma8237_io_wr (p, val, lnt, &hit);
     if (!hit) ide_pci_io_wr (p, val, lnt, &hit);
@@ -950,6 +1008,8 @@ if ((isp_cfg[0x04] & 2) && ((addr & ~0xFFFu) == (isp_bar1 () & ~0xFFFu)))
     t_bool hit = FALSE;
     uint32 tv = tu_pci_mem_rd (addr, lnt, &hit);
     if (hit) return tv;
+    tv = kz_pci_mem_rd (addr, lnt, &hit);
+    if (hit) return tv;
     tv = vga_pci_mem_rd (addr, lnt, &hit);
     if (hit) return tv;
 }
@@ -969,6 +1029,8 @@ if ((isp_cfg[0x04] & 2) && ((addr & ~0xFFFu) == (isp_bar1 () & ~0xFFFu))) {
 {
     t_bool hit = FALSE;
     tu_pci_mem_wr (addr, val, lnt, &hit);
+    if (hit) return;
+    kz_pci_mem_wr (addr, val, lnt, &hit);
     if (hit) return;
     vga_pci_mem_wr (addr, val, lnt, &hit);
     if (hit) return;
@@ -1697,9 +1759,14 @@ switch (c->rw_mode) {
     }
 }
 
-/* MC146818 TOY RTC & CMOS NVRAM (Ports 0x70-0x73) */
+/* MC146818 / Dallas DS1287 TOY RTC & CMOS NVRAM (Ports 0x70-0x73) */
 
 extern UNIT rtc_unit;
+
+#define RTC_MODEL_DS1287        0
+#define RTC_MODEL_MC146818      1
+static uint32 rtc_model = RTC_MODEL_DS1287;
+static uint32 rtc_tick_div = 0;
 
 /* DEC OSF/1 (Digital UNIX / Tru64) SRM TOY epoch offset: CMOS year = (year - 1952) */
 #define ALPHA_UNIX_YEAR_OFFSET  52
@@ -1804,17 +1871,36 @@ if (idx == 0x0A) {
     val &= 0x7Fu;                                       /* UIP = 0 (always ready) */
     }
 else if (idx == 0x0C) {
-    /* Reading Reg C clears interrupt flags and deasserts RTC interrupt */
+    /* Reading Reg C clears interrupt flags (PF/AF/UF/IRQF) and deasserts IRQ8 */
     rtc_ram[0x0C] = 0;
     int_req[2] &= ~1u;
     isa_set_irq (8, FALSE);
     sim_rtcn_tick_ack (50, TMR_CLK);
     }
 else if (idx == 0x0D) {
-    val = 0x80;                                         /* VRT battery good */
+    val = 0x80;                                         /* VRT = 1 (DS1287/MC146818 valid RAM & time) */
     }
 sim_debug (CIA_DBG_RTC, &cia_dev, "rtc_rd idx=0x%02X -> 0x%02X\n", idx, val);
 return val;
+}
+
+static void rtc_update_irq_line (void)
+{
+uint8 pending = (uint8) (rtc_ram[0x0C] & (rtc_ram[0x0B] & 0x70u));
+if (pending) {
+    rtc_ram[0x0C] |= 0x80u;                             /* IRQF */
+    isa_set_irq (8, TRUE);
+    }
+else {
+    rtc_ram[0x0C] &= ~0x80u;
+    isa_set_irq (8, FALSE);
+    }
+}
+
+static t_bool rtc_alarm_match (uint8 cur, uint8 alm)
+{
+if (alm >= 0xC0u) return TRUE;                          /* DS1287/MC146818 "don't care" wildcard */
+return cur == alm;
 }
 
 static void rtc_wr (uint32 port, uint8 val)
@@ -1835,28 +1921,46 @@ sim_debug (CIA_DBG_RTC, &cia_dev, "rtc_wr idx=0x%02X <- 0x%02X\n", idx, val);
 prev_b = rtc_ram[0x0B];
 rtc_ram[idx] = val;
 if (idx == 0x0B) {
-    if (!(val & 0x40)) {
+    if (!(val & 0x40))
         int_req[2] &= ~1u;
-        isa_set_irq (8, FALSE);
-        }
+    rtc_update_irq_line ();
     if ((prev_b & 0x80) && !(val & 0x80))
         rtc_update_offset_from_ram ();
     }
-else if ((idx <= 0x09) && !(rtc_ram[0x0B] & 0x80)) {
-    rtc_update_offset_from_ram ();
+else if ((idx <= 0x09 || idx == 0x32) && !(rtc_ram[0x0B] & 0x80)) {
+    if (idx == 0x00 || idx == 0x02 || idx == 0x04 || (idx >= 0x06 && idx <= 0x09))
+        rtc_update_offset_from_ram ();
     }
 }
 
 t_stat rtc_svc (UNIT *uptr)
 {
 int32 t = sim_rtcn_calb (1024, TMR_CLK);
+uint8 rs = rtc_ram[0x0A] & 0x0Fu;
 sim_activate (uptr, t);
 
-/* Assert 1024 Hz Periodic Interrupt Flag (PF = 0x40) & EV5 Clock IRQ2 */
-rtc_ram[0x0C] |= 0xC0;
-int_req[2] |= 1u;
-if (rtc_ram[0x0B] & 0x40)
+/* Periodic Interrupt Flag (PF = 0x40) when oscillator enabled (DV=010) & RS != 0 */
+if (rs != 0 && ((rtc_ram[0x0A] & 0x70u) == 0x20u)) {
+    rtc_ram[0x0C] |= 0x40u;
+    int_req[2] |= 1u;
+    }
+/* 1 Hz Update-Ended (UF=0x10) & DS1287 Alarm match (AF=0x20) */
+if (++rtc_tick_div >= 1024u) {
+    rtc_tick_div = 0;
+    if (!(rtc_ram[0x0B] & 0x80u)) {
+        rtc_sync_to_ram ();
+        rtc_ram[0x0C] |= 0x10u;                         /* UF: Update-ended flag */
+        if (rtc_alarm_match (rtc_ram[0x00], rtc_ram[0x01]) &&
+            rtc_alarm_match (rtc_ram[0x02], rtc_ram[0x03]) &&
+            rtc_alarm_match (rtc_ram[0x04], rtc_ram[0x05]))
+            rtc_ram[0x0C] |= 0x20u;                     /* AF: Alarm flag */
+        }
+    }
+rtc_update_irq_line ();
+if ((rtc_ram[0x0C] & 0x80u) == 0 && (rtc_ram[0x0B] & 0x40u)) {
+    rtc_ram[0x0C] |= 0x80u;
     isa_set_irq (8, TRUE);
+    }
 return SCPE_OK;
 }
 
@@ -1868,6 +1972,10 @@ sim_register_clock_unit_tmr (&rtc_unit, TMR_CLK);
 rtc_idx = 0;
 rtc_ext_idx = 0;
 rtc_host_offset = 0;
+rtc_tick_div = 0;
+rtc_ram[0x01] = 0x00;                                   /* Alarm Sec */
+rtc_ram[0x03] = 0x00;                                   /* Alarm Min */
+rtc_ram[0x05] = 0x00;                                   /* Alarm Hour */
 rtc_ram[0x0A] = 0x26;                                   /* 32.768kHz, 1024Hz */
 rtc_ram[0x0B] = 0x06;                                   /* Binary, 24-hour */
 rtc_ram[0x0C] = 0x00;
@@ -1878,10 +1986,28 @@ sim_activate (&rtc_unit, t);
 return SCPE_OK;
 }
 
+static t_stat rtc_set_model (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+(void) uptr; (void) cptr; (void) desc;
+rtc_model = (uint32) val;
+return SCPE_OK;
+}
+
+static t_stat rtc_show_model (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+(void) uptr; (void) val; (void) desc;
+fprintf (st, "%s", (rtc_model == RTC_MODEL_DS1287)?
+         "Dallas DS1287/DS12887 RTC + 256B NVRAM":
+         "Motorola MC146818 TOY RTC + 256B NVRAM");
+return SCPE_OK;
+}
+
 UNIT rtc_unit = { UDATA (&rtc_svc, UNIT_IDLE, 0) };
 
 REG rtc_reg[] = {
     { HRDATA (IDX, rtc_idx, 8) },
+    { HRDATA (EXT_IDX, rtc_ext_idx, 8) },
+    { DRDATA (MODEL, rtc_model, 2) },
     { HRDATA (REGA, rtc_ram[0x0A], 8) },
     { HRDATA (REGB, rtc_ram[0x0B], 8) },
     { HRDATA (REGC, rtc_ram[0x0C], 8) },
@@ -1893,14 +2019,18 @@ REG rtc_reg[] = {
 static const char *rtc_description (DEVICE *dptr)
 {
 (void) dptr;
-return "Motorola MC146818 real-time clock / calendar with 256-byte CMOS NVRAM (ISA 0x70-0x71, IRQ 8)";
+return "Motorola MC146818 / Dallas DS1287 real-time clock / calendar with alarm, 256B NVRAM (ISA 0x70-0x73, IRQ 8)";
 }
 
 static MTAB rtc_mod[] = {
-    { MTAB_XTD|MTAB_VDV, 0, "MC146818 TOY RTC & 256B NVRAM", NULL,
-      NULL, NULL, NULL, "Display RTC hardware model" },
-    { MTAB_XTD|MTAB_VDV, 0, "ISA 0x70-0x71, IRQ 8", NULL,
-      NULL, NULL, NULL, "Display RTC I/O port and IRQ" },
+    { MTAB_XTD|MTAB_VDV, 0, "MODEL", NULL,
+      NULL, &rtc_show_model, NULL, "Display active RTC/NVRAM hardware model" },
+    { MTAB_XTD|MTAB_VDV, RTC_MODEL_DS1287, NULL, "DS1287",
+      &rtc_set_model, NULL, NULL, "Select Dallas DS1287/DS12887 RTC (Miata default)" },
+    { MTAB_XTD|MTAB_VDV, RTC_MODEL_MC146818, NULL, "MC146818",
+      &rtc_set_model, NULL, NULL, "Select Motorola MC146818 TOY RTC" },
+    { MTAB_XTD|MTAB_VDV, 0, "ISA 0x70-0x73, IRQ 8", NULL,
+      NULL, NULL, NULL, "Display RTC I/O ports and IRQ" },
     { 0 }
     };
 
@@ -2206,6 +2336,7 @@ DEVICE com2_dev = {
 t_stat isa_reset (DEVICE *dptr)
 {
 uint32 i;
+(void) dptr;
 memset (&pic_master, 0, sizeof (PIC8259));
 memset (&pic_slave, 0, sizeof (PIC8259));
 pic_master.vector_base = 0x08;
@@ -2223,6 +2354,36 @@ for (i = 0; i < 3; i++) {
     }
 port_b_61 = 0x20;
 int_req[0] = 0;
+/* Initialize SMC FDC37C935 Ultra Super I/O configuration table */
+superio_unlocked = 0;
+superio_idx = 0;
+superio_ldn = 0;
+memset (superio_global, 0, sizeof (superio_global));
+memset (superio_dev_regs, 0, sizeof (superio_dev_regs));
+superio_global[0x20] = 0x02;                            /* FDC37C935 Device ID */
+superio_global[0x21] = 0x01;                            /* Revision */
+superio_global[0x22] = 0xFF;                            /* Power control: all enabled */
+superio_dev_regs[0][0x30] = 0x01;                       /* LDN 0: FDC 0x3F0 IRQ6 DRQ2 */
+superio_dev_regs[0][0x60] = 0x03; superio_dev_regs[0][0x61] = 0xF0;
+superio_dev_regs[0][0x70] = 0x06; superio_dev_regs[0][0x74] = 0x02;
+superio_dev_regs[3][0x30] = 0x01;                       /* LDN 3: LPT1 0x378 IRQ7 */
+superio_dev_regs[3][0x60] = 0x03; superio_dev_regs[3][0x61] = 0x78;
+superio_dev_regs[3][0x70] = 0x07;
+superio_dev_regs[4][0x30] = 0x01;                       /* LDN 4: COM1 0x3F8 IRQ4 */
+superio_dev_regs[4][0x60] = 0x03; superio_dev_regs[4][0x61] = 0xF8;
+superio_dev_regs[4][0x70] = 0x04;
+superio_dev_regs[5][0x30] = 0x01;                       /* LDN 5: COM2 0x2F8 IRQ3 */
+superio_dev_regs[5][0x60] = 0x02; superio_dev_regs[5][0x61] = 0xF8;
+superio_dev_regs[5][0x70] = 0x03;
+superio_dev_regs[6][0x30] = 0x01;                       /* LDN 6: DS1287 RTC 0x70 IRQ8 */
+superio_dev_regs[6][0x60] = 0x00; superio_dev_regs[6][0x61] = 0x70;
+superio_dev_regs[6][0x70] = 0x08;
+superio_dev_regs[7][0x30] = 0x01;                       /* LDN 7: PS/2 KBC 0x60 IRQ1/12 */
+superio_dev_regs[7][0x60] = 0x00; superio_dev_regs[7][0x61] = 0x60;
+superio_dev_regs[7][0x70] = 0x01; superio_dev_regs[7][0x72] = 0x0C;
+lpt_data = 0;
+lpt_stat = 0xDF;
+lpt_ctrl = 0x0C;
 return SCPE_OK;
 }
 
@@ -2238,22 +2399,27 @@ REG isa_reg[] = {
     { HRDATA (S_ISR, pic_slave.isr, 8) },
     { HRDATA (S_VEC, pic_slave.vector_base, 8) },
     { HRDATA (PORT61, port_b_61, 8) },
+    { HRDATA (SIO_LDN, superio_ldn, 8) },
+    { HRDATA (SIO_IDX, superio_idx, 8) },
+    { HRDATA (LPT_DATA, lpt_data, 8) },
+    { HRDATA (LPT_STAT, lpt_stat, 8) },
+    { HRDATA (LPT_CTRL, lpt_ctrl, 8) },
     { NULL }
     };
 
 static const char *isa_description (DEVICE *dptr)
 {
 (void) dptr;
-return "Intel 82378IB/ZB SIO PCI-to-ISA bridge (8086:0484, PCI0 slot 7 fn 0), dual 8259A PIC & 8254 PIT";
+return "Intel 82378ZB SIO + SMC FDC37C935 Super I/O (8086:0484, PIC/PIT/LPT/UARTs)";
 }
 
 static MTAB isa_mod[] = {
-    { MTAB_XTD|MTAB_VDV, 0, "Intel 82378ZB SIO PCI-to-ISA", NULL,
-      NULL, NULL, NULL, "Display ISA bridge model" },
-    { MTAB_XTD|MTAB_VDV, 0, "PCI0 slot 7 fn 0 (8086:0484)", NULL,
-      NULL, NULL, NULL, "Display PCI location and ID" },
-    { MTAB_XTD|MTAB_VDV, 0, "Dual 8259A PIC, 8254 PIT", NULL,
-      NULL, NULL, NULL, "Display integrated interrupt and timer controllers" },
+    { MTAB_XTD|MTAB_VDV, 0, "Intel 82378ZB SIO + FDC37C935 Super I/O", NULL,
+      NULL, NULL, NULL, "Display ISA bridge and Super I/O chipsets" },
+    { MTAB_XTD|MTAB_VDV, 0, "PCI0 slot 7 fn 0 (8086:0484), SuperIO 0x3F0/0x370", NULL,
+      NULL, NULL, NULL, "Display PCI location and Super I/O config ports" },
+    { MTAB_XTD|MTAB_VDV, 0, "Dual 8259A PIC, 8254 PIT, LPT1 0x378", NULL,
+      NULL, NULL, NULL, "Display integrated controllers" },
     { 0 }
     };
 
@@ -4328,6 +4494,10 @@ cdb = &iocb[20];
 
 if (target == 6) {
     tz_exec_scsi (iocb, handle, lun, cdb, isp_dma_xfer, isp_write_status_iocb, isp_sense);
+    return;
+    }
+if (target == 5 && hsz_is_enabled ()) {
+    hsz_exec_scsi (iocb, handle, lun, cdb, isp_dma_xfer, isp_write_status_iocb, isp_sense);
     return;
     }
 

@@ -283,6 +283,26 @@ enum ev5_internal_reg {
 #define SROM_CYCLE_500MHZ       2000                    /* 2000 ps = 500 MHz */
 #define SROM_SIG_VALID          0xDECB0001              /* DEC SROM signature */
 
+/* EV5/EV56 Cbox Memory-Mapped L2 Scache / L3 B-Cache CSRs ([EV5HRM] Ch. 5.3) */
+
+#define CBOX_BASE               0x000000FFFFF00000ULL
+#define CBOX_END                0x000000FFFFF00400ULL
+#define CBOX_FILL_SYN           0x068u                  /* Fill/ECC syndrome */
+#define CBOX_SC_CTL             0x0A8u                  /* L2 Scache control */
+#define CBOX_SC_STAT            0x0E8u                  /* L2 Scache error status */
+#define CBOX_BC_TAG             0x108u                  /* L3 B-Cache tag lookup */
+#define CBOX_BC_CTL             0x128u                  /* L3 B-Cache control */
+#define CBOX_EI_ADDR            0x148u                  /* External interface error addr */
+#define CBOX_EI_STAT            0x168u                  /* External interface status */
+#define CBOX_SC_ADDR            0x188u                  /* L2 Scache error addr */
+#define CBOX_BC_CFG             0x1C8u                  /* L3 B-Cache configuration */
+#define CBOX_LD_LOCK            0x1E8u                  /* LDx_L lock address */
+
+#define BC_CTL_BC_EN            0x0000000000000001ULL   /* Enable off-chip L3 B-Cache */
+#define BC_CTL_EI_DIS_ERR       0x0000000000000020ULL   /* Disable ECC error reports */
+#define BC_CFG_SZ_MASK          0x0000000000000007ULL   /* <2:0> 0=none,1=1M,2=2M,3=4M */
+#define EI_STAT_W1C             0x0000000FF0000000ULL   /* W1C status bits <35:28> */
+
 /* DEC Alpha Firmware ROM header magic (EBSDK romhead.h) */
 
 #define ALPHA_ROM_MAGIC0        0xEA030001u

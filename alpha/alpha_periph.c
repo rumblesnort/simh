@@ -39,15 +39,99 @@
 #include "sim_tape.h"
 
 /* ======================================================================
-   1. SCSI Tape Drive (TZ0: DEC TZ88 DLT4000, SCSI Target 6)
+   1. SCSI Sequential-Access Tape Drive Family (TZ0, ISP1020 Target 6)
+      Supports DEC TZ30/TK50Z-GA, TZ85/86/87 (DLT2000), TZ88/89 (DLT4000/7000),
+      DLT8000/SDLT220/SDLT320, TLZ04/06 (DDS-1), TLZ07/09 (DDS-2),
+      TLZ10/DAT40/DAT72 (DDS-3/4), LTO-1..4, and DEC TSZ07 9-track bridge.
    ====================================================================== */
+
+typedef struct {
+    const char *cli_name;
+    const char *vendor;                                 /* 8 bytes */
+    const char *product;                                /* 16 bytes */
+    const char *rev;                                    /* 4 bytes */
+    uint8       density;                                /* SCSI density code */
+    t_bool      compression;                            /* HW DCLZ/IDRC compression */
+    uint32      capac_mb;                               /* Native capacity in MB */
+    const char *desc;
+    } TZ_MODEL_INFO;
+
+static const TZ_MODEL_INFO tz_models[] = {
+    { "TZ30",    "DEC     ", "TZ30     (C) DEC", "0200", 0x0Fu, FALSE,    95u, "DEC TZ30 CompacTape I/II (95MB native SCSI)" },
+    { "TK50Z",   "DEC     ", "TK50Z-GA (C) DEC", "0100", 0x0Fu, FALSE,   296u, "DEC TK50Z-GA CompacTape I/II SCSI bridge (95-296MB)" },
+    { "TZ85",    "DEC     ", "TZ85     (C) DEC", "0510", 0x17u, FALSE,  2600u, "DEC TZ85 DLTtape III (2.6GB)" },
+    { "TZ86",    "DEC     ", "TZ86     (C) DEC", "0610", 0x18u, TRUE,   6000u, "DEC TZ86 DLTtape III (6GB)" },
+    { "TZ87",    "DEC     ", "TZ87     (C) DEC", "0710", 0x19u, TRUE,  10000u, "DEC TZ87 / DLT2000 DLTtape IIIXT (10GB)" },
+    { "TZ88",    "DEC     ", "TZ88     (C) DEC", "CD50", 0x1Au, TRUE,  20000u, "DEC TZ88 / DLT4000 DLTtape IV (20GB)" },
+    { "TZ89",    "DEC     ", "TZ89     (C) DEC", "2250", 0x1Bu, TRUE,  35000u, "DEC TZ89 / DLT7000 DLTtape IV (35GB)" },
+    { "DLT8000", "QUANTUM ", "DLT8000         ", "0250", 0x41u, TRUE,  40000u, "Quantum DLT8000 DLTtape IV (40GB)" },
+    { "SDLT220", "QUANTUM ", "SuperDLT1       ", "2929", 0x48u, TRUE, 110000u, "Quantum SuperDLT 220 (110GB)" },
+    { "SDLT320", "QUANTUM ", "SDLT320         ", "4D4D", 0x49u, TRUE, 160000u, "Quantum SuperDLT 320 (160GB)" },
+    { "TLZ04",   "DEC     ", "TLZ04    (C) DEC", "0417", 0x13u, FALSE,  1200u, "DEC TLZ04 DDS-1 DAT (1.2GB)" },
+    { "TLZ06",   "DEC     ", "TLZ06    (C) DEC", "044B", 0x13u, TRUE,   2000u, "DEC TLZ06 DDS-1 DCLZ DAT (2.0GB)" },
+    { "TLZ07",   "DEC     ", "TLZ07    (C) DEC", "044C", 0x24u, TRUE,   4000u, "DEC TLZ07 DDS-2 DAT (4.0GB)" },
+    { "TLZ09",   "DEC     ", "TLZ09    (C) DEC", "0175", 0x24u, TRUE,   4000u, "DEC TLZ09 DDS-2 DAT (4.0GB)" },
+    { "TLZ10",   "DEC     ", "TLZ10    (C) DEC", "01CD", 0x25u, TRUE,  12000u, "DEC TLZ10 DDS-3 DAT (12GB)" },
+    { "DAT40",   "HP      ", "C5683A          ", "C109", 0x26u, TRUE,  20000u, "HP DAT40 / DDS-4 (20GB)" },
+    { "DAT72",   "HP      ", "C7438A          ", "ZP5A", 0x47u, TRUE,  36000u, "HP DAT72 (36GB)" },
+    { "LTO1",    "HP      ", "Ultrium 1-SCSI  ", "E31R", 0x40u, TRUE, 100000u, "LTO Ultrium 1 (100GB)" },
+    { "LTO2",    "HP      ", "Ultrium 2-SCSI  ", "F63W", 0x42u, TRUE, 200000u, "LTO Ultrium 2 (200GB)" },
+    { "LTO3",    "HP      ", "Ultrium 3-SCSI  ", "G54Z", 0x44u, TRUE, 400000u, "LTO Ultrium 3 (400GB)" },
+    { "LTO4",    "HP      ", "Ultrium 4-SCSI  ", "H56W", 0x46u, TRUE, 800000u, "LTO Ultrium 4 (800GB)" },
+    { "TSZ07",   "DEC     ", "TSZ07    (C) DEC", "0300", 0x03u, FALSE,   140u, "DEC TSZ07 Kennedy/Cipher 9-track SCSI bridge (1600/6250 bpi)" }
+    };
+
+#define TZ_MODEL_DEFAULT        5                       /* TZ88 */
+#define TZ_NUM_MODELS           ((uint32) (sizeof (tz_models) / sizeof (tz_models[0])))
+
+static uint32 tz_model_idx = TZ_MODEL_DEFAULT;
+static uint32 tz_fixed_blk = 512u;
+static t_bool tz_compress_en = TRUE;
 
 static UNIT tz_units[1] = {
     { UDATA (NULL, UNIT_ATTABLE + UNIT_DISABLE + UNIT_ROABLE, 0) }
     };
 
+static void tz_apply_model_caps (UNIT *uptr)
+{
+const TZ_MODEL_INFO *m = &tz_models[tz_model_idx];
+uptr->capac = ((t_addr) m->capac_mb) * 1024u * 1024u;
+tz_compress_en = m->compression;
+}
+
+static t_stat tz_set_model (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+uint32 i;
+(void) desc;
+if (cptr != NULL && *cptr != 0) {
+    for (i = 0; i < TZ_NUM_MODELS; i++) {
+        if (strcmp (cptr, tz_models[i].cli_name) == 0) {
+            tz_model_idx = i;
+            tz_apply_model_caps (uptr);
+            return SCPE_OK;
+            }
+        }
+    return SCPE_ARG;
+    }
+if (val >= 0 && (uint32) val < TZ_NUM_MODELS) {
+    tz_model_idx = (uint32) val;
+    tz_apply_model_caps (uptr);
+    return SCPE_OK;
+    }
+return SCPE_ARG;
+}
+
+static t_stat tz_show_model (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+const TZ_MODEL_INFO *m = &tz_models[tz_model_idx];
+(void) uptr; (void) val; (void) desc;
+fprintf (st, "%s (%s, density=0x%02X, %uMB)", m->cli_name, m->desc, m->density, m->capac_mb);
+return SCPE_OK;
+}
+
 static t_stat tz_attach (UNIT *uptr, CONST char *cptr)
 {
+tz_apply_model_caps (uptr);
 return sim_tape_attach (uptr, cptr);
 }
 
@@ -59,6 +143,8 @@ return sim_tape_detach (uptr);
 static t_stat tz_reset (DEVICE *dptr)
 {
 (void) dptr;
+tz_fixed_blk = 512u;
+tz_apply_model_caps (&tz_units[0]);
 sim_tape_rewind (&tz_units[0]);
 return SCPE_OK;
 }
@@ -66,12 +152,34 @@ return SCPE_OK;
 static const char *tz_description (DEVICE *dptr)
 {
 (void) dptr;
-return "DEC TZ88 (Quantum DLT4000) sequential-access SCSI tape drive (ISP1020 target 6)";
+return "DEC/StorageWorks SCSI tape drive (TZ30/TK50Z/TZ85-89/DLT/SDLT/TLZ/DAT/LTO/TSZ07, target 6)";
 }
 
 static MTAB tz_mod[] = {
-    { MTAB_XTD|MTAB_VDV, 0, "DEC TZ88 DLT4000 SCSI Tape", NULL,
-      NULL, NULL, NULL, "Display SCSI tape drive model" },
+    { MTAB_XTD|MTAB_VDV, 0, "MODEL", "MODEL",
+      &tz_set_model, &tz_show_model, NULL, "Select or display SCSI tape drive model" },
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "TZ30",    &tz_set_model, NULL, NULL, "DEC TZ30 CompacTape I/II" },
+    { MTAB_XTD|MTAB_VDV, 1, NULL, "TK50Z",   &tz_set_model, NULL, NULL, "DEC TK50Z-GA CompacTape bridge" },
+    { MTAB_XTD|MTAB_VDV, 2, NULL, "TZ85",    &tz_set_model, NULL, NULL, "DEC TZ85 DLTtape III" },
+    { MTAB_XTD|MTAB_VDV, 3, NULL, "TZ86",    &tz_set_model, NULL, NULL, "DEC TZ86 DLTtape III/IIIXT" },
+    { MTAB_XTD|MTAB_VDV, 4, NULL, "TZ87",    &tz_set_model, NULL, NULL, "DEC TZ87 DLT2000" },
+    { MTAB_XTD|MTAB_VDV, 5, NULL, "TZ88",    &tz_set_model, NULL, NULL, "DEC TZ88 DLT4000 (default)" },
+    { MTAB_XTD|MTAB_VDV, 6, NULL, "TZ89",    &tz_set_model, NULL, NULL, "DEC TZ89 DLT7000" },
+    { MTAB_XTD|MTAB_VDV, 7, NULL, "DLT8000", &tz_set_model, NULL, NULL, "Quantum DLT8000" },
+    { MTAB_XTD|MTAB_VDV, 8, NULL, "SDLT220", &tz_set_model, NULL, NULL, "Quantum SuperDLT 220" },
+    { MTAB_XTD|MTAB_VDV, 9, NULL, "SDLT320", &tz_set_model, NULL, NULL, "Quantum SuperDLT 320" },
+    { MTAB_XTD|MTAB_VDV,10, NULL, "TLZ04",   &tz_set_model, NULL, NULL, "DEC TLZ04 DDS-1" },
+    { MTAB_XTD|MTAB_VDV,11, NULL, "TLZ06",   &tz_set_model, NULL, NULL, "DEC TLZ06 DDS-1 DCLZ" },
+    { MTAB_XTD|MTAB_VDV,12, NULL, "TLZ07",   &tz_set_model, NULL, NULL, "DEC TLZ07 DDS-2" },
+    { MTAB_XTD|MTAB_VDV,13, NULL, "TLZ09",   &tz_set_model, NULL, NULL, "DEC TLZ09 DDS-2" },
+    { MTAB_XTD|MTAB_VDV,14, NULL, "TLZ10",   &tz_set_model, NULL, NULL, "DEC TLZ10 DDS-3" },
+    { MTAB_XTD|MTAB_VDV,15, NULL, "DAT40",   &tz_set_model, NULL, NULL, "HP DAT40 / DDS-4" },
+    { MTAB_XTD|MTAB_VDV,16, NULL, "DAT72",   &tz_set_model, NULL, NULL, "HP DAT72" },
+    { MTAB_XTD|MTAB_VDV,17, NULL, "LTO1",    &tz_set_model, NULL, NULL, "LTO Ultrium 1" },
+    { MTAB_XTD|MTAB_VDV,18, NULL, "LTO2",    &tz_set_model, NULL, NULL, "LTO Ultrium 2" },
+    { MTAB_XTD|MTAB_VDV,19, NULL, "LTO3",    &tz_set_model, NULL, NULL, "LTO Ultrium 3" },
+    { MTAB_XTD|MTAB_VDV,20, NULL, "LTO4",    &tz_set_model, NULL, NULL, "LTO Ultrium 4" },
+    { MTAB_XTD|MTAB_VDV,21, NULL, "TSZ07",   &tz_set_model, NULL, NULL, "DEC TSZ07 9-track bridge" },
     { MTAB_XTD|MTAB_VDV, 0, "SCSI target 6 (ISP1020)", NULL,
       NULL, NULL, NULL, "Display SCSI target assignment" },
     { MTAB_XTD|MTAB_VDV, 0, "S/N=CX8800006", NULL,
@@ -79,8 +187,15 @@ static MTAB tz_mod[] = {
     { 0 }
     };
 
+static REG tz_reg[] = {
+    { DRDATA (MODEL, tz_model_idx, 5) },
+    { DRDATA (BLKLEN, tz_fixed_blk, 24) },
+    { FLDATA (COMP, tz_compress_en, 0) },
+    { NULL }
+    };
+
 DEVICE tz_dev = {
-    "TZ", tz_units, NULL, tz_mod,
+    "TZ", tz_units, tz_reg, tz_mod,
     1, 10, 31, 1, 8, 8,
     NULL, NULL, &tz_reset,
     NULL, &tz_attach, &tz_detach,
@@ -88,12 +203,54 @@ DEVICE tz_dev = {
     NULL, NULL, NULL, &sim_tape_attach_help, NULL, &tz_description
     };
 
+static void tz_build_mode_pages (uint8 *buf, uint8 pc, UNIT *u, uint32 *out_len, t_bool mode10)
+{
+const TZ_MODEL_INFO *m = &tz_models[tz_model_idx];
+uint32 pos = mode10? 8u: 4u;
+memset (buf, 0, 64);
+if (mode10) {
+    buf[3] = sim_tape_wrp (u)? 0x80u: 0x00u;
+    buf[7] = 8u;
+    }
+else {
+    buf[2] = sim_tape_wrp (u)? 0x80u: 0x00u;
+    buf[3] = 8u;
+    }
+buf[pos + 0] = m->density;
+buf[pos + 5] = (uint8) ((tz_fixed_blk >> 16) & 0xFFu);
+buf[pos + 6] = (uint8) ((tz_fixed_blk >> 8) & 0xFFu);
+buf[pos + 7] = (uint8) (tz_fixed_blk & 0xFFu);
+pos += 8u;
+if (pc == 0x0Fu || pc == 0x3Fu) {                       /* Data Compression Mode Page 0x0F */
+    buf[pos + 0] = 0x0Fu; buf[pos + 1] = 14u;
+    buf[pos + 2] = (m->compression && tz_compress_en)? 0x80u: 0x00u; /* DCE */
+    buf[pos + 3] = m->compression? 0x80u: 0x00u;        /* DDE */
+    buf[pos + 7] = m->compression? 0x10u: 0x00u;        /* DCLZ / IDRC */
+    pos += 16u;
+    }
+if (pc == 0x10u || pc == 0x3Fu) {                       /* Device Configuration Page 0x10 */
+    buf[pos + 0] = 0x10u; buf[pos + 1] = 14u;
+    buf[pos + 14] = (m->compression && tz_compress_en)? 0x01u: 0x00u;
+    pos += 16u;
+    }
+if (mode10) {
+    uint32 ml = pos - 2u;
+    buf[0] = (uint8) ((ml >> 8) & 0xFFu);
+    buf[1] = (uint8) (ml & 0xFFu);
+    }
+else {
+    buf[0] = (uint8) (pos - 1u);
+    }
+*out_len = pos;
+}
+
 void tz_exec_scsi (const uint8 *iocb, uint32 handle, uint8 lun, const uint8 *cdb,
                    uint32 (*dma_xfer)(const uint8 *, uint8 *, uint32, t_bool),
                    void (*status_cb)(uint32, uint16, uint16, uint16, uint32),
                    uint8 *sense_buf)
 {
 UNIT *u = &tz_units[0];
+const TZ_MODEL_INFO *m = &tz_models[tz_model_idx];
 static uint8 tbuf[262144];
 
 if ((tz_dev.flags & DEV_DIS) || (u->flags & UNIT_DIS) ||
@@ -143,40 +300,112 @@ switch (cdb[0]) {
         status_cb (handle, 0, 0, 0x0E00u, 0);
         break;
         }
-    case 0x12: {                                        /* INQUIRY */
-        uint32 alen = (cdb[4] < 36u)? cdb[4]: 36u;
-        memset (tbuf, 0, 36);
-        tbuf[0] = 0x01;                                 /* Sequential-access */
-        tbuf[1] = 0x80;                                 /* Removable */
-        tbuf[2] = 0x02; tbuf[3] = 0x02; tbuf[4] = 31;
-        memcpy (tbuf + 8,  "DEC     ", 8);
-        memcpy (tbuf + 16, "TZ88     (C) DEC", 16);
-        memcpy (tbuf + 32, "CD50", 4);
-        dma_xfer (iocb, tbuf, alen, TRUE);
-        status_cb (handle, 0, 0, 0x0E00u, 0);
+    case 0x12: {                                        /* INQUIRY (Standard & VPD) */
+        if (cdb[1] & 1u) {                              /* EVPD=1 */
+            uint8 pg = cdb[2];
+            uint32 alen = cdb[4];
+            memset (tbuf, 0, 64);
+            tbuf[0] = 0x01; tbuf[1] = pg;
+            if (pg == 0x00u) {
+                tbuf[3] = 2u; tbuf[4] = 0x00u; tbuf[5] = 0x80u;
+                dma_xfer (iocb, tbuf, (alen < 6u)? alen: 6u, TRUE);
+                status_cb (handle, 0, 0, 0x0E00u, 0);
+                break;
+                }
+            if (pg == 0x80u) {
+                tbuf[3] = 10u; memcpy (tbuf + 4, "CX88000006", 10);
+                dma_xfer (iocb, tbuf, (alen < 14u)? alen: 14u, TRUE);
+                status_cb (handle, 0, 0, 0x0E00u, 0);
+                break;
+                }
+            }
+        {
+            uint32 alen = (cdb[4] < 36u)? cdb[4]: 36u;
+            memset (tbuf, 0, 36);
+            tbuf[0] = 0x01;                             /* Sequential-access */
+            tbuf[1] = 0x80;                             /* Removable */
+            tbuf[2] = 0x02; tbuf[3] = 0x02; tbuf[4] = 31;
+            memcpy (tbuf + 8,  m->vendor, 8);
+            memcpy (tbuf + 16, m->product, 16);
+            memcpy (tbuf + 32, m->rev, 4);
+            dma_xfer (iocb, tbuf, alen, TRUE);
+            status_cb (handle, 0, 0, 0x0E00u, 0);
+        }
         break;
         }
     case 0x1A: {                                        /* MODE SENSE(6) */
-        uint32 alen = (cdb[4] < 12u)? cdb[4]: 12u;
-        memset (tbuf, 0, 12);
-        tbuf[0] = 11;
-        tbuf[2] = sim_tape_wrp (u)? 0x80: 0x00;
-        tbuf[3] = 8;
+        uint32 out_len = 0, alen;
+        tz_build_mode_pages (tbuf, (uint8) (cdb[2] & 0x3Fu), u, &out_len, FALSE);
+        alen = (cdb[4] < out_len)? cdb[4]: out_len;
         dma_xfer (iocb, tbuf, alen, TRUE);
         status_cb (handle, 0, 0, 0x0E00u, 0);
         break;
         }
-    case 0x15: {                                        /* MODE SELECT(6) */
-        uint32 alen = (cdb[4] < 64u)? cdb[4]: 64u;
-        if (alen > 0)
+    case 0x5A: {                                        /* MODE SENSE(10) */
+        uint32 out_len = 0, req_len = (((uint32) cdb[7]) << 8) | cdb[8], alen;
+        tz_build_mode_pages (tbuf, (uint8) (cdb[2] & 0x3Fu), u, &out_len, TRUE);
+        alen = (req_len < out_len)? req_len: out_len;
+        dma_xfer (iocb, tbuf, alen, TRUE);
+        status_cb (handle, 0, 0, 0x0E00u, 0);
+        break;
+        }
+    case 0x15:                                          /* MODE SELECT(6) */
+    case 0x55: {                                        /* MODE SELECT(10) */
+        uint32 alen = (cdb[0] == 0x15)? cdb[4]: ((((uint32) cdb[7]) << 8) | cdb[8]);
+        uint32 hdr = (cdb[0] == 0x15)? 4u: 8u;
+        uint32 bd_len;
+        if (alen > 64u) alen = 64u;
+        if (alen > 0) {
             dma_xfer (iocb, tbuf, alen, FALSE);
+            bd_len = (cdb[0] == 0x15)? tbuf[3]: ((((uint32) tbuf[6]) << 8) | tbuf[7]);
+            if (bd_len >= 8u && alen >= (hdr + 8u)) {
+                uint32 bl = (((uint32) tbuf[hdr + 5]) << 16) |
+                            (((uint32) tbuf[hdr + 6]) << 8) |
+                            tbuf[hdr + 7];
+                if (bl != 0 && bl <= 262144u) tz_fixed_blk = bl;
+                }
+            if (m->compression && alen >= (hdr + bd_len + 4u) && (tbuf[hdr + bd_len] & 0x3Fu) == 0x0Fu)
+                tz_compress_en = (tbuf[hdr + bd_len + 2] & 0x80u) != 0;
+            }
+        status_cb (handle, 0, 0, 0x0E00u, 0);
+        break;
+        }
+    case 0x34: {                                        /* READ POSITION */
+        uint32 pos = (uint32) (u->pos & 0xFFFFFFFFu);
+        uint32 alen = (cdb[4] != 0)? cdb[4]: 20u;
+        memset (tbuf, 0, 20);
+        if (sim_tape_bot (u)) tbuf[0] |= 0x80u;         /* BOP */
+        if (sim_tape_eot (u)) tbuf[0] |= 0x40u;         /* EOP */
+        tbuf[4] = (uint8) ((pos >> 24) & 0xFFu);
+        tbuf[5] = (uint8) ((pos >> 16) & 0xFFu);
+        tbuf[6] = (uint8) ((pos >> 8) & 0xFFu);
+        tbuf[7] = (uint8) (pos & 0xFFu);
+        dma_xfer (iocb, tbuf, (alen < 20u)? alen: 20u, TRUE);
+        status_cb (handle, 0, 0, 0x0E00u, 0);
+        break;
+        }
+    case 0x44: {                                        /* REPORT DENSITY SUPPORT */
+        uint32 req_len = (((uint32) cdb[7]) << 8) | cdb[8];
+        uint32 len = 56u;
+        memset (tbuf, 0, len);
+        tbuf[1] = 54u;                                  /* Available density data length */
+        tbuf[4] = m->density; tbuf[5] = m->density;
+        tbuf[6] = 0x80u | 0x40u;                        /* WrtOK | Dup */
+        tbuf[8] = 0; tbuf[9] = 52u;
+        tbuf[20] = (uint8) ((m->capac_mb >> 24) & 0xFFu);
+        tbuf[21] = (uint8) ((m->capac_mb >> 16) & 0xFFu);
+        tbuf[22] = (uint8) ((m->capac_mb >> 8) & 0xFFu);
+        tbuf[23] = (uint8) (m->capac_mb & 0xFFu);
+        memcpy (tbuf + 24, m->vendor, 8);
+        memcpy (tbuf + 32, m->product, 16);
+        dma_xfer (iocb, tbuf, (req_len < len)? req_len: len, TRUE);
         status_cb (handle, 0, 0, 0x0E00u, 0);
         break;
         }
     case 0x08: {                                        /* READ(6) */
         t_bool fixed = (cdb[1] & 1u) != 0;
         uint32 len = (((uint32) cdb[2]) << 16) | (((uint32) cdb[3]) << 8) | cdb[4];
-        uint32 req_bytes = fixed? (len * 512u): len;
+        uint32 req_bytes = fixed? (len * tz_fixed_blk): len;
         t_mtrlnt bc = 0;
         t_stat st;
         if (req_bytes > sizeof (tbuf)) req_bytes = sizeof (tbuf);
@@ -201,7 +430,7 @@ switch (cdb[0]) {
     case 0x0A: {                                        /* WRITE(6) */
         t_bool fixed = (cdb[1] & 1u) != 0;
         uint32 len = (((uint32) cdb[2]) << 16) | (((uint32) cdb[3]) << 8) | cdb[4];
-        uint32 req_bytes = fixed? (len * 512u): len;
+        uint32 req_bytes = fixed? (len * tz_fixed_blk): len;
         if (sim_tape_wrp (u)) {
             memset (sense_buf, 0, 18);
             sense_buf[0] = 0x70; sense_buf[2] = 0x07; sense_buf[7] = 10; sense_buf[12] = 0x27;
@@ -1993,51 +2222,224 @@ else kbd_push (0xFAu, FALSE);
 }
 
 /* ======================================================================
-   6. PCI VGA Framebuffer (S3 Trio64V+ 5333:8811, Bus 1, Slot 12)
+   6. Selectable PCI Graphics Controller (Bus 1, Slot 12)
+      Models:
+        - S3TRIO64   : S3 Trio64V+ (86C765, 5333:8811)
+        - S3VIRGE    : S3 ViRGE (86C325, 5333:5631)
+        - PBXGA      : DEC PBXGA-AA / ZLXp-E1 21030 TGA (1011:0004)
+        - MACH64     : ATI Mach64 CT (1002:4354)
+        - MILLENNIUM : Matrox MGA 2064W Millennium / PowerStorm 3D10 (102B:0519)
+        - 4D40T      : Digital PowerStorm 4D40T / Intense 3D (1091:0020)
    ====================================================================== */
 
-static uint8 vga_cfg[256] = {
-    0x33, 0x53, 0x11, 0x88, 0x03, 0x00, 0x00, 0x02,     /* S3 Trio64V+ */
-    0x00, 0x00, 0x00, 0x03, 0x08, 0x20, 0x00, 0x00,     /* Display VGA */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,     /* BAR0 (4MB LFB) */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x33, 0x53, 0x11, 0x88,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00
+#ifdef USE_SIM_VIDEO
+#include "sim_video.h"
+#endif
+
+typedef struct {
+    const char *cli_name;
+    uint16      vendor_id;
+    uint16      device_id;
+    uint8       rev_id;
+    uint32      class_code;                             /* <23:16>=Base, <15:8>=Sub, <7:0>=PI */
+    uint32      bar0_size;
+    uint32      bar1_size;                              /* 0 = no BAR1 */
+    uint32      fb_size;
+    const char *desc;
+    } VGA_MODEL_INFO;
+
+static const VGA_MODEL_INFO vga_models[] = {
+    { "S3TRIO64",   0x5333u, 0x8811u, 0x44u, 0x030000u, 0x00800000u, 0x00000000u, 4u * 1024u * 1024u,
+      "S3 Trio64V+ (86C765, 5333:8811, 4MB LFB)" },
+    { "S3VIRGE",    0x5333u, 0x5631u, 0x06u, 0x030000u, 0x01000000u, 0x00000000u, 4u * 1024u * 1024u,
+      "S3 ViRGE (86C325, 5333:5631, 4MB LFB)" },
+    { "PBXGA",      0x1011u, 0x0004u, 0x03u, 0x038000u, 0x02000000u, 0x00000000u, 8u * 1024u * 1024u,
+      "DEC PBXGA-AA / ZLXp-E1 21030 TGA (1011:0004, 8MB)" },
+    { "MACH64",     0x1002u, 0x4354u, 0x09u, 0x030000u, 0x01000000u, 0x00000100u, 4u * 1024u * 1024u,
+      "ATI Mach64 CT (1002:4354, 4MB + I/O BAR1)" },
+    { "MILLENNIUM", 0x102Bu, 0x0519u, 0x01u, 0x030000u, 0x00004000u, 0x00800000u, 8u * 1024u * 1024u,
+      "Matrox MGA 2064W Millennium / PowerStorm 3D10 (102B:0519, 8MB)" },
+    { "4D40T",      0x1091u, 0x0020u, 0x01u, 0x038000u, 0x01000000u, 0x00100000u, 8u * 1024u * 1024u,
+      "Digital PowerStorm 4D40T (1091:0020, 8MB 3D)" }
     };
 
-#define VGA_FB_SIZE (4u * 1024u * 1024u)
+#define VGA_MODEL_S3TRIO64      0
+#define VGA_MODEL_S3VIRGE       1
+#define VGA_MODEL_PBXGA         2
+#define VGA_MODEL_MACH64        3
+#define VGA_MODEL_MILLENNIUM    4
+#define VGA_MODEL_4D40T         5
+#define VGA_NUM_MODELS          ((uint32) (sizeof (vga_models) / sizeof (vga_models[0])))
+
+static uint32 vga_model_idx = VGA_MODEL_S3TRIO64;
+static t_bool vga_window_en = FALSE;
+#ifdef USE_SIM_VIDEO
+static VID_DISPLAY *vga_vid_disp = NULL;
+static uint32 vga_vid_buf[640u * 400u];
+#endif
+
+static uint8 vga_cfg[256];
+
+#define VGA_FB_SIZE (8u * 1024u * 1024u)
 static uint8 vga_fb[VGA_FB_SIZE];
 static uint8 vga_regs[64];
+static uint8 vga_crtc[64];
+static uint8 vga_seq[32];
+static uint8 vga_gr[16];
+static uint8 vga_attr[32];
+static uint8 vga_dac[768];
+static uint16 vga_dac_wr_idx = 0;
+static uint16 vga_dac_rd_idx = 0;
+static uint8 vga_misc_out = 0x67u;
+static uint8 vga_status_flip = 0;
+static uint32 vga_mmio_regs[256];
+
+static void vga_init_pci_cfg (void)
+{
+const VGA_MODEL_INFO *m = &vga_models[vga_model_idx];
+memset (vga_cfg, 0, sizeof (vga_cfg));
+vga_cfg[0x00] = (uint8) (m->vendor_id & 0xFFu);
+vga_cfg[0x01] = (uint8) ((m->vendor_id >> 8) & 0xFFu);
+vga_cfg[0x02] = (uint8) (m->device_id & 0xFFu);
+vga_cfg[0x03] = (uint8) ((m->device_id >> 8) & 0xFFu);
+vga_cfg[0x04] = 0x03u; vga_cfg[0x05] = 0x00u;           /* IO + Mem decode */
+vga_cfg[0x06] = 0x00u; vga_cfg[0x07] = 0x02u;           /* Medium DEVSEL */
+vga_cfg[0x08] = m->rev_id;
+vga_cfg[0x09] = (uint8) (m->class_code & 0xFFu);
+vga_cfg[0x0A] = (uint8) ((m->class_code >> 8) & 0xFFu);
+vga_cfg[0x0B] = (uint8) ((m->class_code >> 16) & 0xFFu);
+vga_cfg[0x0C] = 0x08u; vga_cfg[0x0D] = 0x20u;
+if (vga_model_idx == VGA_MODEL_MACH64)
+    vga_cfg[0x14] = 0x01u;                              /* I/O BAR1 indicator */
+vga_cfg[0x2C] = vga_cfg[0x00]; vga_cfg[0x2D] = vga_cfg[0x01];
+vga_cfg[0x2E] = vga_cfg[0x02]; vga_cfg[0x2F] = vga_cfg[0x03];
+vga_cfg[0x3D] = 0x01u;                                  /* INTA# */
+}
 
 static UNIT vga_unit = { UDATA (NULL, 0, 0) };
+extern DEVICE vga_dev;
 
 static t_stat vga_reset (DEVICE *dptr)
 {
+uint32 i;
 (void) dptr;
+vga_init_pci_cfg ();
 memset (vga_regs, 0, sizeof (vga_regs));
+memset (vga_crtc, 0, sizeof (vga_crtc));
+memset (vga_seq, 0, sizeof (vga_seq));
+memset (vga_gr, 0, sizeof (vga_gr));
+memset (vga_attr, 0, sizeof (vga_attr));
+memset (vga_mmio_regs, 0, sizeof (vga_mmio_regs));
+vga_misc_out = 0x67u;
+vga_dac_wr_idx = 0;
+vga_dac_rd_idx = 0;
+vga_status_flip = 0;
+/* Populate S3 Trio64/ViRGE Chip ID CRTC registers 0x2D..0x30 */
+vga_crtc[0x2D] = vga_cfg[0x01];
+vga_crtc[0x2E] = vga_cfg[0x02];
+vga_crtc[0x2F] = vga_cfg[0x03];
+vga_crtc[0x30] = (vga_model_idx == VGA_MODEL_S3VIRGE)? 0xE1u: 0xE1u;
+for (i = 0; i < 256u; i++) {
+    vga_dac[i * 3u + 0] = (uint8) (i >> 2);
+    vga_dac[i * 3u + 1] = (uint8) (i >> 2);
+    vga_dac[i * 3u + 2] = (uint8) (i >> 2);
+    }
+#ifdef USE_SIM_VIDEO
+if (vga_window_en && !(vga_dev.flags & DEV_DIS) && vga_vid_disp == NULL) {
+    if (vid_open_window (&vga_vid_disp, dptr, "Miata Graphics", 640, 400, 0) != SCPE_OK)
+        vga_vid_disp = NULL;
+    }
+if ((!vga_window_en || (vga_dev.flags & DEV_DIS)) && vga_vid_disp != NULL) {
+    vid_close_window (vga_vid_disp);
+    vga_vid_disp = NULL;
+    }
+#endif
+return SCPE_OK;
+}
+
+static t_stat vga_set_model (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+uint32 i;
+(void) uptr; (void) desc;
+if (cptr != NULL && *cptr != 0) {
+    for (i = 0; i < VGA_NUM_MODELS; i++) {
+        if (strcmp (cptr, vga_models[i].cli_name) == 0) {
+            vga_model_idx = i;
+            vga_init_pci_cfg ();
+            return SCPE_OK;
+            }
+        }
+    return SCPE_ARG;
+    }
+if (val >= 0 && (uint32) val < VGA_NUM_MODELS) {
+    vga_model_idx = (uint32) val;
+    vga_init_pci_cfg ();
+    return SCPE_OK;
+    }
+return SCPE_ARG;
+}
+
+static t_stat vga_show_model (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+const VGA_MODEL_INFO *m = &vga_models[vga_model_idx];
+(void) uptr; (void) val; (void) desc;
+fprintf (st, "%s (%s)", m->cli_name, m->desc);
+return SCPE_OK;
+}
+
+static t_stat vga_set_display (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+(void) uptr; (void) cptr; (void) desc;
+vga_window_en = (val != 0);
+return vga_reset (&vga_dev);
+}
+
+static t_stat vga_show_display (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+(void) uptr; (void) val; (void) desc;
+#ifdef USE_SIM_VIDEO
+fprintf (st, "%s (SDL2 available)", vga_window_en? "WINDOW": "HEADLESS");
+#else
+fprintf (st, "HEADLESS (compiled without USE_SIM_VIDEO)");
+#endif
 return SCPE_OK;
 }
 
 static const char *vga_description (DEVICE *dptr)
 {
 (void) dptr;
-return "S3 Trio64V+ (86C765) PCI SVGA controller with 4MB framebuffer (5333:8811, PCI1 slot 12)";
+return "Selectable PCI Graphics (S3 Trio64/ViRGE/PBXGA-AA/ATI Mach64/Matrox Millennium/PowerStorm 4D40T, PCI1 slot 12)";
 }
 
 static MTAB vga_mod[] = {
-    { MTAB_XTD|MTAB_VDV, 0, "S3 Trio64V+ PCI VGA (5333:8811)", NULL,
-      NULL, NULL, NULL, "Display VGA adapter model" },
-    { MTAB_XTD|MTAB_VDV, 0, "4MB LFB, PCI1 slot 12", NULL,
-      NULL, NULL, NULL, "Display VGA memory and PCI slot" },
-    { MTAB_XTD|MTAB_VDV, 0, "S/N=S3T64V-8811", NULL,
-      NULL, NULL, NULL, "Display VGA adapter serial number" },
+    { MTAB_XTD|MTAB_VDV, 0, "MODEL", "MODEL",
+      &vga_set_model, &vga_show_model, NULL, "Select or display PCI graphics model" },
+    { MTAB_XTD|MTAB_VDV, VGA_MODEL_S3TRIO64,   NULL, "S3TRIO64",   &vga_set_model, NULL, NULL, "S3 Trio64V+ (5333:8811)" },
+    { MTAB_XTD|MTAB_VDV, VGA_MODEL_S3VIRGE,    NULL, "S3VIRGE",    &vga_set_model, NULL, NULL, "S3 ViRGE (5333:5631)" },
+    { MTAB_XTD|MTAB_VDV, VGA_MODEL_PBXGA,      NULL, "PBXGA",      &vga_set_model, NULL, NULL, "DEC PBXGA-AA / ZLXp-E1 TGA (1011:0004)" },
+    { MTAB_XTD|MTAB_VDV, VGA_MODEL_MACH64,     NULL, "MACH64",     &vga_set_model, NULL, NULL, "ATI Mach64 CT (1002:4354)" },
+    { MTAB_XTD|MTAB_VDV, VGA_MODEL_MILLENNIUM, NULL, "MILLENNIUM", &vga_set_model, NULL, NULL, "Matrox Millennium 2064W / PowerStorm 3D10 (102B:0519)" },
+    { MTAB_XTD|MTAB_VDV, VGA_MODEL_4D40T,      NULL, "4D40T",      &vga_set_model, NULL, NULL, "Digital PowerStorm 4D40T (1091:0020)" },
+    { MTAB_XTD|MTAB_VDV, 0, "DISPLAY", NULL,
+      NULL, &vga_show_display, NULL, "Show video window status" },
+    { MTAB_XTD|MTAB_VDV, 1, NULL, "WINDOW",
+      &vga_set_display, NULL, NULL, "Enable SDL2 display window via sim_video" },
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "HEADLESS",
+      &vga_set_display, NULL, NULL, "Use headless framebuffer (no GUI window)" },
+    { MTAB_XTD|MTAB_VDV, 0, "PCI1 slot 12 (up to 8MB VRAM)", NULL,
+      NULL, NULL, NULL, "Display PCI location and VRAM" },
     { 0 }
     };
 
+static REG vga_reg[] = {
+    { DRDATA (MODEL, vga_model_idx, 4) },
+    { FLDATA (WINDOW, vga_window_en, 0) },
+    { HRDATA (MISC, vga_misc_out, 8) },
+    { NULL }
+    };
+
 DEVICE vga_dev = {
-    "VGA", &vga_unit, NULL, vga_mod,
+    "VGA", &vga_unit, vga_reg, vga_mod,
     1, 16, 8, 1, 16, 8,
     NULL, NULL, &vga_reset,
     NULL, NULL, NULL,
@@ -2055,6 +2457,40 @@ static t_bool kbd_is_enabled (void)
 if (kbd_unit.flags & UNIT_DIS)
     return FALSE;
 return !(kbd_dev.flags & DEV_DIS) || alpha_vga_enabled ();
+}
+
+static void vga_sync_window (void)
+{
+#ifdef USE_SIM_VIDEO
+if (vga_window_en && vga_vid_disp != NULL) {
+    uint32 x, y;
+    for (y = 0; y < 400u; y++) {
+        for (x = 0; x < 640u; x++) {
+            uint8 pix = vga_fb[y * 640u + x];
+            uint32 r = ((uint32) vga_dac[pix * 3u + 0] << 2) & 0xFFu;
+            uint32 g = ((uint32) vga_dac[pix * 3u + 1] << 2) & 0xFFu;
+            uint32 b = ((uint32) vga_dac[pix * 3u + 2] << 2) & 0xFFu;
+            vga_vid_buf[y * 640u + x] = (r << 16) | (g << 8) | b;
+            }
+        }
+    vid_draw_window (vga_vid_disp, 0, 0, 640, 400, vga_vid_buf);
+    vid_refresh_window (vga_vid_disp);
+    }
+#endif
+}
+
+static uint32 vga_read_bar (uint32 off)
+{
+return ((uint32) vga_cfg[off]) | ((uint32) vga_cfg[off + 1u] << 8) |
+       ((uint32) vga_cfg[off + 2u] << 16) | ((uint32) vga_cfg[off + 3u] << 24);
+}
+
+static void vga_write_bar (uint32 off, uint32 val)
+{
+vga_cfg[off + 0u] = (uint8) (val & 0xFFu);
+vga_cfg[off + 1u] = (uint8) ((val >> 8) & 0xFFu);
+vga_cfg[off + 2u] = (uint8) ((val >> 16) & 0xFFu);
+vga_cfg[off + 3u] = (uint8) ((val >> 24) & 0xFFu);
 }
 
 uint32 vga_pci_cfg_rd (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 lnt, t_bool *hit)
@@ -2078,6 +2514,7 @@ if (!alpha_vga_enabled () ||
 
 void vga_pci_cfg_wr (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 val, uint32 lnt, t_bool *hit)
 {
+const VGA_MODEL_INFO *m = &vga_models[vga_model_idx];
 *hit = FALSE;
 if (!alpha_vga_enabled () ||
     bus != 1 || slot != 12 || func != 0)
@@ -2086,12 +2523,23 @@ if (!alpha_vga_enabled () ||
 {
     uint32 r = reg & 0xFFu;
     if (r == 0x10u && lnt == L_LONG) {
-        uint32 b = (val == 0xFFFFFFFFu)? 0xFFC00000u: (val & ~0x3FFFFFu);
-        vga_cfg[0x10] = (uint8) (b & 0xFFu);
-        vga_cfg[0x11] = (uint8) ((b >> 8) & 0xFFu);
-        vga_cfg[0x12] = (uint8) ((b >> 16) & 0xFFu);
-        vga_cfg[0x13] = (uint8) ((b >> 24) & 0xFFu);
+        uint32 mask = ~(m->bar0_size - 1u);
+        uint32 b = (val == 0xFFFFFFFFu)? mask: (val & mask);
+        vga_write_bar (0x10u, b);
         return;
+        }
+    if (r == 0x14u && lnt == L_LONG) {
+        if (m->bar1_size == 0) {
+            vga_write_bar (0x14u, 0);
+            return;
+            }
+        {
+            uint32 is_io = (vga_model_idx == VGA_MODEL_MACH64)? 1u: 0u;
+            uint32 mask = ~(m->bar1_size - 1u);
+            uint32 b = (val == 0xFFFFFFFFu)? (mask | is_io): ((val & mask) | is_io);
+            vga_write_bar (0x14u, b);
+            return;
+        }
         }
     alpha_pci_cfg_wr_bytes (vga_cfg, r, val, lnt, 0x30u, 0x33u);
 }
@@ -2104,41 +2552,148 @@ uint32 p = port & 0xFFFFu;
 (void) lnt;
 if (!alpha_vga_enabled ())
     return 0xFFFFFFFFu;
+if (vga_model_idx == VGA_MODEL_MACH64 && (vga_cfg[0x04] & 1u)) {
+    uint32 bar1 = vga_read_bar (0x14u) & ~0xFFu;
+    if (bar1 != 0 && (p & ~0xFFu) == bar1) {
+        *hit = TRUE;
+        if ((p & 0xFCu) == 0xE0u) return 0x00004354u;  /* CONFIG_CHIP_ID (Mach64 CT) */
+        return vga_mmio_regs[(p >> 2) & 0xFFu];
+        }
+    }
 if (p < 0x3B0u || p > 0x3DFu)
     return 0xFFFFFFFFu;
 *hit = TRUE;
-if (p == 0x3DAu) return 0x09u;
+if (p == 0x3CCu) return vga_misc_out;
+if (p == 0x3DAu || p == 0x3BAu) {
+    vga_status_flip ^= 0x09u;                           /* Toggle VBlank & Display Enable */
+    return vga_status_flip;
+    }
+if (p == 0x3C5u) return vga_seq[vga_regs[0x3C4u - 0x3B0u] & 0x1Fu];
+if (p == 0x3CFu) return vga_gr[vga_regs[0x3CEu - 0x3B0u] & 0x0Fu];
+if (p == 0x3D5u || p == 0x3B5u) {
+    uint8 idx = vga_regs[p - 1u - 0x3B0u] & 0x3Fu;
+    return vga_crtc[idx];
+    }
+if (p == 0x3C9u) {
+    uint8 v = vga_dac[vga_dac_rd_idx % 768u];
+    vga_dac_rd_idx++;
+    return v;
+    }
 return vga_regs[p - 0x3B0u];
 }
 
 void vga_pci_io_wr (uint32 port, uint32 val, uint32 lnt, t_bool *hit)
 {
 uint32 p = port & 0xFFFFu;
+uint8 b = (uint8) (val & 0xFFu);
 *hit = FALSE;
 (void) lnt;
 if (!alpha_vga_enabled ())
     return;
+if (vga_model_idx == VGA_MODEL_MACH64 && (vga_cfg[0x04] & 1u)) {
+    uint32 bar1 = vga_read_bar (0x14u) & ~0xFFu;
+    if (bar1 != 0 && (p & ~0xFFu) == bar1) {
+        *hit = TRUE;
+        vga_mmio_regs[(p >> 2) & 0xFFu] = val;
+        return;
+        }
+    }
 if (p < 0x3B0u || p > 0x3DFu)
     return;
 *hit = TRUE;
-vga_regs[p - 0x3B0u] = (uint8) (val & 0xFFu);
+vga_regs[p - 0x3B0u] = b;
+if (p == 0x3C2u) vga_misc_out = b;
+else if (p == 0x3C5u) vga_seq[vga_regs[0x3C4u - 0x3B0u] & 0x1Fu] = b;
+else if (p == 0x3CFu) vga_gr[vga_regs[0x3CEu - 0x3B0u] & 0x0Fu] = b;
+else if (p == 0x3D5u || p == 0x3B5u) {
+    uint8 idx = vga_regs[p - 1u - 0x3B0u] & 0x3Fu;
+    if (idx < 0x2Du || idx > 0x30u) vga_crtc[idx] = b;  /* Keep S3 ChipID RO */
+    }
+else if (p == 0x3C7u) vga_dac_rd_idx = (uint16) (b * 3u);
+else if (p == 0x3C8u) vga_dac_wr_idx = (uint16) (b * 3u);
+else if (p == 0x3C9u) {
+    vga_dac[vga_dac_wr_idx % 768u] = b;
+    vga_dac_wr_idx++;
+    }
+}
+
+static t_bool vga_decode_mem (uint32 addr, uint32 *fb_off, t_bool *is_mmio, uint32 *mmio_reg)
+{
+const VGA_MODEL_INFO *m = &vga_models[vga_model_idx];
+uint32 bar0 = vga_read_bar (0x10u) & ~0xFFu;
+uint32 bar1 = vga_read_bar (0x14u) & ~0xFFu;
+*is_mmio = FALSE;
+*fb_off = 0;
+*mmio_reg = 0;
+
+if (addr >= 0xA0000u && addr < 0xC0000u) {
+    *fb_off = addr - 0xA0000u;
+    return TRUE;
+    }
+if (!(vga_cfg[0x04] & 2u))
+    return FALSE;
+
+if (vga_model_idx == VGA_MODEL_MILLENNIUM) {
+    if (bar0 != 0 && addr >= bar0 && addr < (bar0 + m->bar0_size)) {
+        *is_mmio = TRUE;
+        *mmio_reg = addr - bar0;
+        return TRUE;
+        }
+    if (bar1 != 0 && addr >= bar1 && addr < (bar1 + m->fb_size)) {
+        *fb_off = addr - bar1;
+        return TRUE;
+        }
+    return FALSE;
+    }
+if (vga_model_idx == VGA_MODEL_4D40T && bar1 != 0 &&
+    addr >= bar1 && addr < (bar1 + m->bar1_size)) {
+    *is_mmio = TRUE;
+    *mmio_reg = addr - bar1;
+    return TRUE;
+    }
+if (bar0 != 0 && addr >= bar0 && addr < (bar0 + m->bar0_size)) {
+    uint32 rel = addr - bar0;
+    /* DEC 21030 TGA (PBXGA-AA) places ASIC registers at +0x100000..+0x1FFFFF, LFB at +0x200000 */
+    if (vga_model_idx == VGA_MODEL_PBXGA && rel >= 0x100000u && rel < 0x200000u) {
+        *is_mmio = TRUE;
+        *mmio_reg = rel - 0x100000u;
+        return TRUE;
+        }
+    /* ATI Mach64 places MMIO registers at end of aperture (+0x7FFC00 / +0xFFFC00) */
+    if (vga_model_idx == VGA_MODEL_MACH64 && (rel & 0x00FFFC00u) == 0x00FFFC00u) {
+        *is_mmio = TRUE;
+        *mmio_reg = rel & 0x3FFu;
+        return TRUE;
+        }
+    if (rel < m->fb_size) {
+        *fb_off = rel;
+        return TRUE;
+        }
+    }
+return FALSE;
 }
 
 uint32 vga_pci_mem_rd (uint32 addr, uint32 lnt, t_bool *hit)
 {
-uint32 bar0 = ((uint32) vga_cfg[0x10]) | ((uint32) vga_cfg[0x11] << 8) |
-              ((uint32) vga_cfg[0x12] << 16) | ((uint32) vga_cfg[0x13] << 24);
-uint32 off = 0;
+uint32 off = 0, mreg = 0;
+t_bool is_mmio = FALSE;
 *hit = FALSE;
 if (!alpha_vga_enabled ())
     return 0xFFFFFFFFu;
-if ((vga_cfg[0x04] & 2u) && bar0 != 0 && addr >= bar0 && addr < (bar0 + VGA_FB_SIZE))
-    off = addr - bar0;
-else if (addr >= 0xA0000u && addr < 0xC0000u)
-    off = addr - 0xA0000u;
-else
+if (!vga_decode_mem (addr, &off, &is_mmio, &mreg))
     return 0xFFFFFFFFu;
 *hit = TRUE;
+if (is_mmio) {
+    if (vga_model_idx == VGA_MODEL_MILLENNIUM && (mreg == 0x1E10u || mreg == 0x1E14u))
+        return (mreg == 0x1E10u)? 0x000000FFu: 0x00000000u; /* MGA FIFOSTATUS=empty, STATUS=idle */
+    if (vga_model_idx == VGA_MODEL_PBXGA && mreg == 0x0050u)
+        return 0x00000000u;                             /* TGA Deep: 8bpp packed */
+    if (vga_model_idx == VGA_MODEL_MACH64 && (mreg & 0x3FCu) == 0x3E0u)
+        return 0x00004354u;                             /* Mach64 CONFIG_CHIP_ID */
+    if (vga_model_idx == VGA_MODEL_4D40T && mreg == 0x0000u)
+        return 0x10910020u;                             /* PowerStorm 4D40T Board ID */
+    return vga_mmio_regs[(mreg >> 2) & 0xFFu];
+    }
 {
     uint32 v = vga_fb[off];
     if (lnt >= L_WORD && (off + 1u) < VGA_FB_SIZE) v |= ((uint32) vga_fb[off + 1u]) << 8;
@@ -2152,23 +2707,24 @@ else
 
 void vga_pci_mem_wr (uint32 addr, uint32 val, uint32 lnt, t_bool *hit)
 {
-uint32 bar0 = ((uint32) vga_cfg[0x10]) | ((uint32) vga_cfg[0x11] << 8) |
-              ((uint32) vga_cfg[0x12] << 16) | ((uint32) vga_cfg[0x13] << 24);
-uint32 off = 0;
+uint32 off = 0, mreg = 0;
+t_bool is_mmio = FALSE;
 *hit = FALSE;
 if (!alpha_vga_enabled ())
     return;
-if ((vga_cfg[0x04] & 2u) && bar0 != 0 && addr >= bar0 && addr < (bar0 + VGA_FB_SIZE))
-    off = addr - bar0;
-else if (addr >= 0xA0000u && addr < 0xC0000u)
-    off = addr - 0xA0000u;
-else
+if (!vga_decode_mem (addr, &off, &is_mmio, &mreg))
     return;
 *hit = TRUE;
+if (is_mmio) {
+    vga_mmio_regs[(mreg >> 2) & 0xFFu] = val;
+    return;
+    }
 vga_fb[off] = (uint8) (val & 0xFFu);
 if (lnt >= L_WORD && (off + 1u) < VGA_FB_SIZE) vga_fb[off + 1u] = (uint8) ((val >> 8) & 0xFFu);
 if (lnt >= L_LONG && (off + 3u) < VGA_FB_SIZE) {
     vga_fb[off + 2u] = (uint8) ((val >> 16) & 0xFFu);
     vga_fb[off + 3u] = (uint8) ((val >> 24) & 0xFFu);
     }
+if ((off & 0xFFFu) == 0u)
+    vga_sync_window ();
 }
