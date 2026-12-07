@@ -776,11 +776,12 @@ _srm_crb_dispatch_inner:
 
 60: ; CCB_GET_ENV(r17=env_id, r18=buf_va, r19=maxlen)
     MOV     r17, r2
-    LI      s0, 0xFFFFFC0000000000 | env_str_bootdev
+    LI      s0, 0xFFFFFC0000000000 | env_str_bootdev_name
     CMPEQ   r2, ENV_BOOT_DEV, r3
     BNE     r3, 61f
     CMPEQ   r2, ENV_BOOTDEF_DEV, r3
     BNE     r3, 61f
+    LI      s0, 0xFFFFFC0000000000 | env_str_booted_dev
     CMPEQ   r2, ENV_BOOTED_DEV, r3
     BNE     r3, 61f
     LI      s0, 0xFFFFFC0000000000 | env_str_console
@@ -791,7 +792,8 @@ _srm_crb_dispatch_inner:
     BNE     r3, 61f
     CMPEQ   r2, ENV_BOOTED_OSFLAGS, r3
     BNE     r3, 61f
-    LI      s0, 0xFFFFFC0000000000 | env_str_empty
+    LI      v0, 0x8000000000000000      ; Unknown env_id -> error
+    BR      r31, 99f
 61:
     MOV     r18, s1                     ; dst
     MOV     r19, s2                     ; maxlen
@@ -855,8 +857,10 @@ str_badbb:
     .asciz "Invalid SRM bootblock checksum\r\n"
 str_bootfail:
     .asciz "SCSI boot read error\r\n"
-env_str_bootdev:
-    .asciz "SCSI 0 8 0 4 0 0 0"
+env_str_bootdev_name:
+    .asciz "dka400.4.0.1008.0"
+env_str_booted_dev:
+    .asciz "SCSI 0 1008 0 4 400 0 0"
 env_str_console:
     .asciz "0"
 env_str_flags:

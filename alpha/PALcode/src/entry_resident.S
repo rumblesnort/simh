@@ -590,10 +590,12 @@ srm_build_hwrpb:
     ; --- ISACFG Table at 0x2A00 (HWRPB_CONFIG_OFF = 0x0A00) ---
     ; Header (0x20 bytes): +0x10 = num_entries (3)
     ; Each entry is 0xC8 bytes: +0x00=en0(1), +0x08=slot, +0x10=dev,
-    ; +0x20=irq0, +0x50=iobase0, +0x58=iolen0, +0x90=en1(1), +0xB8=handle
+    ; +0x20=irq0, +0x28=irq1(unused=bit63), +0x50=iobase0, +0x58=iolen0,
+    ; +0x60..+0x78=io1/io2(unused=bit63), +0x90=en1(1), +0xB8=handle
     LI      r3, HWRPB_PA + 0x0A00
     MOV     3, r2
     HW_ST/VL r2, 0x010(r3)              ; num_entries = 3
+    LI      r5, 0x8000000000000000      ; ISA_NOT_USED (bit 63)
     ; Entry 0: COM1 (0x3F8, len 8, IRQ 4)
     ADDQ    r3, 0x020, r4
     MOV     1, r2
@@ -601,10 +603,13 @@ srm_build_hwrpb:
     HW_ST/VL r2, 0x090(r4)
     MOV     4, r2
     HW_ST/VQ r2, 0x020(r4)              ; irq0 = 4
+    HW_ST/VQ r5, 0x028(r4)              ; irq1 = unused
     LI      r2, 0x3F8
     HW_ST/VQ r2, 0x050(r4)              ; iobase0 = 0x3F8
     MOV     8, r2
     HW_ST/VQ r2, 0x058(r4)              ; iolen0 = 8
+    HW_ST/VQ r5, 0x068(r4)              ; iolen1 = unused
+    HW_ST/VQ r5, 0x078(r4)              ; iolen2 = unused
     LI      r2, 0x00000000314D4F43      ; "COM1\0"
     HW_ST/VQ r2, 0x0B8(r4)
     ; Entry 1: COM2 (0x2F8, len 8, IRQ 3)
@@ -615,10 +620,13 @@ srm_build_hwrpb:
     HW_ST/VL r2, 0x090(r4)
     MOV     3, r2
     HW_ST/VQ r2, 0x020(r4)              ; irq0 = 3
+    HW_ST/VQ r5, 0x028(r4)              ; irq1 = unused
     LI      r2, 0x2F8
     HW_ST/VQ r2, 0x050(r4)              ; iobase0 = 0x2F8
     MOV     8, r2
     HW_ST/VQ r2, 0x058(r4)              ; iolen0 = 8
+    HW_ST/VQ r5, 0x068(r4)              ; iolen1 = unused
+    HW_ST/VQ r5, 0x078(r4)              ; iolen2 = unused
     LI      r2, 0x00000000324D4F43      ; "COM2\0"
     HW_ST/VQ r2, 0x0B8(r4)
     ; Entry 2: LPT1 (0x378, len 4, IRQ 7)
@@ -631,10 +639,13 @@ srm_build_hwrpb:
     HW_ST/VL r2, 0x090(r4)
     MOV     7, r2
     HW_ST/VQ r2, 0x020(r4)              ; irq0 = 7
+    HW_ST/VQ r5, 0x028(r4)              ; irq1 = unused
     LI      r2, 0x378
     HW_ST/VQ r2, 0x050(r4)              ; iobase0 = 0x378
     MOV     4, r2
     HW_ST/VQ r2, 0x058(r4)              ; iolen0 = 4
+    HW_ST/VQ r5, 0x068(r4)              ; iolen1 = unused
+    HW_ST/VQ r5, 0x078(r4)              ; iolen2 = unused
     LI      r2, 0x000000003154504C      ; "LPT1\0"
     HW_ST/VQ r2, 0x0B8(r4)
 
