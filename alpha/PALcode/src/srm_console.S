@@ -653,7 +653,7 @@ _srm_crb_dispatch_inner:
     CMPEQ   r1, CCB_RESET_TERM, r2
     BNE     r2, 40f
     CMPEQ   r1, CCB_SET_TERM_INT, r2
-    BNE     r2, 40f
+    BNE     r2, 46f
     CMPEQ   r1, CCB_SET_TERM_CTL, r2
     BNE     r2, 40f
     CMPEQ   r1, CCB_PROCESS_KEY, r2
@@ -708,6 +708,55 @@ _srm_crb_dispatch_inner:
     BR      r31, 99f
 
 40: ; CCB_CLOSE / ENV mutators -> 0
+    MOV     0, v0
+    BR      r31, 99f
+
+46: ; CCB_SET_TERM_INT(r17=unit, r18=mask): [AARM3] Part III Sec. 26.2.1
+    ; Bits <1:0> = TX interrupt control (00=disable, 01/10=enable, 11=no-change) -> UART_IER bit 1 (ETBEI)
+    ; Bits <9:8> = RX interrupt control (00=disable, 01/10=enable, 11=no-change) -> UART_IER bit 0 (ERBFI)
+    ; APB.EXE calls with mask=0x0000 (disable); OpenVMS OPDRIVER calls with mask=0x0202 (enable TX+RX)
+    ; and expects real COM1 ISA IRQ 4 -> Pyxis bit 7 -> SCB 0x840.
+    LI      r2, 0xFFFFFC0000000000 | PYXIS_BWX_IO_BASE + COM1_BASE_PORT
+    LDBU    r3, UART_IER(r2)
+    ; Decode TX mode (r18<1:0>)
+    AND     r18, 3, r4
+    BEQ     r4, 461f                    ; 00 -> disable TX
+    CMPEQ   r4, 3, r5
+    BNE     r5, 462f                    ; 11 -> no change
+    BIS     r3, 2, r3                   ; 01/10 -> enable TX (ETBEI)
+    BR      r31, 462f
+461:
+    BIC     r3, 2, r3
+462:
+    ; Decode RX mode (r18<9:8>)
+    SRL     r18, 8, r4
+    AND     r4, 3, r4
+    BEQ     r4, 463f                    ; 00 -> disable RX
+    CMPEQ   r4, 3, r5
+    BNE     r5, 464f                    ; 11 -> no change
+    BIS     r3, 1, r3                   ; 01/10 -> enable RX (ERBFI)
+    BR      r31, 464f
+463:
+    BIC     r3, 1, r3
+464:
+    STB     r3, UART_IER(r2)
+    ; Update 8259A Master PIC IMR (port 0x21, IRQ 4 = bit 4 = 0x10)
+    LI      r4, 0xFFFFFC0000000000 | PYXIS_BWX_IO_BASE + 0x21
+    LDBU    r5, 0(r4)
+    BEQ     r3, 465f
+    BIC     r5, 0x10, r5                ; Unmask ISA IRQ 4 (COM1)
+    STB     r5, 0(r4)
+    ; Ensure Pyxis ISA PIC interrupt bit 7 (0x80) is unmasked in PYXIS_INT_MASK
+    LI      r4, 0xFFFFFC0000000000 | PYXIS_INT_BASE
+    LDQ     r5, PYXIS_INT_MASK(r4)
+    BIS     r5, 0x80, r5
+    STQ     r5, PYXIS_INT_MASK(r4)
+    BR      r31, 466f
+465:
+    BIS     r5, 0x10, r5                ; Mask ISA IRQ 4 (COM1)
+    STB     r5, 0(r4)
+466:
+    MB
     MOV     0, v0
     BR      r31, 99f
 

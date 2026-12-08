@@ -918,7 +918,9 @@ switch (fnc) {
         ev5_isr = ev5_isr & ~(val & HWINT_CLR_W1C);
         if (val & 0x78000000ULL) {
             if (int_req[2] != 0)
-                sim_rtcn_tick_ack (50, TMR_CLK);
+                /* Allow >=2000 instructions between catchup ticks so OSF/1 & VMS 1024Hz
+                 * clock handlers cannot starve guest progress when catching up. */
+                sim_rtcn_tick_ack (2000, TMR_CLK);
             int_req[2] = 0;
             }
         if (val & 0x100000000ULL) ev5_mchk = 0;

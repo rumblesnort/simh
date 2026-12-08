@@ -1878,7 +1878,9 @@ else if (idx == 0x0C) {
     rtc_ram[0x0C] = 0;
     int_req[2] &= ~1u;
     isa_set_irq (8, FALSE);
-    sim_rtcn_tick_ack (50, TMR_CLK);
+    /* Allow >=2000 instructions between catchup ticks so 1024Hz OpenVMS
+     * EXE$HWCLKINT (~300 Alpha instructions) cannot starve guest progress. */
+    sim_rtcn_tick_ack (2000, TMR_CLK);
     }
 else if (idx == 0x0D) {
     val = 0x80;                                         /* VRT = 1 (DS1287/MC146818 valid RAM & time) */

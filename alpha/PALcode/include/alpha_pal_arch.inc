@@ -187,6 +187,8 @@
 .equ SCB_CLOCK,         0x600
 .equ SCB_IPIR,          0x610
 .equ SCB_MCHK,          0x670
+.equ SCB_CON_RX,        0x680           ; Console Terminal Receive Interrupt
+.equ SCB_CON_TX,        0x690           ; Console Terminal Transmit Interrupt
 .equ SCB_IO,            0x800
 
 ; -----------------------------------------------------------------------------
