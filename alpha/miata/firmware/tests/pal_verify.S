@@ -416,8 +416,10 @@ vms_cont:
     STQ     r2, SCB_MCHK(r1)
     LI      r2, test_vms_tnv
     STQ     r2, SCB_TNV(r1)
+    STQ     r2, SCB_ACV(r1)
     LI      r2, 0x7777
     STQ     r2, SCB_TNV + 8(r1)
+    STQ     r2, SCB_ACV + 8(r1)
     LI      r2, test_vms_pci_intr
     STQ     r2, 0x9C0(r1)               ; Miata ISP1020 PCI IRQ vector 0x9C0
     LI      r2, test_vms_sisr3

@@ -328,6 +328,7 @@ vms_rei_handler:
 vms_iaccv_handler:
     HW_MFPR r9, EV5_EXC_ADDR
     BIC     r9, 3, r9                   ; r4_arg = faulting VA
+    HW_MTPR r9, EV5_ITB_IS              ; invalidate stale ITB entry
     LI      r10, -1                     ; r5_arg = -1 (I-stream MMF)
     LDA     r8, SCB_ACV(r31)
     BR      r31, vms_post_scb_fault_same_ipl
@@ -470,26 +471,26 @@ vms_itbm_handler:
     CMPEQ   r9, 2, r10
     BNE     r10, 8f
     HW_MFPR r11, PT_VMS_PTBR
-    BEQ     r11, 9f
+    BEQ     r11, 11f
     SLL     r8, 21, r9
     SRL     r9, 54, r9
     S8ADDQ  r9, r11, r10
     HW_LD/VQ r12, 0(r10)
-    BLBC    r12, 9f
+    BLBC    r12, 7f
     SRL     r12, 32, r12
     SLL     r12, 13, r11
     SLL     r8, 31, r9
     SRL     r9, 54, r9
     S8ADDQ  r9, r11, r10
     HW_LD/VQ r12, 0(r10)
-    BLBC    r12, 9f
+    BLBC    r12, 7f
     SRL     r12, 32, r12
     SLL     r12, 13, r11
     SLL     r8, 41, r9
     SRL     r9, 54, r9
     S8ADDQ  r9, r11, r10
     HW_LD/VQ r12, 0(r10)
-    BLBC    r12, 9f
+    BLBC    r12, 6f
     AND     r12, 8, r9                  ; Check PTE_FOE (bit 3)
     BNE     r9, 10f
     HW_MTPR r8, EV5_ITB_TAG
@@ -504,10 +505,28 @@ vms_itbm_handler:
     HW_MTPR r8, EV5_ITB_TAG
     HW_MTPR r12, EV5_ITB_PTE
     HW_REI
+7:  ; L1/L2 PTE invalid: ACV if KRE==0, TNV if KRE==1 ([AARM3] Part II-A Sec. 3.8)
+    SRL     r12, 8, r11
+    AND     r11, 1, r11
+    BEQ     r11, 11f
+    BR      r31, 9f
+6:  ; L3 PTE invalid: ACV if mode read-enable==0, TNV if ==1
+    HW_MFPR r9, PT_PS
+    SRL     r9, 3, r9
+    AND     r9, 3, r9
+    ADDQ    r9, 8, r9
+    SRL     r12, r9, r11
+    AND     r11, 1, r11
+    BEQ     r11, 11f
 9:
     MOV     r8, r9
     LI      r10, -1
     LDA     r8, SCB_TNV(r31)
+    BR      r31, vms_post_scb_fault_same_ipl
+11:
+    MOV     r8, r9
+    LI      r10, -1
+    LDA     r8, SCB_ACV(r31)
     BR      r31, vms_post_scb_fault_same_ipl
 10:
     MOV     r8, r9
@@ -522,26 +541,26 @@ vms_dtbm_handler:
     CMPEQ   r9, 2, r10
     BNE     r10, 8f
     HW_MFPR r11, PT_VMS_PTBR
-    BEQ     r11, 9f
+    BEQ     r11, 11f
     SLL     r8, 21, r9
     SRL     r9, 54, r9
     S8ADDQ  r9, r11, r10
     HW_LD/VQ r12, 0(r10)
-    BLBC    r12, 9f
+    BLBC    r12, 7f
     SRL     r12, 32, r12
     SLL     r12, 13, r11
     SLL     r8, 31, r9
     SRL     r9, 54, r9
     S8ADDQ  r9, r11, r10
     HW_LD/VQ r12, 0(r10)
-    BLBC    r12, 9f
+    BLBC    r12, 7f
     SRL     r12, 32, r12
     SLL     r12, 13, r11
     SLL     r8, 41, r9
     SRL     r9, 54, r9
     S8ADDQ  r9, r11, r10
     HW_LD/VQ r12, 0(r10)
-    BLBC    r12, 9f
+    BLBC    r12, 6f
     HW_MTPR r12, EV5_DTB_PTE
     HW_MTPR r8, EV5_DTB_TAG
     HW_REI
@@ -554,11 +573,34 @@ vms_dtbm_handler:
     HW_MTPR r12, EV5_DTB_PTE
     HW_MTPR r8, EV5_DTB_TAG
     HW_REI
+7:  ; L1/L2 PTE invalid: ACV if KRE==0, TNV if KRE==1
+    SRL     r12, 8, r11
+    AND     r11, 1, r11
+    BEQ     r11, 11f
+    BR      r31, 9f
+6:  ; L3 PTE invalid: ACV if mode read/write-enable==0, TNV if ==1
+    HW_MFPR r9, PT_PS
+    SRL     r9, 3, r9
+    AND     r9, 3, r9
+    ADDQ    r9, 8, r9
+    HW_MFPR r10, EV5_MM_STAT
+    AND     r10, 1, r10
+    SLL     r10, 2, r10
+    ADDQ    r9, r10, r9
+    SRL     r12, r9, r11
+    AND     r11, 1, r11
+    BEQ     r11, 11f
 9:
     MOV     r8, r9
     HW_MFPR r10, EV5_MM_STAT
     AND     r10, 1, r10
     LDA     r8, SCB_TNV(r31)
+    BR      r31, vms_post_scb_fault_same_ipl
+11:
+    MOV     r8, r9
+    HW_MFPR r10, EV5_MM_STAT
+    AND     r10, 1, r10
+    LDA     r8, SCB_ACV(r31)
     BR      r31, vms_post_scb_fault_same_ipl
 
 ; -----------------------------------------------------------------------------
@@ -1128,10 +1170,9 @@ vms_probe_handler:
     AND     a2, 3, r10
     CMPULT  r9, r10, r11
     CMOVNE  r11, r10, r9                ; eff_mode = max_unpriv(caller, a2)
-    ; Check base VA and end VA = a0 + sext(a1)
-    ADDL    a1, 0, r10
-    ADDQ    a0, r10, r10                ; end VA (r10)
-    ; Walk L1/L2/L3 for base (r11=a0) then end (r11=r10) via subroutine
+    ; Check base VA and end VA = a0 + a1 (signed 64-bit)
+    ADDQ    a0, a1, r10                 ; end VA (r10)
+    ; Walk L1/L2/L3 for base (r12=a0) then end (r12=r10) via subroutine
     MOV     a0, r12
     BSR     r14, vms_probe_single_va
     BEQ     v0, 9f
@@ -1150,27 +1191,32 @@ vms_probe_single_va:
     BEQ     r9, 7f                      ; KSEG accessible in Kernel mode only
     MOV     0, v0
     RET     (r14)
-1:  HW_MFPR r11, PT_VMS_PTBR
+1:  SLL     r12, 21, r13
+    SRA     r13, 21, r13
+    CMPEQ   r13, r12, r13               ; Canonical 43-bit sign-extension?
+    BEQ     r13, 8f
+    HW_MFPR r11, PT_VMS_PTBR
     BEQ     r11, 8f
     SLL     r12, 21, r13
     SRL     r13, 54, r13
     S8ADDQ  r13, r11, r11
     HW_LD/VQ r11, 0(r11)
-    BLBC    r11, 8f
+    BLBC    r11, 4f
     SRL     r11, 32, r11
     SLL     r11, 13, r11
     SLL     r12, 31, r13
     SRL     r13, 54, r13
     S8ADDQ  r13, r11, r11
     HW_LD/VQ r11, 0(r11)
-    BLBC    r11, 8f
+    BLBC    r11, 5f
     SRL     r11, 32, r11
     SLL     r11, 13, r11
     SLL     r12, 41, r13
     SRL     r13, 54, r13
     S8ADDQ  r13, r11, r11
     HW_LD/VQ r11, 0(r11)                ; r11 = L3 PTE
-    BLBC    r11, 8f
+    ; [AARM3] Part II-A Sec. 3.4: PROBER/PROBEW checks ONLY mode protection bits
+    ; on the L3 PTE (NOT PTE<V>, so demand-zero / paged-out pages pass probe).
     ADDQ    r9, 8, r13                  ; Read enable bit = 8 + mode
     BNE     r8, 2f
     BR      r31, 3f
@@ -1178,6 +1224,36 @@ vms_probe_single_va:
 3:  SRL     r11, r13, r11
     AND     r11, 1, v0
     RET     (r14)
+4:  ; L1 PTE invalid: if KRE=0 -> return 0; if KRE=1 -> TNV on L2 PTE VA
+    SRL     r11, 8, r13
+    AND     r13, 1, r13
+    BEQ     r13, 8f
+    ; Compute L3 PTE VA then L2 PTE VA = MVPTBR | (((L3_PTE_VA << 21) >> 34) << 3)
+    HW_MFPR r11, EV5_MVPTBR
+    SLL     r12, 21, r13
+    SRL     r13, 34, r13
+    SLL     r13, 3, r13
+    BIS     r11, r13, r9
+    SLL     r9, 21, r13
+    SRL     r13, 34, r13
+    SLL     r13, 3, r13
+    BIS     r11, r13, r9
+    BR      r31, 6f
+5:  ; L2 PTE invalid: if KRE=0 -> return 0; if KRE=1 -> TNV on L3 PTE VA
+    SRL     r11, 8, r13
+    AND     r13, 1, r13
+    BEQ     r13, 8f
+    HW_MFPR r11, EV5_MVPTBR
+    SLL     r12, 21, r13
+    SRL     r13, 34, r13
+    SLL     r13, 3, r13
+    BIS     r11, r13, r9
+6:  HW_MFPR r13, EV5_EXC_ADDR
+    SUBQ    r13, 4, r13
+    HW_MTPR r13, EV5_EXC_ADDR
+    MOV     0, r10
+    LDA     r8, SCB_TNV(r31)
+    BR      r31, vms_post_scb_fault_same_ipl
 7:  MOV     1, v0
     RET     (r14)
 8:  MOV     0, v0
@@ -1202,26 +1278,25 @@ vms_pal_va_to_pa:
     CMPEQ   r25, r12, r25               ; Canonical 43-bit sign-extension?
     BEQ     r25, vms_pal_fault_acv
     HW_MFPR r11, PT_VMS_PTBR
-    BEQ     r11, vms_pal_fault_tnv
+    BEQ     r11, vms_pal_fault_acv
     SLL     r12, 21, r25
     SRL     r25, 54, r25
     S8ADDQ  r25, r11, r11
     HW_LD/VQ r11, 0(r11)                ; L1 PTE
-    BLBC    r11, vms_pal_fault_tnv
+    BLBC    r11, 5f
     SRL     r11, 32, r11
     SLL     r11, 13, r11
     SLL     r12, 31, r25
     SRL     r25, 54, r25
     S8ADDQ  r25, r11, r11
     HW_LD/VQ r11, 0(r11)                ; L2 PTE
-    BLBC    r11, vms_pal_fault_tnv
+    BLBC    r11, 5f
     SRL     r11, 32, r11
     SLL     r11, 13, r11
     SLL     r12, 41, r25
     SRL     r25, 54, r25
     S8ADDQ  r25, r11, r11
     HW_LD/VQ r11, 0(r11)                ; L3 PTE
-    BLBC    r11, vms_pal_fault_tnv
     HW_MFPR r25, PT_PS
     SRL     r25, 3, r25
     AND     r25, 3, r25
@@ -1230,7 +1305,12 @@ vms_pal_va_to_pa:
     ADDQ    r25, 4, r25                 ; Write enable bit = 12 + mode
 2:  SRL     r11, r25, r25
     BLBC    r25, vms_pal_fault_acv
-    BNE     r13, 3f
+    BLBC    r11, vms_pal_fault_tnv
+    BR      r31, 6f
+5:  SRL     r11, 8, r25
+    BLBC    r25, vms_pal_fault_acv
+    BR      r31, vms_pal_fault_tnv
+6:  BNE     r13, 3f
     AND     r11, 2, r25                 ; PTE<FOR>
     BNE     r25, vms_pal_fault_for
     BR      r31, 4f
@@ -1661,23 +1741,43 @@ vms_insqtiq_handler:
     HW_REI
 
 vms_remqhil_handler:
-    LDL     r8, 0(a0)
+    MOV     a0, r12
+    MOV     0, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_LD/V r8, 0(r11)
     BLBS    r8, 9f
     BEQ     r8, 8f
     ADDQ    a0, r8, r9                  ; r9 = removed entry a
-    LDL     r10, 0(r9)
+    MOV     r9, r12
+    MOV     0, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_LD/V r10, 0(r11)
     ADDQ    r9, r10, r10                ; r10 = next entry b
     CMPEQ   r10, a0, r11
     BNE     r11, 2f
-    SUBQ    a0, r10, r11
-    STL     r11, 4(r10)
-    SUBQ    r10, a0, r11
-    STL     r11, 0(a0)
+    MOV     a0, r12
+    MOV     1, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_MTPR r11, PT_ENT_UNA             ; PA(header+0)
+    ADDQ    r10, 4, r12
+    BSR     r14, vms_pal_va_to_pa       ; r11 = PA(next+4)
+    SUBQ    a0, r10, r12
+    HW_ST/V r12, 0(r11)
+    SUBQ    r10, a0, r12
+    HW_MFPR r11, PT_ENT_UNA
+    HW_ST/V r12, 0(r11)
     MOV     r9, r1
     MOV     1, v0
     HW_REI
-2:  STL     r31, 0(a0)
-    STL     r31, 4(a0)
+2:  MOV     a0, r12
+    MOV     1, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_MTPR r11, PT_ENT_UNA             ; PA(header+0)
+    ADDQ    a0, 4, r12
+    BSR     r14, vms_pal_va_to_pa       ; r11 = PA(header+4)
+    HW_ST/V r31, 0(r11)
+    HW_MFPR r11, PT_ENT_UNA
+    HW_ST/V r31, 0(r11)
     MOV     r9, r1
     MOV     2, v0
     HW_REI
@@ -1687,19 +1787,33 @@ vms_remqhil_handler:
     HW_REI
 
 vms_remqtil_handler:
-    LDL     r8, 0(a0)
+    MOV     a0, r12
+    MOV     0, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_LD/V r8, 0(r11)
     BLBS    r8, 9f
     BEQ     r8, 8f
-    LDL     r9, 4(a0)
+    ADDQ    a0, 4, r12
+    BSR     r14, vms_pal_va_to_pa
+    HW_LD/V r9, 0(r11)
     CMPEQ   r8, r9, r10
     BNE     r10, vms_remqhil_handler
     ADDQ    a0, r9, r9                  ; r9 = removed tail c
-    LDL     r10, 4(r9)
+    ADDQ    r9, 4, r12
+    BSR     r14, vms_pal_va_to_pa
+    HW_LD/V r10, 0(r11)
     ADDQ    r9, r10, r10                ; r10 = prev b
-    SUBQ    a0, r10, r11
-    STL     r11, 0(r10)
-    SUBQ    r10, a0, r11
-    STL     r11, 4(a0)
+    ADDQ    a0, 4, r12
+    MOV     1, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_MTPR r11, PT_ENT_UNA             ; PA(header+4)
+    MOV     r10, r12
+    BSR     r14, vms_pal_va_to_pa       ; r11 = PA(prev+0)
+    SUBQ    a0, r10, r12
+    HW_ST/V r12, 0(r11)
+    SUBQ    r10, a0, r12
+    HW_MFPR r11, PT_ENT_UNA
+    HW_ST/V r12, 0(r11)
     MOV     r9, r1
     MOV     1, v0
     HW_REI
@@ -1709,23 +1823,43 @@ vms_remqtil_handler:
     HW_REI
 
 vms_remqhiq_handler:
-    LDQ     r8, 0(a0)
+    MOV     a0, r12
+    MOV     0, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_LD/VQ r8, 0(r11)
     BLBS    r8, 9f
     BEQ     r8, 8f
     ADDQ    a0, r8, r9                  ; r9 = removed entry a
-    LDQ     r10, 0(r9)
+    MOV     r9, r12
+    MOV     0, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_LD/VQ r10, 0(r11)
     ADDQ    r9, r10, r10                ; r10 = next b
     CMPEQ   r10, a0, r11
     BNE     r11, 2f
-    SUBQ    a0, r10, r11
-    STQ     r11, 8(r10)
-    SUBQ    r10, a0, r11
-    STQ     r11, 0(a0)
+    MOV     a0, r12
+    MOV     1, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_MTPR r11, PT_ENT_UNA             ; PA(header+0)
+    ADDQ    r10, 8, r12
+    BSR     r14, vms_pal_va_to_pa       ; r11 = PA(next+8)
+    SUBQ    a0, r10, r12
+    HW_ST/VQ r12, 0(r11)
+    SUBQ    r10, a0, r12
+    HW_MFPR r11, PT_ENT_UNA
+    HW_ST/VQ r12, 0(r11)
     MOV     r9, r1
     MOV     1, v0
     HW_REI
-2:  STQ     r31, 0(a0)
-    STQ     r31, 8(a0)
+2:  MOV     a0, r12
+    MOV     1, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_MTPR r11, PT_ENT_UNA             ; PA(header+0)
+    ADDQ    a0, 8, r12
+    BSR     r14, vms_pal_va_to_pa       ; r11 = PA(header+8)
+    HW_ST/VQ r31, 0(r11)
+    HW_MFPR r11, PT_ENT_UNA
+    HW_ST/VQ r31, 0(r11)
     MOV     r9, r1
     MOV     2, v0
     HW_REI
@@ -1735,19 +1869,33 @@ vms_remqhiq_handler:
     HW_REI
 
 vms_remqtiq_handler:
-    LDQ     r8, 0(a0)
+    MOV     a0, r12
+    MOV     0, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_LD/VQ r8, 0(r11)
     BLBS    r8, 9f
     BEQ     r8, 8f
-    LDQ     r9, 8(a0)
+    ADDQ    a0, 8, r12
+    BSR     r14, vms_pal_va_to_pa
+    HW_LD/VQ r9, 0(r11)
     CMPEQ   r8, r9, r10
     BNE     r10, vms_remqhiq_handler
     ADDQ    a0, r9, r9
-    LDQ     r10, 8(r9)
+    ADDQ    r9, 8, r12
+    BSR     r14, vms_pal_va_to_pa
+    HW_LD/VQ r10, 0(r11)
     ADDQ    r9, r10, r10
-    SUBQ    a0, r10, r11
-    STQ     r11, 0(r10)
-    SUBQ    r10, a0, r11
-    STQ     r11, 8(a0)
+    ADDQ    a0, 8, r12
+    MOV     1, r13
+    BSR     r14, vms_pal_va_to_pa
+    HW_MTPR r11, PT_ENT_UNA             ; PA(header+8)
+    MOV     r10, r12
+    BSR     r14, vms_pal_va_to_pa       ; r11 = PA(prev+0)
+    SUBQ    a0, r10, r12
+    HW_ST/VQ r12, 0(r11)
+    SUBQ    r10, a0, r12
+    HW_MFPR r11, PT_ENT_UNA
+    HW_ST/VQ r12, 0(r11)
     MOV     r9, r1
     MOV     1, v0
     HW_REI

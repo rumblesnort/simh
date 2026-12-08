@@ -667,6 +667,8 @@ static uint8 rtc_ram[256] = { 0 };
 static int32 rtc_tps = 1024;
 
 /* 16550A Dual Serial Console UART State (COM1 0x3F8 IRQ4, COM2 0x2F8 IRQ3) */
+#define UART_RX_FIFO_SZ 64
+
 typedef struct {
     uint8 rbr;
     uint8 thr;
@@ -682,6 +684,10 @@ typedef struct {
     uint8 dlm;
     uint8 thre_ip;
     uint8 irq;
+    uint8 rx_fifo[UART_RX_FIFO_SZ];
+    uint8 rx_head;
+    uint8 rx_tail;
+    uint8 rx_cnt;
     } UART16550;
 
 static UART16550 com_uart[2];
@@ -2075,6 +2081,22 @@ else {
     }
 }
 
+extern UNIT tti_units[3];
+static t_stat com_tx_svc (UNIT *uptr);
+
+static void uart_rx_push (uint32 idx, uint8 ch)
+{
+UART16550 *u = &com_uart[idx & 1];
+if (u->rx_cnt < UART_RX_FIFO_SZ) {
+    u->rx_fifo[u->rx_tail] = ch;
+    u->rx_tail = (uint8) ((u->rx_tail + 1) % UART_RX_FIFO_SZ);
+    u->rx_cnt++;
+    }
+u->rbr = u->rx_fifo[u->rx_head];
+u->lsr |= UART_LSR_DR;
+uart_eval_irq (idx);
+}
+
 static uint8 uart_rd (uint32 idx, uint32 off)
 {
 UART16550 *u = &com_uart[idx & 1];
@@ -2083,8 +2105,21 @@ uint8 val = 0;
 switch (off & 7) {
     case 0:                                             /* RBR / DLL */
         if (u->lcr & 0x80) return u->dll;
-        val = u->rbr;
-        u->lsr &= ~UART_LSR_DR;
+        if (u->rx_cnt > 0) {
+            val = u->rx_fifo[u->rx_head];
+            u->rx_head = (uint8) ((u->rx_head + 1) % UART_RX_FIFO_SZ);
+            u->rx_cnt--;
+            }
+        else {
+            val = u->rbr;
+            }
+        if (u->rx_cnt > 0) {
+            u->rbr = u->rx_fifo[u->rx_head];
+            u->lsr |= UART_LSR_DR;
+            }
+        else {
+            u->lsr &= ~UART_LSR_DR;
+            }
         uart_eval_irq (idx);
         return val;
     case 1:                                             /* IER / DLM */
@@ -2126,8 +2161,7 @@ switch (off & 7) {
             }
         u->thr = val;
         if (u->mcr & 0x10) {                            /* Loopback mode? */
-            u->rbr = val;
-            u->lsr |= UART_LSR_DR;
+            uart_rx_push (idx, val);
             }
         else if (idx == 0) {                            /* COM1 -> SIMH console */
             sim_putchar (val);
@@ -2136,9 +2170,13 @@ switch (off & 7) {
             tmxr_putc_ln (&com2_ldsc, val);
             tmxr_poll_tx (&com2_desc);
             }
+        /* Keep LSR THRE|TEMT set so polled callers never stall, but defer the
+           THRE interrupt via com_tx_svc so SRM CCB_PUTS returns before IRQ 4
+           fires (otherwise OPDRIVER's TX ISR recurses on CCB_PUTS). */
         u->lsr |= (UART_LSR_THRE | UART_LSR_TEMT);
-        u->thre_ip = 1;
+        u->thre_ip = 0;
         uart_eval_irq (idx);
+        sim_activate (&tti_units[1 + (idx & 1)], 200);
         break;
     case 1:                                             /* IER / DLM */
         if (u->lcr & 0x80) {
@@ -2146,12 +2184,24 @@ switch (off & 7) {
             return;
             }
         u->ier = val & 0x0F;
-        if (u->ier & UART_IER_ETBEI) u->thre_ip = 1;
+        if (u->ier & UART_IER_ETBEI) {
+            sim_cancel (&tti_units[1 + (idx & 1)]);
+            u->thre_ip = 1;
+            }
+        else {
+            u->thre_ip = 0;
+            sim_cancel (&tti_units[1 + (idx & 1)]);
+            }
         uart_eval_irq (idx);
         break;
     case 2:                                             /* FCR */
         u->fcr = val;
-        if (val & 0x02) u->lsr &= ~UART_LSR_DR;
+        if (val & 0x02) {
+            u->rx_head = 0;
+            u->rx_tail = 0;
+            u->rx_cnt = 0;
+            u->lsr &= ~UART_LSR_DR;
+            }
         uart_eval_irq (idx);
         break;
     case 3:                                             /* LCR */
@@ -2168,7 +2218,15 @@ switch (off & 7) {
     }
 }
 
-extern UNIT tti_unit;
+static t_stat com_tx_svc (UNIT *uptr)
+{
+uint32 idx = (uint32) (uptr - &tti_units[1]);
+if (idx > 1) return SCPE_OK;
+com_uart[idx].lsr |= (UART_LSR_THRE | UART_LSR_TEMT);
+com_uart[idx].thre_ip = 1;
+uart_eval_irq (idx);
+return SCPE_OK;
+}
 
 t_stat tti_svc (UNIT *uptr)
 {
@@ -2176,14 +2234,10 @@ int32 c;
 
 if (sim_clock_coschedule_tmr (uptr, TMR_CLK, 20) != SCPE_OK)
     sim_activate (uptr, uptr->wait);
-if (com_uart[0].lsr & UART_LSR_DR)
-    return SCPE_OK;
 if ((c = sim_poll_kbd ()) < SCPE_KFLAG) return c;
 if (c & SCPE_BREAK) c = 0;
 else c = c & 0x7F;
-com_uart[0].rbr = (uint8) c;
-com_uart[0].lsr |= UART_LSR_DR;
-uart_eval_irq (0);
+uart_rx_push (0, (uint8) c);
 return SCPE_OK;
 }
 
@@ -2191,6 +2245,8 @@ t_stat tti_reset (DEVICE *dptr)
 {
 uint32 i;
 (void) dptr;
+sim_cancel (&tti_units[1]);
+sim_cancel (&tti_units[2]);
 for (i = 0; i < 2; i++) {
     memset (&com_uart[i], 0, sizeof (UART16550));
     com_uart[i].iir = 0x01;
@@ -2199,13 +2255,17 @@ for (i = 0; i < 2; i++) {
     com_uart[i].dll = 0x0C;                             /* 9600 baud default */
     com_uart[i].irq = (i == 0)? 4: 3;
     }
-if (tti_unit.wait == 0) tti_unit.wait = 5000;
-if (sim_clock_coschedule_tmr (&tti_unit, TMR_CLK, 20) != SCPE_OK)
-    sim_activate (&tti_unit, tti_unit.wait);
+if (tti_units[0].wait == 0) tti_units[0].wait = 5000;
+if (sim_clock_coschedule_tmr (&tti_units[0], TMR_CLK, 20) != SCPE_OK)
+    sim_activate (&tti_units[0], tti_units[0].wait);
 return SCPE_OK;
 }
 
-UNIT tti_unit = { UDATA (&tti_svc, UNIT_IDLE, 0), 5000 };
+UNIT tti_units[3] = {
+    { UDATA (&tti_svc, UNIT_IDLE, 0), 5000 },
+    { UDATA (&com_tx_svc, 0, 0), 200 },
+    { UDATA (&com_tx_svc, 0, 0), 200 }
+    };
 
 REG tti_reg[] = {
     { HRDATA (RBR, com_uart[0].rbr, 8) },
@@ -2238,8 +2298,8 @@ static MTAB tti_mod[] = {
     };
 
 DEVICE tti_dev = {
-    "TTI", &tti_unit, tti_reg, tti_mod,
-    1, 16, 8, 1, 16, 8,
+    "TTI", tti_units, tti_reg, tti_mod,
+    3, 16, 8, 1, 16, 8,
     NULL, NULL, &tti_reset,
     NULL, NULL, NULL,
     NULL, 0, 0, NULL, NULL, NULL,
@@ -2262,12 +2322,10 @@ ln = tmxr_poll_conn (&com2_desc);
 if (ln >= 0)
     com2_ldsc.rcve = 1;
 tmxr_poll_rx (&com2_desc);
-if (com2_ldsc.conn && !(com_uart[1].lsr & UART_LSR_DR)) {
+if (com2_ldsc.conn && (com_uart[1].rx_cnt < UART_RX_FIFO_SZ)) {
     c = tmxr_getc_ln (&com2_ldsc);
     if (c & TMXR_VALID) {
-        com_uart[1].rbr = (uint8) (c & 0xFF);
-        com_uart[1].lsr |= UART_LSR_DR;
-        uart_eval_irq (1);
+        uart_rx_push (1, (uint8) (c & 0xFF));
         }
     }
 tmxr_poll_tx (&com2_desc);
