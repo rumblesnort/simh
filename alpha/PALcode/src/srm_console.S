@@ -397,36 +397,156 @@ cmd_pal_info:
     BR      r31, srm_prompt_loop
 
 cmd_boot:
-    ; Boot from SCSI Target 4 (DKA0 RRD46 CD-ROM, 2048B blocks) by reading LBN 0
+    ; Reset srm_boot_flags to default "A\0"
+    LI      r1, 0xFFFFFC0000000000 | srm_boot_flags
+    MOV     'A', r2
+    STB     r2, 0(r1)
+    STB     r31, 1(r1)
+    ; Parse srm_cmd_buf for optional DKA4/DKA400 and -FL <flags>
+    LI      r1, 0xFFFFFC0000000000 | srm_cmd_buf
+    MOV     0, s3                       ; s3 = 1 if DKA4* requested
+    ; Skip command word ("BOOT")
+1:
+    LDBU    r2, 0(r1)
+    BEQ     r2, _boot_parse_done
+    CMPEQ   r2, ' ', r3
+    BNE     r3, _boot_parse_ws
+    ADDQ    r1, 1, r1
+    BR      r31, 1b
+_boot_parse_ws:
+    LDBU    r2, 0(r1)
+    BEQ     r2, _boot_parse_done
+    CMPEQ   r2, ' ', r3
+    BEQ     r3, _boot_parse_tok
+    ADDQ    r1, 1, r1
+    BR      r31, _boot_parse_ws
+_boot_parse_tok:
+    ; Check for -FL (case-insensitive)
+    LDBU    r2, 0(r1)
+    CMPEQ   r2, '-', r3
+    BEQ     r3, _boot_chk_dka4
+    LDBU    r2, 1(r1)
+    AND     r2, 0xDF, r2
+    CMPEQ   r2, 'F', r3
+    BEQ     r3, _boot_skip_tok
+    LDBU    r2, 2(r1)
+    AND     r2, 0xDF, r2
+    CMPEQ   r2, 'L', r3
+    BEQ     r3, _boot_skip_tok
+    ADDQ    r1, 3, r1
+_boot_fl_ws:
+    LDBU    r2, 0(r1)
+    BEQ     r2, _boot_parse_done
+    CMPEQ   r2, ' ', r3
+    BEQ     r3, _boot_fl_copy
+    ADDQ    r1, 1, r1
+    BR      r31, _boot_fl_ws
+_boot_fl_copy:
+    LI      r4, 0xFFFFFC0000000000 | srm_boot_flags
+    MOV     15, r5
+1:
+    LDBU    r2, 0(r1)
+    BEQ     r2, 2f
+    CMPEQ   r2, ' ', r3
+    BNE     r3, 2f
+    BEQ     r5, 3f
+    STB     r2, 0(r4)
+    ADDQ    r4, 1, r4
+    SUBQ    r5, 1, r5
+3:
+    ADDQ    r1, 1, r1
+    BR      r31, 1b
+2:
+    STB     r31, 0(r4)
+    BR      r31, _boot_parse_ws
+_boot_chk_dka4:
+    ; Check if token starts with DKA4 (case-insensitive)
+    AND     r2, 0xDF, r2
+    CMPEQ   r2, 'D', r3
+    BEQ     r3, _boot_skip_tok
+    LDBU    r2, 1(r1)
+    AND     r2, 0xDF, r2
+    CMPEQ   r2, 'K', r3
+    BEQ     r3, _boot_skip_tok
+    LDBU    r2, 2(r1)
+    AND     r2, 0xDF, r2
+    CMPEQ   r2, 'A', r3
+    BEQ     r3, _boot_skip_tok
+    LDBU    r2, 3(r1)
+    CMPEQ   r2, '4', r3
+    BEQ     r3, _boot_skip_tok
+    MOV     1, s3
+_boot_skip_tok:
+    LDBU    r2, 0(r1)
+    BEQ     r2, _boot_parse_done
+    CMPEQ   r2, ' ', r3
+    BNE     r3, _boot_parse_ws
+    ADDQ    r1, 1, r1
+    BR      r31, _boot_skip_tok
+_boot_parse_done:
+    BNE     s3, _boot_try_cd
+
+    ; Default: print "Booting DKA0 via QLogic ISP1020...", probe Target 0 (512B) first,
+    ; then fall back to Target 4 (2048B CD-ROM) if Target 0 has no valid bootblock.
     LI      a0, 0xFFFFFC0000000000 | str_booting
     BSR     ra, srm_puts
-    MOV     4, a0                       ; SCSI target 4 (DKA0)
+    BSR     ra, _srm_zero_bb512
+    MOV     0, a0                       ; SCSI target 0 (SIMH DKA1, 512B HD)
+    MOV     0, a1                       ; LBN 0
+    MOV     1, a2                       ; 1 x 512B block
+    LI      a3, srm_bb_buf
+    LI      a4, 512
+    BSR     ra, isp_scsi_read
+    BNE     v0, _boot_fallback_cd
+    BSR     ra, _srm_check_bb
+    BNE     v0, _boot_fallback_cd
+    LI      r1, 0xFFFFFC0000000000 | srm_boot_tgt
+    STQ     r31, 0(r1)                  ; tgt = 0
+    LI      r2, 512
+    STQ     r2, 8(r1)                   ; blksz = 512
+    BR      r31, _boot_bb_ok
+
+_boot_try_cd:
+    LI      a0, 0xFFFFFC0000000000 | str_booting_cd
+    BSR     ra, srm_puts
+_boot_fallback_cd:
+    LI      r1, 0xFFFFFC0000000000 | srm_boot_tgt
+    MOV     4, r2
+    STQ     r2, 0(r1)                   ; tgt = 4
+    LI      r2, 2048
+    STQ     r2, 8(r1)                   ; blksz = 2048
+    BSR     ra, _srm_zero_bb512
+    MOV     4, a0                       ; SCSI target 4 (SIMH DKA0, 2048B CD-ROM)
     MOV     0, a1                       ; CD LBN 0
     MOV     1, a2                       ; 1 x 2048B block
     LI      a3, srm_bb_buf              ; Physical PA for ISP1020 DMA
     LI      a4, 2048
     BSR     ra, isp_scsi_read
     BNE     v0, cmd_boot_fail
-    ; Validate Alpha SRM bootblock checksum ([AARM3] Ch. 26 Sec. 26.3):
-    ; qword[60] = sector count (512B), qword[61] = start LBN (512B), qword[63] = sum(q[0..62])
-    LI      r1, 0xFFFFFC0000000000 | srm_bb_buf
-    MOV     63, r2
-    MOV     0, r3
-1:
-    LDQ     r4, 0(r1)
-    ADDQ    r3, r4, r3
-    ADDQ    r1, 8, r1
-    SUBQ    r2, 1, r2
-    BNE     r2, 1b
-    LDQ     r4, 0(r1)                   ; q[63]
-    CMPEQ   r3, r4, r5
-    BEQ     r5, cmd_boot_badbb
+    BSR     ra, _srm_check_bb
+    BNE     v0, cmd_boot_badbb
+
+_boot_bb_ok:
     LI      r1, 0xFFFFFC0000000000 | srm_bb_buf
     LDQ     s0, 480(r1)                 ; count (512B sectors)
     LDQ     s1, 488(r1)                 ; start LBN (512B LBN)
-    BEQ     s0, cmd_boot_badbb
     ; Remap L3_BOOT (VA 0x20000000) -> PA 0x100000.. (safe across all >=32MB configs)
     BSR     ra, srm_map_boot_va_180000
+    LI      r1, 0xFFFFFC0000000000 | srm_boot_tgt
+    LDQ     a0, 0(r1)
+    LDQ     a4, 8(r1)
+    LI      r2, 512
+    CMPEQ   a4, r2, r2
+    BEQ     r2, _boot_load_cd
+    ; 512B hard disk: direct LBN/count read, no lead-in slide
+    MOV     s1, a1
+    MOV     s0, a2
+    LI      a3, SRM_BOOTBLOCK_PA
+    BSR     ra, isp_scsi_read
+    BNE     v0, cmd_boot_fail
+    BR      r31, 2f
+
+_boot_load_cd:
     ; Convert 512B start_lbn (s1) & count (s0) to 2048B RRD46 CD blocks
     AND     s1, 3, s2                   ; lead-in 512B sectors inside first CD block
     SRL     s1, 2, a1                   ; cd_lbn = start_lbn >> 2
@@ -456,6 +576,39 @@ cmd_boot:
     CALL_PAL MTPR_TBIA
     LI      pv, SRM_BOOT_TARGET
     JMP     r31, (pv)
+
+_srm_zero_bb512:
+    LI      r1, 0xFFFFFC0000000000 | srm_bb_buf
+    MOV     64, r2
+1:
+    STQ     r31, 0(r1)
+    ADDQ    r1, 8, r1
+    SUBQ    r2, 1, r2
+    BNE     r2, 1b
+    RET     (ra)
+
+_srm_check_bb:
+    ; Validate Alpha SRM bootblock checksum & non-zero sector count -> v0=0 if valid, -1 if invalid
+    LI      r1, 0xFFFFFC0000000000 | srm_bb_buf
+    MOV     63, r2
+    MOV     0, r3
+1:
+    LDQ     r4, 0(r1)
+    ADDQ    r3, r4, r3
+    ADDQ    r1, 8, r1
+    SUBQ    r2, 1, r2
+    BNE     r2, 1b
+    LDQ     r4, 0(r1)                   ; q[63]
+    CMPEQ   r3, r4, r5
+    BEQ     r5, 2f
+    LI      r1, 0xFFFFFC0000000000 | srm_bb_buf
+    LDQ     r2, 480(r1)                 ; count (512B sectors)
+    BEQ     r2, 2f
+    MOV     0, v0
+    RET     (ra)
+2:
+    LI      v0, -1
+    RET     (ra)
 
 cmd_boot_badbb:
     LI      a0, 0xFFFFFC0000000000 | str_badbb
@@ -772,6 +925,25 @@ _srm_crb_dispatch_inner:
     SLL     r20, 9, s3                  ; byte offset on SCSI media
     BEQ     s1, 53f
 51:
+    LI      r6, 0xFFFFFC0000000000 | srm_boot_tgt
+    LDQ     a0, 0(r6)                   ; active boot SCSI target (0 or 4)
+    LDQ     a4, 8(r6)                   ; active block size (512 or 2048)
+    LI      r6, 512
+    CMPEQ   a4, r6, r6
+    BEQ     r6, 57f
+    ; 512B hard-disk path (up to 64 x 512B = 32KB srm_bb_buf)
+    LI      r1, 511
+    AND     s3, r1, s4                  ; offset within first 512B block (0)
+    ADDQ    s4, s1, r2
+    LDA     r2, 511(r2)
+    SRL     r2, 9, a2                   ; 512B blocks needed
+    CMPULT  a2, 65, r3
+    CMOVEQ  r3, 64, a2                  ; cap at 64 blocks (32KB)
+    SLL     a2, 9, s5                   ; total bytes read into srm_bb_buf
+    SRL     s3, 9, a1                   ; starting 512B LBN
+    BR      r31, 58f
+57:
+    ; 2048B CD-ROM path (up to 16 x 2048B = 32KB srm_bb_buf)
     LI      r1, 2047
     AND     s3, r1, s4                  ; s4 = offset within first 2048B CD block
     ADDQ    s4, s1, r2                  ; total bytes needed from start of first CD block
@@ -781,9 +953,8 @@ _srm_crb_dispatch_inner:
     CMOVEQ  r3, 16, a2                  ; cap at 16 CD blocks (32KB srm_bb_buf)
     SLL     a2, 11, s5                  ; s5 = total bytes read into srm_bb_buf
     SRL     s3, 11, a1                  ; starting 2048B CD LBN
-    MOV     4, a0                       ; SCSI target 4 (DKA0)
+58:
     LI      a3, srm_bb_buf
-    LI      a4, 2048
     BSR     ra, isp_scsi_read
     BNE     v0, 52f
     SUBQ    s5, s4, r3                  ; available bytes in srm_bb_buf from offset s4
@@ -832,18 +1003,24 @@ _srm_crb_dispatch_inner:
 
 60: ; CCB_GET_ENV(r17=env_id, r18=buf_va, r19=maxlen)
     MOV     r17, r2
+    LI      r4, 0xFFFFFC0000000000 | srm_boot_tgt
+    LDQ     r4, 0(r4)
     LI      s0, 0xFFFFFC0000000000 | env_str_bootdev_name
+    LI      r5, 0xFFFFFC0000000000 | env_str_bootdev_hd
+    CMOVEQ  r4, r5, s0
     CMPEQ   r2, ENV_BOOT_DEV, r3
     BNE     r3, 61f
     CMPEQ   r2, ENV_BOOTDEF_DEV, r3
     BNE     r3, 61f
     LI      s0, 0xFFFFFC0000000000 | env_str_booted_dev
+    LI      r5, 0xFFFFFC0000000000 | env_str_booted_hd
+    CMOVEQ  r4, r5, s0
     CMPEQ   r2, ENV_BOOTED_DEV, r3
     BNE     r3, 61f
     LI      s0, 0xFFFFFC0000000000 | env_str_console
     CMPEQ   r2, ENV_CONSOLE, r3
     BNE     r3, 61f
-    LI      s0, 0xFFFFFC0000000000 | env_str_flags
+    LI      s0, 0xFFFFFC0000000000 | srm_boot_flags
     CMPEQ   r2, ENV_BOOT_OSFLAGS, r3
     BNE     r3, 61f
     CMPEQ   r2, ENV_BOOTED_OSFLAGS, r3
@@ -970,18 +1147,22 @@ str_trap_halt:
     .asciz "\r\nConsole machine trap halt\r\n"
 str_booting:
     .asciz "Booting DKA0 via QLogic ISP1020...\r\n"
+str_booting_cd:
+    .asciz "Booting DKA400 via QLogic ISP1020...\r\n"
 str_badbb:
     .asciz "Invalid SRM bootblock checksum\r\n"
 str_bootfail:
     .asciz "SCSI boot read error\r\n"
 env_str_bootdev_name:
     .asciz "DKA400"
+env_str_bootdev_hd:
+    .asciz "DKA0"
 env_str_booted_dev:
     .asciz "SCSI 0 1008 0 4 400 0 0"
+env_str_booted_hd:
+    .asciz "SCSI 0 1008 0 0 0 0 0"
 env_str_console:
     .asciz "0"
-env_str_flags:
-    .asciz "A"
 env_str_empty:
     .asciz ""
 
@@ -990,6 +1171,13 @@ srm_isp_iocb:
     .space 64
 srm_isp_bar0:
     .quad 0
+srm_boot_tgt:
+    .quad 4
+srm_boot_blksz:
+    .quad 2048
+srm_boot_flags:
+    .ascii "A"
+    .space 15
 srm_bb_buf:
     .space 32768
 srm_cmd_buf:
