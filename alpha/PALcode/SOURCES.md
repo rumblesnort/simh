@@ -1,6 +1,6 @@
 # DEC Alpha Clean-Room PALcode & Miata (PWS 433au) SRM Firmware Sources
 
-All assembly source files, definitions, and tooling under `alpha/PALcode/` are authored clean-room from published Digital Equipment Corporation (DEC), Compaq, and Digital Press hardware manuals and architecture reference specifications. No Compaq/HP binary PALcode or firmware images were copied or disassembled into these sources.
+All assembly source files, definitions, and tooling under `alpha/PALcode/` and `alpha/miata/firmware/` are authored clean-room from published Digital Equipment Corporation (DEC), Compaq, and Digital Press hardware manuals and architecture reference specifications. No Compaq/HP binary PALcode or firmware images were copied or disassembled into these sources.
 
 ## Primary Reference Works Cited in Source Comments
 

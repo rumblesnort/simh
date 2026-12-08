@@ -46,7 +46,8 @@ import sys
 import tempfile
 import time
 
-PALCODE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FW_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PALCODE_DIR = os.path.normpath(os.path.join(FW_DIR, "..", "..", "PALcode"))
 sys.path.insert(0, os.path.join(PALCODE_DIR, "tools"))
 import alpha_asm
 
@@ -129,8 +130,8 @@ def main() -> int:
     ap.add_argument("--fw-elf", required=False)
     args = ap.parse_args()
 
-    verify_src = os.path.join(PALCODE_DIR, "tests", "pal_verify.S")
-    out_dir = os.path.join(PALCODE_DIR, "tests", "build")
+    verify_src = os.path.join(FW_DIR, "tests", "pal_verify.S")
+    out_dir = os.path.join(FW_DIR, "tests", "build")
     os.makedirs(out_dir, exist_ok=True)
     payload, _, base, _ = alpha_asm.assemble(verify_src, default_base=0x20000000)
     print(f"Assembled test suite pal_verify.S ({len(payload)} bytes at 0x{base:X})")

@@ -1,4 +1,4 @@
-/* alpha_500au_syslist.c: Alpha device list for 500au
+/* miata_syslist.c: Alpha device list for Miata (PWS 433au/500au)
 
    Copyright (c) 2003-2006, Robert M Supnik
 

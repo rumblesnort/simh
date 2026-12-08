@@ -2247,13 +2247,17 @@ CDC1700_OPT = -I ${CDC1700D}
 # Alpha (Digital Personal WorkStation Miata) adds DEC 21143 Tulip NIC + ISA/PCI peripherals and requires
 # NETWORK_OPT (PCAP/VDE/NAT/UDP), VIDEO_CCDEFS/LDFLAGS, plus AIO_CCDEFS (async disk/console I/O) for UNIX/VMS guests.
 ALPHAD = ${SIMHD}/alpha
-ALPHA = ${ALPHAD}/alpha_500au_syslist.c ${ALPHAD}/alpha_cpu.c \
-    ${ALPHAD}/alpha_ev5_cons.c ${ALPHAD}/alpha_ev5_pal.c \
-    ${ALPHAD}/alpha_ev5_tlb.c ${ALPHAD}/alpha_fpi.c \
-    ${ALPHAD}/alpha_fpv.c ${ALPHAD}/alpha_io.c \
-    ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c ${ALPHAD}/alpha_tulip.c ${ALPHAD}/alpha_periph.c \
+ALPHA_CORE = ${ALPHAD}/alpha_cpu.c ${ALPHAD}/alpha_fpi.c ${ALPHAD}/alpha_fpv.c \
+    ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c
+ALPHA_EV5 = ${ALPHAD}/alpha_ev5_cons.c ${ALPHAD}/alpha_ev5_pal.c \
+    ${ALPHAD}/alpha_ev5_tlb.c
+ALPHA_DEV = ${ALPHAD}/alpha_tulip.c ${ALPHAD}/alpha_periph.c \
     ${ALPHAD}/alpha_storage.c
-ALPHA_OPT = -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
+
+MIATAD = ${ALPHAD}/miata
+MIATA = ${MIATAD}/miata_syslist.c ${MIATAD}/miata_io.c \
+    ${ALPHA_CORE} ${ALPHA_EV5} ${ALPHA_DEV}
+MIATA_OPT = -I ${MIATAD} -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
 
 SAGED = ${SIMHD}/SAGE
 SAGE = ${SAGED}/sage_cpu.c ${SAGED}/sage_sys.c ${SAGED}/sage_stddev.c \
@@ -2915,11 +2919,11 @@ endif
 
 miata : ${BIN}miata${EXE}
 
-${BIN}miata${EXE} : ${ALPHA} ${SIM}
+${BIN}miata${EXE} : ${MIATA} ${SIM}
 	${MKDIRBIN}
-	${CC} ${ALPHA} ${SIM} ${ALPHA_OPT} ${CC_OUTSPEC} ${LDFLAGS}
-ifneq (,$(call find_test,${ALPHAD},miata))
-	$@ $(call find_test,${ALPHAD},miata) ${TEST_ARG}
+	${CC} ${MIATA} ${SIM} ${MIATA_OPT} ${CC_OUTSPEC} ${LDFLAGS}
+ifneq (,$(call find_test,${MIATAD},miata))
+	$@ $(call find_test,${MIATAD},miata) ${TEST_ARG}
 endif
 
 sage : ${BIN}sage${EXE}

@@ -39,7 +39,7 @@ cpack_add_component(dgnova_family
 )
 cpack_add_component(experimental
     DISPLAY_NAME "Experimental (work-in-progress) simulators"
-    DESCRIPTION "Experimental or work-in-progress simulators not in the SIMH mainline simulator suite. Simulators: alpha, pdq3, sage"
+    DESCRIPTION "Experimental or work-in-progress simulators not in the SIMH mainline simulator suite. Simulators: miata, pdq3, sage"
 )
 cpack_add_component(gould_family
     DISPLAY_NAME "Gould simulators"

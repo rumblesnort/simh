@@ -244,6 +244,6 @@ package_info["vaxstation4000m60"] = SIMHPackaging(vax_family)
 package_info["vaxstation4000vlc"] = SIMHPackaging(vax_family)
 
 ## Experimental simulators:
-package_info["alpha"] = SIMHPackaging(experimental_family)
+package_info["miata"] = SIMHPackaging(experimental_family)
 package_info["pdq3"] = SIMHPackaging(experimental_family)
 package_info["sage"] = SIMHPackaging(experimental_family)

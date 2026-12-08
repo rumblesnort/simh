@@ -1,6 +1,7 @@
 PYTHON ?= python3
-ASM    := $(PYTHON) tools/alpha_asm.py
-SIMH   ?= ../../BIN/miata
+PALCODE_DIR := ../../PALcode
+ASM    := $(PYTHON) $(PALCODE_DIR)/tools/alpha_asm.py
+SIMH   ?= ../../../BIN/miata
 
 BUILD_DIR := build
 RES_BIN   := $(BUILD_DIR)/resident_fw.bin
@@ -14,13 +15,13 @@ FW_MAP    := $(BUILD_DIR)/miata_fw.map
 
 all: $(FW_BIN) $(FW_ELF)
 
-$(RES_BIN): src/resident_fw.S src/pal_*.S src/entry_resident.S src/srm_console.S include/*.inc tools/alpha_asm.py
+$(RES_BIN): src/resident_fw.S $(PALCODE_DIR)/src/pal_*.S src/entry_resident.S $(PALCODE_DIR)/src/srm_console.S include/*.inc $(PALCODE_DIR)/include/*.inc $(PALCODE_DIR)/tools/alpha_asm.py
 	$(ASM) src/resident_fw.S -o $@ --format bin --base 0x010000 --symmap $(RES_MAP)
 
-$(FW_BIN): $(RES_BIN) src/miata_fw.S src/entry_srom.S include/*.inc tools/alpha_asm.py
+$(FW_BIN): $(RES_BIN) src/miata_fw.S src/entry_srom.S include/*.inc $(PALCODE_DIR)/include/*.inc $(PALCODE_DIR)/tools/alpha_asm.py
 	$(ASM) src/miata_fw.S -o $@ --format bin --base 0x400000 --listing $(FW_LST) --symmap $(FW_MAP)
 
-$(FW_ELF): $(RES_BIN) src/miata_fw.S src/entry_srom.S include/*.inc tools/alpha_asm.py
+$(FW_ELF): $(RES_BIN) src/miata_fw.S src/entry_srom.S include/*.inc $(PALCODE_DIR)/include/*.inc $(PALCODE_DIR)/tools/alpha_asm.py
 	$(ASM) src/miata_fw.S -o $@ --format elf64 --base 0x400000 --entry-sym _srm_entry
 
 test: all

@@ -32,7 +32,7 @@
 ; real QLogic ISP1020 SCSI READ(10) + Alpha SRM bootblock checksum.
 ; =============================================================================
 
-    .include "../include/alpha_pal_arch.inc"
+    .include "../../../PALcode/include/alpha_pal_arch.inc"
     .include "../include/miata_hw.inc"
 
     .org SRM_BOOT_TARGET                ; 0x20000000

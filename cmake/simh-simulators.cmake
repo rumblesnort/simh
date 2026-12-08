@@ -9,6 +9,7 @@
 ##
 ## ------------------------------------------------------------
 set(ALPHAD     "${CMAKE_SOURCE_DIR}/alpha")
+set(MIATAD     "${CMAKE_SOURCE_DIR}/alpha/miata")
 set(ALTAIRD    "${CMAKE_SOURCE_DIR}/ALTAIR")
 set(ALTAIRZ80D "${CMAKE_SOURCE_DIR}/AltairZ80")
 set(ATT3B2D    "${CMAKE_SOURCE_DIR}/3B2")
@@ -118,7 +119,7 @@ add_subdirectory(SEL32)
 add_subdirectory(SSEM)
 add_subdirectory(TX-0)
 add_subdirectory(VAX)
-add_subdirectory(alpha)
+add_subdirectory(alpha/miata)
 add_subdirectory(imlac)
 add_subdirectory(sigma)
 add_subdirectory(swtp6800/swtp6800)
