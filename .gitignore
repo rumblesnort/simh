@@ -67,6 +67,12 @@ SIMH-install
 # Proprietary firmware and OS/disk images
 *.rom
 *.bin
+# Clean-room compiled Alpha PALcode & SRM firmware outputs are tracked
+!alpha/*/firmware/build/
+!alpha/*/firmware/build/*.bin
+!alpha/*/firmware/build/*.elf
+!alpha/*/firmware/build/*.map
+!alpha/*/firmware/build/*.lst
 *.img
 *.iso
 *.dsk
