@@ -84,22 +84,46 @@ static UNIT scc1_unit[] = {
 static const char *scc0_description(DEVICE *dptr)
 {
     (void)dptr;
+#if defined(MIPS_MACH_MAXINE)
+    return "Zilog Z8530 Dual SCC0, PA 0x1C100000, Ch B VT220-VT510 console / Ch A aux serial";
+#elif defined(MIPS_MACH_3MIN)
+    return "Zilog Z8530 Dual SCC0, PA 0x1C100000, Ch B LK201 keyboard / Ch A VSXXX mouse & aux serial";
+#else
     return "Zilog Z8530 Dual SCC0, PA 0x1F900000, Ch B LK201 keyboard / Ch A VSXXX mouse & aux serial";
+#endif
 }
 
 static const char *scc1_description(DEVICE *dptr)
 {
     (void)dptr;
+#if defined(MIPS_MACH_MAXINE)
+    return "Zilog Z8530 Dual SCC1, PA 0x1C180000, Ch B unused / Ch A comm2 serial";
+#elif defined(MIPS_MACH_3MIN)
+    return "Zilog Z8530 Dual SCC1, PA 0x1C180000, Ch B VT220-VT510 console / Ch A comm2 serial";
+#else
     return "Zilog Z8530 Dual SCC1, PA 0x1F980000, Ch B VT220-VT510 console / Ch A comm2 serial";
+#endif
 }
 
 static MTAB scc0_mod[] = {
+#if defined(MIPS_MACH_MAXINE)
+    { MTAB_XTD|MTAB_VDV, 0, "Zilog Z8530 Dual SCC0, PA 0x1C100000, Ch B VT220-VT510 console / Ch A aux serial", NULL, NULL, NULL, NULL, "Display SCC0 configuration" },
+#elif defined(MIPS_MACH_3MIN)
+    { MTAB_XTD|MTAB_VDV, 0, "Zilog Z8530 Dual SCC0, PA 0x1C100000, Ch B LK201 keyboard / Ch A VSXXX mouse & aux serial", NULL, NULL, NULL, NULL, "Display SCC0 configuration" },
+#else
     { MTAB_XTD|MTAB_VDV, 0, "Zilog Z8530 Dual SCC0, PA 0x1F900000, Ch B LK201 keyboard / Ch A VSXXX mouse & aux serial", NULL, NULL, NULL, NULL, "Display SCC0 configuration" },
+#endif
     { 0 }
 };
 
 static MTAB scc1_mod[] = {
+#if defined(MIPS_MACH_MAXINE)
+    { MTAB_XTD|MTAB_VDV, 0, "Zilog Z8530 Dual SCC1, PA 0x1C180000, Ch B unused / Ch A comm2 serial", NULL, NULL, NULL, NULL, "Display SCC1 configuration" },
+#elif defined(MIPS_MACH_3MIN)
+    { MTAB_XTD|MTAB_VDV, 0, "Zilog Z8530 Dual SCC1, PA 0x1C180000, Ch B VT220-VT510 console / Ch A comm2 serial", NULL, NULL, NULL, NULL, "Display SCC1 configuration" },
+#else
     { MTAB_XTD|MTAB_VDV, 0, "Zilog Z8530 Dual SCC1, PA 0x1F980000, Ch B VT220-VT510 console / Ch A comm2 serial", NULL, NULL, NULL, NULL, "Display SCC1 configuration" },
+#endif
     { 0 }
 };
 
@@ -150,12 +174,39 @@ static t_stat scc_reset(DEVICE *dptr)
         scc[chip].ch[c].rr[0] = 0x2C; /* TxEmpty | DCD | CTS */
         scc[chip].ch[c].rr[1] = 0x01; /* All Sent */
     }
+#if defined(MIPS_MACH_MAXINE)
+    if (chip == 0)
+        sim_activate(&scc0_unit[0], scc0_unit[0].wait);
+#else
     if (chip == 1)
         sim_activate(&scc1_unit[0], scc1_unit[0].wait);
+#endif
     return SCPE_OK;
 }
 
-static t_stat scc0_rx_svc(UNIT *uptr) { return SCPE_OK; }
+static t_stat scc0_rx_svc(UNIT *uptr)
+{
+#if defined(MIPS_MACH_MAXINE)
+    int32 ch = sim_poll_kbd();
+    if (ch >= SCPE_KFLAG) {
+        uint8 c = (uint8)(ch & 0xFF);
+        if (!ioasic_scc1_rx_dma_put(c)) {
+            SCC_CHAN *cb = &scc[0].ch[0]; /* Ch B = MAXINE serial console */
+            if (cb->rx_count < SCC_RX_FIFO_SIZE) {
+                cb->rx_fifo[cb->rx_tail] = c;
+                cb->rx_tail = (cb->rx_tail + 1) % SCC_RX_FIFO_SIZE;
+                cb->rx_count++;
+                cb->rr[0] |= 0x01;
+                scc_update_irq(0);
+            }
+        }
+    }
+    sim_activate(uptr, uptr->wait);
+#else
+    (void)uptr;
+#endif
+    return SCPE_OK;
+}
 
 static t_stat scc1_rx_svc(UNIT *uptr)
 {
@@ -250,10 +301,17 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
     uint8 val = ((offset & 3u) == 1u) ? (uint8)(data & 0xFFu) : (uint8)((data >> 8) & 0xFFu);
 
     if (is_data) {
+#if defined(MIPS_MACH_MAXINE)
+        if (chip == 0 && ch_idx == 0)
+            sim_putchar(val);
+        else if (chip == 1 && ch_idx == 1)
+            mips_lp_putchar(val);
+#else
         if (chip == 1 && ch_idx == 0)
             sim_putchar(val);
         else if (ch_idx == 1)
             mips_lp_putchar(val);
+#endif
         c->rr[0] &= ~0x04;
         c->tx_pending = FALSE;
         sim_activate((chip == 1) ? &scc1_unit[1] : &scc0_unit[1], 200);
@@ -269,10 +327,17 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
                 scc_update_irq(chip & 1u);
             }
         } else if (ptr == 8) {
+#if defined(MIPS_MACH_MAXINE)
+            if (chip == 0 && ch_idx == 0)
+                sim_putchar(val);
+            else if (chip == 1 && ch_idx == 1)
+                mips_lp_putchar(val);
+#else
             if (chip == 1 && ch_idx == 0)
                 sim_putchar(val);
             else if (ch_idx == 1)
                 mips_lp_putchar(val);
+#endif
             c->rr[0] &= ~0x04;
             c->tx_pending = FALSE;
             sim_activate((chip == 1) ? &scc1_unit[1] : &scc0_unit[1], 200);

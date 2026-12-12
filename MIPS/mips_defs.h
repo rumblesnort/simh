@@ -47,7 +47,9 @@
 
 /* Configuration */
 #define MIPS_MAX_CPUS   4
-#define MIPS_TLB_ENTRIES 48
+#define MIPS_TLB_ENTRIES       64
+#define MIPS_R4400_TLB_ENTRIES 48
+#define MIPS_R3000_TLB_ENTRIES 64
 #define MIPS_INITMEMSIZE (64u * 1024u * 1024u)
 #define MIPS_MAXMEMSIZE  (480u * 1024u * 1024u)
 #define TMR_CLK         0
@@ -123,6 +125,13 @@
 #define ST_CU2          (1u << 30)
 #define ST_CU3          (1u << 31)
 
+/* R2000/R3000 CP0 Status bits */
+#define ST_R3K_IEC      (1u << 0)
+#define ST_R3K_KUC      (1u << 1)
+#define ST_R3K_ISC      (1u << 16)
+#define ST_R3K_SWC      (1u << 17)
+#define ST_R3K_CM       (1u << 19)
+
 /* CP0 Cause bits */
 #define CAUSE_EXC_SHIFT 2
 #define CAUSE_EXC_MASK  (0x1Fu << 2)
@@ -158,8 +167,13 @@
 #define EXC_FPE         15
 #define EXC_WATCH       23
 
-/* R4400 IDs */
+/* R4400 / R3000 / R2000 IDs */
+#define MIPS_PRID_R2000 0x00000120u
+#define MIPS_PRID_R3000 0x00000230u
+#define MIPS_PRID_R4000 0x00000430u
 #define MIPS_PRID_R4400 0x00000450u
+#define MIPS_FIR_R2010  0x00000200u
+#define MIPS_FIR_R3010  0x00000300u
 #define MIPS_FIR_R4400  0x00000500u
 
 /* Memory access types */
@@ -200,6 +214,11 @@ typedef struct {
     uint32 hw_irq;
     uint32 count_sub;
     t_bool halted;
+    t_bool is_r3000;
+    uint8 r3k_dcache[65536];
+    uint8 r3k_icache[65536];
+    uint32 r3k_dtag[16384];
+    uint32 r3k_itag[16384];
     MIPS_TLB_ENTRY tlb[MIPS_TLB_ENTRIES];
 } MIPS_CPU;
 

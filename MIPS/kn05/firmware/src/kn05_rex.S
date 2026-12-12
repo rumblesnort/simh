@@ -39,15 +39,38 @@
 #   [NETBSD]   NetBSD 10.x/11.x pmax (dec_prom.h) - cross-referenced for REX
 #              callback vector offsets and DEC_REX_MAGIC (no code copied)
 
-.equ SCC1_BASE,      0xBF980000
-.equ SCC1_CHB_CTL,   0xBF980000
-.equ SCC1_CHB_DATA,  0xBF980004
-.equ IOASIC_SCSI_PTR, 0xBF840000
-.equ IOASIC_CSR,     0xBF840100
-.equ IOASIC_IMSK,    0xBF840120
-.equ ASC_BASE,       0xBFB00000
-.equ KN05_HALT_REG,  0xBFF800FC
-.equ KN05_HALT_VAL,  0x48414C54
+.equ SLOT3_BASE,      0xBF800000
+.equ SCC_CON_CTL,     0xBF980000
+.equ SCC_CON_DATA,    0xBF980004
+.equ IOASIC_SCSI_PTR, SLOT3_BASE + 0x040000
+.equ IOASIC_CSR,      SLOT3_BASE + 0x040100
+.equ IOASIC_IMSK,     SLOT3_BASE + 0x040120
+.equ ASC_BASE,        SLOT3_BASE + 0x300000
+.equ TC_SLOT_BASE,    0xBE000000
+.equ TC_SLOT_SHIFT,   23
+.equ TC_SLOT_SIZE_MB, 8
+.equ SYSID_VAL,       0x82040201
+.equ MAX_RAM,         0x1E000000
+.equ KN05_HALT_REG,   0xBFF800FC
+.equ KN05_HALT_VAL,   0x48414C54
+.equ CON_MODE_DZ,     0
+.equ DZ_BASE,         0xBFE00000
+.equ DZ_TCR_VAL,      0x0008
+.equ DMA_MODE_PMAZ,   0
+.equ PMAZ_DMAR,       0xBF440000
+.equ PMAZ_SRAM,       0xBF480000
+.equ KN02_CSR_ADDR,   0xBFF00000
+.equ DMA_MODE_SII,    0
+.equ SII_BASE,        0xBA000000
+.equ SII_SRAM,        0xBB000000
+.equ SII_GAP4,        0
+.equ CON_MODE_SSC,    0
+.equ SSC_BASE,        0xB0140000
+.equ DMA_MODE_UQ,     0
+.equ UQ_BASE,         0xB0001468
+.equ UQ_RPKT_HDR,     0xA0003000
+.equ UQ_CPKT_HDR,     0xA0003080
+.equ UQ_RING,         0xA0003100
 
 .equ DEC_REX_MAGIC,  0x30464354
 
@@ -65,6 +88,16 @@
 .org 0xBFC00000
 _reset:
     j       reset_entry
+    nop
+
+.org 0xBFC00100
+_vec_r3k_utlb:
+    j       exc_handler
+    nop
+
+.org 0xBFC00180
+_vec_r3k_gen:
+    j       exc_handler
     nop
 
 .org 0xBFC00200
@@ -92,9 +125,33 @@ reset_entry:
     # Enable BEV, CU0, CU1; clear ERL/EXL
     li      $t0, 0x30400000
     mtc0    $t0, $status
-    mtc0    $zero, $wired
 
-    # Invalidate all 48 TLB entries with unique unreachable VPN2s
+    # Invalidate TLB: 64 entries for R2000/R3000 (PRId imp < 4), 48 for R4000/R4400
+    mfc0    $t0, $prid
+    srl     $t0, $t0, 8
+    andi    $t0, $t0, 0xFF
+    sltiu   $t1, $t0, 4
+    beqz    $t1, tlb_init_r4k
+    nop
+
+    li      $t0, 0
+    li      $t1, 64
+    li      $t2, 0x80000000
+    mtc0    $zero, $entrylo0
+tlb_init_r3k_loop:
+    sll     $t3, $t0, 8
+    mtc0    $t3, $index
+    mtc0    $t2, $entryhi
+    tlbwi
+    addiu   $t0, $t0, 1
+    addiu   $t2, $t2, 0x1000
+    bne     $t0, $t1, tlb_init_r3k_loop
+    nop
+    b       tlb_init_done
+    nop
+
+tlb_init_r4k:
+    mtc0    $zero, $wired
     li      $t0, 0
     li      $t1, 48
     li      $t2, 0x80000000
@@ -109,18 +166,34 @@ tlb_init_loop:
     addiu   $t2, $t2, 0x2000
     bne     $t0, $t1, tlb_init_loop
     nop
+tlb_init_done:
 
-    # Mask IOASIC interrupts
+    # Mask interrupts (IOASIC or KN02 CSR; skip for SII and UQ)
+    li      $t1, DMA_MODE_SII
+    bnez    $t1, init_stack
+    nop
+    li      $t1, DMA_MODE_UQ
+    bnez    $t1, init_stack
+    nop
+    li      $t1, DMA_MODE_PMAZ
+    bnez    $t1, init_kn02_csr
+    nop
     li      $t0, IOASIC_IMSK
     sw      $zero, 0($t0)
+    b       init_stack
+    nop
+init_kn02_csr:
+    li      $t0, KN02_CSR_ADDR
+    sw      $zero, 0($t0)
+init_stack:
 
     # Set up stack
     li      $sp, 0x8000FFF0
 
-    # Detect RAM size in 16 MB steps up to 480 MB (0x1E000000)
+    # Detect RAM size in 4 MB steps up to MAX_RAM
     # Use a simple probe: read word at 0xA0000000 + off; exc_handler catches DBE
-    li      $s0, 0x01000000     # 16 MB
-    li      $s1, 0x1E000000     # 480 MB max
+    li      $s0, 0x00400000     # 4 MB
+    li      $s1, MAX_RAM        # max RAM
     li      $s2, 0              # detected bytes
     la      $s3, probe_done     # if DBE occurs, exc_handler jumps here when $k1 == 1
     li      $k1, 1
@@ -130,7 +203,7 @@ probe_loop:
     addiu   $t0, $t0, -4
     lw      $zero, 0($t0)
     move    $s2, $s0
-    li      $t1, 0x01000000
+    li      $t1, 0x00400000
     addu    $s0, $s0, $t1
     ble     $s0, $s1, probe_loop
     nop
@@ -258,39 +331,125 @@ rex_callvec:
 # Console I/O (SCC1 Ch B)
 # ============================================================================
 rex_putchar:
-    li      $t0, SCC1_CHB_CTL
+    li      $t0, CON_MODE_SSC
+    bnez    $t0, ssc_putchar
+    nop
+    li      $t0, CON_MODE_DZ
+    bnez    $t0, dz_putchar
+    nop
+    li      $t0, SCC_CON_CTL
 pc_wait:
     lw      $t1, 0($t0)
     srl     $t1, $t1, 8
     andi    $t1, $t1, 0x04      # TxEmpty
     beqz    $t1, pc_wait
     nop
-    li      $t0, SCC1_CHB_DATA
+    li      $t0, SCC_CON_DATA
     sll     $t1, $a0, 8
     sw      $t1, 0($t0)
     jr      $ra
     nop
 
+dz_putchar:
+    li      $t0, DZ_BASE
+    li      $t1, 0x0020         # MSE
+    sh      $t1, 0x00($t0)
+    li      $t1, DZ_TCR_VAL     # TCR console line
+    sh      $t1, 0x10($t0)
+dz_pc_wait:
+    lhu     $t1, 0x00($t0)
+    andi    $t1, $t1, 0x8000    # TRDY
+    beqz    $t1, dz_pc_wait
+    nop
+    andi    $t1, $a0, 0xFF
+    sh      $t1, 0x18($t0)      # TDR
+    jr      $ra
+    nop
+
+ssc_putchar:
+    li      $t0, SSC_BASE
+ssc_pc_wait:
+    lw      $t1, 0x88($t0)      # TXCS
+    andi    $t1, $t1, 0x0080    # DONE
+    beqz    $t1, ssc_pc_wait
+    nop
+    andi    $t1, $a0, 0xFF
+    sw      $t1, 0x8C($t0)      # TXDB
+    jr      $ra
+    nop
+
 rex_getchar:
-    li      $t0, SCC1_CHB_CTL
+    li      $t0, CON_MODE_SSC
+    bnez    $t0, ssc_getchar
+    nop
+    li      $t0, CON_MODE_DZ
+    bnez    $t0, dz_getchar
+    nop
+    li      $t0, SCC_CON_CTL
 gc_wait:
     lw      $t1, 0($t0)
     srl     $t1, $t1, 8
     andi    $t1, $t1, 0x01      # RxAvail
     beqz    $t1, gc_wait
     nop
-    li      $t0, SCC1_CHB_DATA
+    li      $t0, SCC_CON_DATA
     lw      $v0, 0($t0)
     srl     $v0, $v0, 8
     andi    $v0, $v0, 0xFF
     jr      $ra
     nop
 
+dz_getchar:
+    li      $t0, DZ_BASE
+dz_gc_wait:
+    lhu     $t1, 0x00($t0)
+    andi    $t1, $t1, 0x0080    # RDONE
+    beqz    $t1, dz_gc_wait
+    nop
+    lhu     $v0, 0x08($t0)      # RBUF
+    andi    $v0, $v0, 0xFF
+    jr      $ra
+    nop
+
+ssc_getchar:
+    li      $t0, SSC_BASE
+ssc_gc_wait:
+    lw      $t1, 0x80($t0)      # RXCS
+    andi    $t1, $t1, 0x0080    # DONE
+    beqz    $t1, ssc_gc_wait
+    nop
+    lw      $v0, 0x84($t0)      # RXDB
+    andi    $v0, $v0, 0xFF
+    jr      $ra
+    nop
+
 rex_io_poll:
-    li      $t0, SCC1_CHB_CTL
+    li      $t0, CON_MODE_SSC
+    bnez    $t0, ssc_io_poll
+    nop
+    li      $t0, CON_MODE_DZ
+    bnez    $t0, dz_io_poll
+    nop
+    li      $t0, SCC_CON_CTL
     lw      $v0, 0($t0)
     srl     $v0, $v0, 8
     andi    $v0, $v0, 0x01
+    jr      $ra
+    nop
+
+dz_io_poll:
+    li      $t0, DZ_BASE
+    lhu     $v0, 0x00($t0)
+    andi    $v0, $v0, 0x0080
+    srl     $v0, $v0, 7
+    jr      $ra
+    nop
+
+ssc_io_poll:
+    li      $t0, SSC_BASE
+    lw      $v0, 0x80($t0)
+    andi    $v0, $v0, 0x0080
+    srl     $v0, $v0, 7
     jr      $ra
     nop
 
@@ -831,14 +990,14 @@ ue_done:
     nop
 
 rex_slot_address:
-    li      $t0, 0xBE000000
-    sll     $t1, $a0, 23
+    li      $t0, TC_SLOT_BASE
+    sll     $t1, $a0, TC_SLOT_SHIFT
     addu    $v0, $t0, $t1
     jr      $ra
     nop
 
 rex_wbflush:
-    sync
+    nop
     jr      $ra
     nop
 
@@ -854,7 +1013,7 @@ md_done:
     nop
 
 rex_getsysid:
-    li      $v0, 0x82040201
+    li      $v0, SYSID_VAL
     jr      $ra
     nop
 
@@ -964,6 +1123,13 @@ bi_got_tgt:
     li      $t1, WS_BOOT_TGT
     sw      $t0, 0($t1)
 
+    li      $t1, DMA_MODE_SII
+    bnez    $t1, sii_bootinit
+    nop
+    li      $t1, DMA_MODE_UQ
+    bnez    $t1, uq_bootinit
+    nop
+
     li      $t2, ASC_BASE
     li      $t3, 2              # Reset chip
     sw      $t3, 0x0C($t2)
@@ -1009,6 +1175,108 @@ bi_done:
     jr      $ra
     nop
 
+sii_bootinit:
+    li      $t2, SII_BASE
+    li      $t3, 0x0100         # CHIP_RST
+    sh      $t3, 0x50($t2)
+    li      $t3, 7              # ID = 7
+    sh      $t3, 0x10($t2)
+    li      $t3, 4              # DICTRL PRE
+    sh      $t3, 0x54($t2)
+    sh      $zero, 0x0C($t2)    # CSR = 0
+    sh      $t0, 0x14($t2)      # SLCSR = target
+    li      $t3, 0x0440         # SELECT
+    sh      $t3, 0x50($t2)
+    lhu     $t3, 0x48($t2)      # CSTAT
+    andi    $t3, $t3, 0x0040    # CON?
+    beqz    $t3, bi_fail
+    nop
+    # Zero 6-byte TEST UNIT READY CDB in SII_SRAM (16 bytes)
+    li      $t4, SII_SRAM
+    sw      $zero, 0($t4)
+    sw      $zero, 4($t4)
+    sw      $zero, 8($t4)
+    sw      $zero, 12($t4)
+    sh      $zero, 0x2C($t2)    # DMADDRL = 0
+    sh      $zero, 0x30($t2)    # DMADDRH = 0
+    li      $t3, 6
+    sh      $t3, 0x28($t2)      # DMLOTC = 6
+    li      $t3, 0x8842         # DMA | XFER | CON | CMD(2)
+    sh      $t3, 0x50($t2)
+    li      $t3, 0x0843         # XFER | CON | STS(3)
+    sh      $t3, 0x50($t2)
+    li      $t3, 0x0847         # XFER | CON | MSGI(7)
+    sh      $t3, 0x50($t2)
+    li      $t3, 0x0200         # DISCON
+    sh      $t3, 0x50($t2)
+    li      $v0, 0
+    b       bi_done
+    nop
+
+uq_bootinit:
+    # UQSSP 4-step initialization + MSCP ONLINE on Q-bus RQ (PA 0x10001468)
+    li      $t2, UQ_BASE
+    sh      $zero, 0($t2)       # Write IP -> reset controller to Step 1
+uq_s1:
+    lhu     $t3, 2($t2)
+    andi    $t4, $t3, 0x0800    # SA_S1
+    beqz    $t4, uq_s1
+    nop
+    li      $t3, 0x8000         # Ring 1x1, no interrupts
+    sh      $t3, 2($t2)
+uq_s2:
+    lhu     $t3, 2($t2)
+    andi    $t4, $t3, 0x1000    # SA_S2
+    beqz    $t4, uq_s2
+    nop
+    li      $t3, 0x3100         # UQ_RING PA low 16
+    sh      $t3, 2($t2)
+uq_s3:
+    lhu     $t3, 2($t2)
+    andi    $t4, $t3, 0x2000    # SA_S3
+    beqz    $t4, uq_s3
+    nop
+    sh      $zero, 2($t2)       # UQ_RING PA high 16
+uq_s4:
+    lhu     $t3, 2($t2)
+    andi    $t4, $t3, 0x4000    # SA_S4
+    beqz    $t4, uq_s4
+    nop
+    li      $t3, 0x0001         # GO
+    sh      $t3, 2($t2)
+
+    # Zero UQ_RPKT_HDR..UQ_CPKT_HDR+0x7F
+    li      $t4, UQ_RPKT_HDR
+    li      $t5, 64
+uq_bi_clr:
+    sw      $zero, 0($t4)
+    addiu   $t4, $t4, 4
+    addiu   $t5, $t5, -1
+    bnez    $t5, uq_bi_clr
+    nop
+
+    # Build MSCP ONLINE command in UQ_CPKT_HDR
+    li      $t4, UQ_CPKT_HDR
+    li      $t3, 0x0010         # UQ_HLNT = 16
+    sh      $t3, 0($t4)
+    sh      $t0, 8($t4)         # CMD_UN = unit
+    li      $t3, 0x0009         # OP_ONL
+    sh      $t3, 12($t4)
+
+    li      $t5, UQ_RING
+    li      $t3, 0x80003004     # rpkt | OWN
+    sw      $t3, 0($t5)
+    li      $t3, 0x80003084     # cpkt | OWN
+    sw      $t3, 4($t5)
+    lhu     $zero, 0($t2)       # Wake controller (read IP)
+uq_bi_wait:
+    lw      $t3, 0($t5)
+    bltz    $t3, uq_bi_wait
+    nop
+    li      $v0, 0
+    b       bi_done
+    nop
+
 # rex_bootread(lbn, buf, nbytes)
 rex_bootread:
     addiu   $sp, $sp, -32
@@ -1022,6 +1290,13 @@ rex_bootread:
     move    $s1, $a1            # dst buf
     move    $s2, $a2            # remaining bytes
     move    $s3, $a2            # total bytes to return
+
+    li      $t1, DMA_MODE_SII
+    bnez    $t1, sii_br_loop
+    nop
+    li      $t1, DMA_MODE_UQ
+    bnez    $t1, uq_br_loop
+    nop
 
 br_loop:
     blez    $s2, br_ok
@@ -1075,10 +1350,13 @@ br_have_len:
     bnez    $t1, br_err
     nop
 
-    # Setup IOASIC SCSI DMA to WS_BOUNCE (PA 0x00004000 << 3)
+    # Setup SCSI DMA (IOASIC WS_BOUNCE or PMAZ-AA SRAM)
     addiu   $t4, $s4, 511
     srl     $t4, $t4, 9
     sll     $t4, $t4, 9         # dma_bytes = nsec * 512 (recomputed after asc_wait_int)
+    li      $t5, DMA_MODE_PMAZ
+    bnez    $t5, br_pmaz_setup
+    nop
     li      $t5, IOASIC_SCSI_PTR
     li      $t6, 0x00004000
     sll     $t6, $t6, 3
@@ -1088,6 +1366,12 @@ br_have_len:
     li      $t7, 0x00060000     # DMA_DIR (read) | DMA_EN
     or      $t6, $t6, $t7
     sw      $t6, 0($t5)
+    b       br_asc_go
+    nop
+br_pmaz_setup:
+    li      $t5, PMAZ_DMAR
+    sw      $zero, 0($t5)
+br_asc_go:
 
     li      $t2, ASC_BASE
     andi    $t3, $t4, 0xFF
@@ -1100,12 +1384,16 @@ br_have_len:
     jal     asc_wait_int
     nop
 
-    # Disable SCSI DMA
+    # Disable IOASIC SCSI DMA (no-op for PMAZ)
+    li      $t5, DMA_MODE_PMAZ
+    bnez    $t5, br_skip_ioasic_dis
+    nop
     li      $t5, IOASIC_CSR
     lw      $t6, 0($t5)
     li      $t7, ~0x00020000
     and     $t6, $t6, $t7
     sw      $t6, 0($t5)
+br_skip_ioasic_dis:
 
     # Status + Message
     li      $t2, ASC_BASE
@@ -1121,9 +1409,17 @@ br_have_len:
     jal     asc_wait_int
     nop
 
-    # Copy chunk from WS_BOUNCE to $s1
+    # Copy chunk from WS_BOUNCE or PMAZ_SRAM to $s1
     move    $a0, $s1
+    li      $t5, DMA_MODE_PMAZ
+    bnez    $t5, br_copy_pmaz
+    nop
     li      $a1, WS_BOUNCE
+    b       br_do_copy
+    nop
+br_copy_pmaz:
+    li      $a1, PMAZ_SRAM
+br_do_copy:
     move    $a2, $s4
     jal     rex_memcpy
     nop
@@ -1149,6 +1445,236 @@ br_done:
     lw      $s4, 20($sp)
     addiu   $sp, $sp, 32
     jr      $ra
+    nop
+
+# SII SRAM byte write: $a0 = logical offset, $a1 = byte
+sii_sram_put:
+    li      $t0, SII_GAP4
+    bnez    $t0, ssp_g4
+    nop
+    andi    $t1, $a0, 1
+    andi    $t2, $a0, ~1
+    sll     $t2, $t2, 1
+    or      $t2, $t2, $t1
+    b       ssp_wr
+    nop
+ssp_g4:
+    andi    $t1, $a0, 3
+    andi    $t2, $a0, ~3
+    sll     $t2, $t2, 1
+    or      $t2, $t2, $t1
+ssp_wr:
+    li      $t3, SII_SRAM
+    addu    $t3, $t3, $t2
+    sb      $a1, 0($t3)
+    jr      $ra
+    nop
+
+# SII SRAM byte read: $a0 = logical offset -> $v0 = byte
+sii_sram_get:
+    li      $t0, SII_GAP4
+    bnez    $t0, ssg_g4
+    nop
+    andi    $t1, $a0, 1
+    andi    $t2, $a0, ~1
+    sll     $t2, $t2, 1
+    or      $t2, $t2, $t1
+    b       ssg_rd
+    nop
+ssg_g4:
+    andi    $t1, $a0, 3
+    andi    $t2, $a0, ~3
+    sll     $t2, $t2, 1
+    or      $t2, $t2, $t1
+ssg_rd:
+    li      $t3, SII_SRAM
+    addu    $t3, $t3, $t2
+    lbu     $v0, 0($t3)
+    jr      $ra
+    nop
+
+sii_br_loop:
+    blez    $s2, br_ok
+    nop
+    li      $s4, 4096
+    blt     $s2, $s4, sii_chk_len
+    nop
+    b       sii_have_len
+    nop
+sii_chk_len:
+    move    $s4, $s2
+sii_have_len:
+    li      $t2, SII_BASE
+    li      $t1, WS_BOOT_TGT
+    lw      $t1, 0($t1)
+    sh      $t1, 0x14($t2)      # SLCSR
+    li      $t3, 0x0440         # SELECT
+    sh      $t3, 0x50($t2)
+    lhu     $t3, 0x48($t2)
+    andi    $t3, $t3, 0x0040
+    beqz    $t3, br_err
+    nop
+
+    # Write 10-byte READ(10) CDB to SII_SRAM
+    li      $a0, 0
+    li      $a1, 0x28
+    jal     sii_sram_put
+    nop
+    li      $a0, 1
+    li      $a1, 0
+    jal     sii_sram_put
+    nop
+    li      $a0, 2
+    srl     $a1, $s0, 24
+    jal     sii_sram_put
+    nop
+    li      $a0, 3
+    srl     $a1, $s0, 16
+    andi    $a1, $a1, 0xFF
+    jal     sii_sram_put
+    nop
+    li      $a0, 4
+    srl     $a1, $s0, 8
+    andi    $a1, $a1, 0xFF
+    jal     sii_sram_put
+    nop
+    li      $a0, 5
+    andi    $a1, $s0, 0xFF
+    jal     sii_sram_put
+    nop
+    li      $a0, 6
+    li      $a1, 0
+    jal     sii_sram_put
+    nop
+    addiu   $t4, $s4, 511
+    srl     $t4, $t4, 9         # nsec
+    li      $a0, 7
+    srl     $a1, $t4, 8
+    andi    $a1, $a1, 0xFF
+    jal     sii_sram_put
+    nop
+    li      $a0, 8
+    andi    $a1, $t4, 0xFF
+    jal     sii_sram_put
+    nop
+    li      $a0, 9
+    li      $a1, 0
+    jal     sii_sram_put
+    nop
+
+    li      $t2, SII_BASE
+    sh      $zero, 0x2C($t2)
+    sh      $zero, 0x30($t2)
+    li      $t3, 10
+    sh      $t3, 0x28($t2)
+    li      $t3, 0x8842         # DMA | XFER | CON | CMD(2)
+    sh      $t3, 0x50($t2)
+
+    addiu   $t4, $s4, 511
+    srl     $t4, $t4, 9
+    sll     $t4, $t4, 9         # dma_bytes = nsec * 512
+    sh      $zero, 0x2C($t2)
+    sh      $zero, 0x30($t2)
+    sh      $t4, 0x28($t2)
+    li      $t3, 0x8841         # DMA | XFER | CON | DATI(1)
+    sh      $t3, 0x50($t2)
+
+    li      $t3, 0x0843         # XFER | CON | STS(3)
+    sh      $t3, 0x50($t2)
+    li      $t3, 0x0847         # XFER | CON | MSGI(7)
+    sh      $t3, 0x50($t2)
+    li      $t3, 0x0200         # DISCON
+    sh      $t3, 0x50($t2)
+
+    # Copy $s4 bytes from SII_SRAM to $s1
+    li      $t5, 0
+sii_cp_lp:
+    beq     $t5, $s4, sii_cp_done
+    nop
+    move    $a0, $t5
+    jal     sii_sram_get
+    nop
+    addu    $t6, $s1, $t5
+    sb      $v0, 0($t6)
+    addiu   $t5, $t5, 1
+    b       sii_cp_lp
+    nop
+sii_cp_done:
+    addu    $s1, $s1, $s4
+    subu    $s2, $s2, $s4
+    addiu   $s0, $s0, 8
+    b       sii_br_loop
+    nop
+
+uq_br_loop:
+    blez    $s2, br_ok
+    nop
+    li      $s4, 4096
+    blt     $s2, $s4, uq_chk_len
+    nop
+    b       uq_have_len
+    nop
+uq_chk_len:
+    move    $s4, $s2
+uq_have_len:
+    addiu   $t7, $s4, 511
+    srl     $t7, $t7, 9         # nsec
+    sll     $t6, $t7, 9         # bc = nsec * 512
+
+    # Zero UQ_RPKT_HDR..UQ_CPKT_HDR+0x7F
+    li      $t4, UQ_RPKT_HDR
+    li      $t5, 64
+uq_br_clr:
+    sw      $zero, 0($t4)
+    addiu   $t4, $t4, 4
+    addiu   $t5, $t5, -1
+    bnez    $t5, uq_br_clr
+    nop
+
+    # Build MSCP READ command
+    li      $t4, UQ_CPKT_HDR
+    li      $t3, 0x0024         # UQ_HLNT = 36
+    sh      $t3, 0($t4)
+    li      $t1, WS_BOOT_TGT
+    lw      $t1, 0($t1)
+    sh      $t1, 8($t4)         # CMD_UN
+    li      $t3, 0x0021         # OP_RD
+    sh      $t3, 12($t4)
+    sw      $t6, 16($t4)        # RW_BC
+    li      $t3, 0x00004000     # WS_BOUNCE PA
+    sw      $t3, 20($t4)        # RW_BA
+    sw      $s0, 32($t4)        # RW_LBN
+
+    li      $t2, UQ_BASE
+    li      $t5, UQ_RING
+    li      $t3, 0x80003004
+    sw      $t3, 0($t5)
+    li      $t3, 0x80003084
+    sw      $t3, 4($t5)
+    lhu     $zero, 0($t2)       # Wake controller (read IP)
+uq_br_wait:
+    lw      $t3, 0($t5)
+    bltz    $t3, uq_br_wait
+    nop
+
+    # Copy $s4 bytes from WS_BOUNCE to $s1
+    li      $t4, WS_BOUNCE
+    li      $t5, 0
+uq_cp_lp:
+    beq     $t5, $s4, uq_cp_done
+    nop
+    addu    $t3, $t4, $t5
+    lbu     $t1, 0($t3)
+    addu    $t3, $s1, $t5
+    sb      $t1, 0($t3)
+    addiu   $t5, $t5, 1
+    b       uq_cp_lp
+    nop
+uq_cp_done:
+    addu    $s1, $s1, $s4
+    subu    $s2, $s2, $s4
+    addu    $s0, $s0, $t7
+    b       uq_br_loop
     nop
 
 rex_bootwrite:
@@ -1465,7 +1991,7 @@ cmd_done:
 tcinfo_data:
     .word 1     # revision
     .word 40    # clk_period (25 MHz)
-    .word 8     # slot_size (8 MB)
+    .word TC_SLOT_SIZE_MB # slot_size (MB)
     .word 10    # io_timeout
     .word 64    # dma_range
     .word 64    # max_dma_burst

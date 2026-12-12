@@ -127,7 +127,11 @@ static UNIT rz_unit[] = {
 static MTAB rz_mod[] = {
     { MTAB_XTD|MTAB_VUN, 0, "write enabled", "WRITEENABLED", &scsi_set_wlk, &scsi_show_wlk, NULL },
     { MTAB_XTD|MTAB_VUN, 1, NULL, "LOCKED", &scsi_set_wlk, NULL, NULL },
+#if defined(MIPS_MACH_3MAX)
+    { MTAB_XTD|MTAB_VDV, 0, "PMAZ-AA NCR 53C94 SCSI-2 Controller asc0, TC Slot 5, PA 0x1F400000, ID 7", NULL, NULL, NULL, NULL, "Display SCSI controller" },
+#else
     { MTAB_XTD|MTAB_VDV, 0, "NCR 53C94 SCSI-2 Controller asc0, PA 0x1FB00000, ID 7", NULL, NULL, NULL, NULL, "Display SCSI controller" },
+#endif
     { MTAB_XTD|MTAB_VUN, RZ24_DTYPE,  NULL, "RZ24",  &rz_set_type, NULL, NULL },
     { MTAB_XTD|MTAB_VUN, RZ25_DTYPE,  NULL, "RZ25",  &rz_set_type, NULL, NULL },
     { MTAB_XTD|MTAB_VUN, RZ26_DTYPE,  NULL, "RZ26",  &rz_set_type, NULL, NULL },

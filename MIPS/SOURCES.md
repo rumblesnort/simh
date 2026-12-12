@@ -50,6 +50,7 @@ All source files, definitions, REX PROM firmware, assembler tooling, and tests u
 ## Upstream SIMH Base Code (MIT-style License)
 
 - **Open SIMH V4.1-0** (`VAX/vax4xx_rz94.c`, `VAX/vax_rzdev.h`, `sim_scsi.c`, `sim_scsi.h`; Copyright (c) 2019, Matt Burke) — adaptation base for `MIPS/mips_asc.c` and `MIPS/mips_rzdev.h`.
+- **Open SIMH V4.1-0** (`PDP11/pdp11_rq.c`, `PDP11/pdp11_uqssp.h`, `PDP11/pdp11_mscp.h`; Copyright (c) 2002-2013, Robert M Supnik) — Q-bus UQSSP/MSCP disk controller reused directly by `mipsfair` (`KN210`/`KN220`) via `MIPS/kn210/kn210_qbus_defs.h`.
 - **Open SIMH V4.1-0** (`stub/`; Copyright (c) 2020, Lars Brinkhoff) — initial simulator skeleton structure.
 
 ## Open-Source OS Hardware Cross-References (Factual Register/Bitmask Verification Only — No Code Copied)
@@ -64,9 +65,14 @@ All source files, definitions, REX PROM firmware, assembler tooling, and tests u
 
 ## Guest Operating System Regression Targets (Black-Box Testing Only)
 
-- **ULTRIX V4.5 (Rev. 47) RISC** (`3MAX+/Ultrix_RISC_4.5.img`, mounted read-only) — used strictly for Phase 3 boot regression (validating DEC pmax bootblock `0x0002757a`, REX `argc`/`argv` handoff, Slot 3 register map, IOASIC SCC TX DMA, DS1287 256 Hz RTC, and `asc0` SCSI probing).
-- **NetBSD 11.1/pmax** (`3MAX+/NetBSD-11.1-pmax.iso`) — planned Phase 4 secondary OS regression target.
+- **ULTRIX V4.5 (Rev. 47) RISC** (`3MAX+/Ultrix_RISC_4.5.img`, mounted read-only) — black-box boot, networking, and persistence regression target across `ds5900`/`3maxplus` and `mipsfair` (`KN210` DECsystem 5400).
+- **NetBSD 11.1/pmax** (`3MAX+/NetBSD-11.1-pmax.iso`) — black-box boot and networking regression target across `ds5900`, `3maxplus` (R3000/R4400), `3min` (R3000/R4000), `maxine` (R3000/R4000), `3max` (R3000), `pmax` (R2000), and `mipsmate` (R3000).
 - **[AM7990]**: AMD *Am7990 Local Area Network Controller for Ethernet (LANCE)* Data Sheet.
+- **[DC7061]**: Digital Equipment Corporation, *DC7061 SII SCSI Interface Chip Specification*.
+- **[DC7085]**: Digital Equipment Corporation, *DC7085 / DZ11 Asynchronous Serial Multiplexer Technical Manual*.
+- **[CQBIC]**: Digital Equipment Corporation, *CQBIC (CVAX Q22-bus Interface Chip) Technical Manual*.
+- **[CVAXSSC]**: Digital Equipment Corporation, *CVAX System Support Chip (DC339) User's Guide*.
+- **[UQSSP]**: Digital Equipment Corporation, *UQSSP / MSCP Storage Architecture Reference Manual*.
 - **[BT459]**: Brooktree *Bt459 135 MHz Monolithic CMOS 256x24 Color Palette RAMDAC* Data Sheet.
 - **[PMAG]**: Digital Equipment Corporation, *PMAG-AA/BA/B-BA/JA Framebuffer Functional Specifications*.
 - **[AM79C30]**: AMD *Am79C30A Digital Subscriber Controller (DECaudio)* Data Sheet.

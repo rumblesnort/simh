@@ -40,6 +40,18 @@
 
 #include "kn05_defs.h"
 #include <stdlib.h>
+#include <time.h>
+
+static t_uint64 kn05_monotonic_ns(void)
+{
+#if !defined(_WIN32)
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (t_uint64)ts.tv_sec * 1000000000ULL + (t_uint64)ts.tv_nsec;
+#else
+    return (t_uint64)sim_os_msec() * 1000000ULL;
+#endif
+}
 
 extern UNIT cpu_unit;
 
@@ -81,22 +93,38 @@ static UNIT ioasic_unit = { UDATA(&ioasic_svc, 0, 0) };
 static const char *rom_description(DEVICE *dptr)
 {
     (void)dptr;
+#if defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+    return "256KB REX Firmware ROM, PA 0x1C000000/0x1FC00000";
+#else
     return "KN05-AA 256KB REX Firmware ROM, PA 0x1F800000/0x1FC00000";
+#endif
 }
 
 static MTAB rom_mod[] = {
+#if defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+    { MTAB_XTD|MTAB_VDV, 0, "256KB REX Firmware ROM, PA 0x1C000000/0x1FC00000", NULL, NULL, NULL, NULL, "Display ROM window" },
+#else
     { MTAB_XTD|MTAB_VDV, 0, "KN05-AA 256KB REX Firmware ROM, PA 0x1F800000/0x1FC00000", NULL, NULL, NULL, NULL, "Display ROM window" },
+#endif
     { 0 }
 };
 
 static const char *ioasic_description(DEVICE *dptr)
 {
     (void)dptr;
+#if defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+    return "DEC IOASIC, PA 0x1C040000, SCSI/LANCE/SCC DMA, ESAR, MCR";
+#else
     return "DEC KN05 I/O ASIC, PA 0x1F840000, SCSI/LANCE/SCC DMA, ESAR, MCR, MBCSR";
+#endif
 }
 
 static MTAB ioasic_mod[] = {
+#if defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+    { MTAB_XTD|MTAB_VDV, 0, "DEC IOASIC, PA 0x1C040000, SCSI/LANCE/SCC DMA, ESAR, MCR", NULL, NULL, NULL, NULL, "Display IOASIC configuration" },
+#else
     { MTAB_XTD|MTAB_VDV, 0, "DEC KN05 I/O ASIC, PA 0x1F840000, SCSI/LANCE/SCC DMA, ESAR, MCR, MBCSR", NULL, NULL, NULL, NULL, "Display IOASIC configuration" },
+#endif
     { 0 }
 };
 
@@ -134,9 +162,9 @@ static t_stat rom_reset(DEVICE *dptr)
 static void ioasic_update_irq(void)
 {
     if (ioasic_intr & ioasic_imsk)
-        mips_irq_set(0, CAUSE_IP2);
+        mips_irq_set(0, IOASIC_CPU_IRQ);
     else
-        mips_irq_clr(0, CAUSE_IP2);
+        mips_irq_clr(0, IOASIC_CPU_IRQ);
 }
 
 void ioasic_irq_set(uint32 bit)
@@ -197,6 +225,11 @@ static t_stat ioasic_svc(UNIT *uptr)
         t_uint64 pa = (t_uint64)(ioasic_scc_t1_ptr >> 3);
         if ((pa & 0xFFFu) != 0) {
             while (pa < kn05_ram_size) {
+#if defined(MIPS_MACH_MAXINE)
+                uint32 w = 0;
+                memcpy(&w, kn05_ram + pa, 4);
+                sim_putchar((uint8)((w >> 8) & 0xFFu));
+#endif
                 pa += 4;
                 if ((pa & 0xFFFu) == 0)
                     break;
@@ -225,6 +258,7 @@ static uint32 ioasic_read(uint32 offset)
     case 0x1B0: return ioasic_scsi_scr;
     case 0x1C0: return ioasic_scsi_sdr0;
     case 0x1D0: return ioasic_scsi_sdr1;
+    case 0x1E0: return (uint32)(kn05_monotonic_ns() / 40ULL); /* 25 MHz TC bus cycle counter */
     default:    return ioasic_regs[(reg >> 2) & 0x7Fu];
     }
 }
@@ -353,6 +387,23 @@ void ioasic_scsi_dma_from_mem(uint8 *buf, uint32 len)
 t_bool ioasic_scc1_rx_dma_put(uint8 ch)
 {
     t_uint64 pa;
+#if defined(MIPS_MACH_MAXINE)
+    if (!(ioasic_csr & IO_SSR_SCC0_RX_DMA_EN))
+        return FALSE;
+    ensure_ram();
+    pa = (t_uint64)(ioasic_scc_r1_ptr >> 3);
+    if (pa + 3 < kn05_ram_size) {
+        kn05_ram[pa]     = 0;
+        kn05_ram[pa + 1] = ch;
+        kn05_ram[pa + 2] = 0;
+        kn05_ram[pa + 3] = 0;
+    }
+    pa += 4;
+    ioasic_scc_r1_ptr = (uint32)(pa << 3);
+    if ((pa & 0x7FFu) == 0)
+        ioasic_irq_set(IO_INR_R1_HALF_PAGE);
+    return TRUE;
+#else
     if (!(ioasic_csr & IO_SSR_SCC1_RX_DMA_EN))
         return FALSE;
     ensure_ram();
@@ -368,6 +419,7 @@ t_bool ioasic_scc1_rx_dma_put(uint8 ch)
     if ((pa & 0x7FFu) == 0)
         ioasic_irq_set(IO_INR_R2_HALF_PAGE);
     return TRUE;
+#endif
 }
 
 t_uint64 ioasic_lance_dmaptr_pa(void)
@@ -420,8 +472,21 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
         *val = v;
         return TRUE;
     }
-    if (pa < KN05_PHYS_TC0)
+    if (pa < KN05_PHYS_TC0) {
+#if defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+        if (pa >= 0x0C000000ULL && pa < 0x10000000ULL) {
+#if defined(MIPS_MACH_MAXINE)
+            if (pa >= 0x0CA00000ULL && pa < 0x0CC00000ULL) {
+                *val = (uint32)(kn05_monotonic_ns() / 1000ULL); /* 1 MHz XINE_REG_FCTR */
+                return TRUE;
+            }
+#endif
+            *val = (pa < KN05_PHYS_ERRADR) ? kn05_mcr : 0;
+            return TRUE;
+        }
+#endif
         return FALSE; /* Unpopulated RAM -> bus error */
+    }
 
     if ((pa >= KN05_PHYS_ROM0 && pa < KN05_PHYS_ROM0 + KN05_ROM_SIZE) ||
         (pa >= KN05_PHYS_ROM1 && pa < KN05_PHYS_ROM1 + KN05_ROM_SIZE)) {
@@ -480,7 +545,13 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
         *val = mips_rtc_read((uint32)(pa - KN05_PHYS_RTC));
         return TRUE;
     }
-    if (pa >= KN05_PHYS_SCSI && pa < KN05_PHYS_ROM1) {
+#if defined(MIPS_MACH_MAXINE)
+    if (pa >= KN05_PHYS_DTOP && pa < KN05_PHYS_SCSI) {
+        *val = 0;
+        return TRUE;
+    }
+#endif
+    if (pa >= KN05_PHYS_SCSI && pa < KN05_PHYS_SCSI + 0x40000ULL) {
         *val = mips_asc_read((uint32)(pa - KN05_PHYS_SCSI));
         return TRUE;
     }
@@ -515,8 +586,16 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
         memcpy(kn05_ram + pa, &val, width);
         return TRUE;
     }
-    if (pa < KN05_PHYS_TC0)
+    if (pa < KN05_PHYS_TC0) {
+#if defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+        if (pa >= 0x0C000000ULL && pa < 0x10000000ULL) {
+            if (pa < KN05_PHYS_ERRADR)
+                kn05_mcr = (uint32)val;
+            return TRUE;
+        }
+#endif
         return FALSE;
+    }
 
     if (pa >= KN05_PHYS_TC0 && pa < KN05_PHYS_TC1)
         return mips_tc_write(0, (uint32)(pa - KN05_PHYS_TC0), (uint32)val);
@@ -544,7 +623,12 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
         mips_rtc_write((uint32)(pa - KN05_PHYS_RTC), (uint32)val);
         return TRUE;
     }
-    if (pa >= KN05_PHYS_SCSI && pa < KN05_PHYS_ROM1) {
+#if defined(MIPS_MACH_MAXINE)
+    if (pa >= KN05_PHYS_DTOP && pa < KN05_PHYS_SCSI) {
+        return TRUE;
+    }
+#endif
+    if (pa >= KN05_PHYS_SCSI && pa < KN05_PHYS_SCSI + 0x40000ULL) {
         mips_asc_write((uint32)(pa - KN05_PHYS_SCSI), (uint32)val);
         return TRUE;
     }

@@ -110,12 +110,26 @@ static t_stat ln_show_mac(FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 static const char *ln_description(DEVICE *dptr)
 {
     (void)dptr;
+#if defined(MIPS_MACH_3MAX)
+    return "AMD Am7990 LANCE 10Mb Ethernet, PA 0x1F900000, PMAD-AA 128KB linear SRAM";
+#elif defined(MIPS_MACH_PMAX) || defined(MIPS_MACH_MIPSMATE) || defined(MIPS_MACH_MIPSFAIR)
+    return "AMD Am7990 LANCE 10Mb Ethernet, PA 0x18000000, 64KB gap2 SRAM at 0x19000000";
+#else
     return "AMD Am7990 LANCE 10Mb Ethernet, PA 0x1F8C0000, IOASIC gap16 DMA, AUI/DESTA/H4005";
+#endif
 }
 
 static MTAB ln_mod[] = {
+#if defined(MIPS_MACH_3MAX)
+    { MTAB_XTD | MTAB_VDV, 0, "AMD Am7990 LANCE 10Mb Ethernet, PA 0x1F900000, PMAD-AA 128KB linear SRAM", NULL,
+      NULL, NULL, NULL, "Display LANCE controller" },
+#elif defined(MIPS_MACH_PMAX) || defined(MIPS_MACH_MIPSMATE) || defined(MIPS_MACH_MIPSFAIR)
+    { MTAB_XTD | MTAB_VDV, 0, "AMD Am7990 LANCE 10Mb Ethernet, PA 0x18000000, 64KB gap2 SRAM at 0x19000000", NULL,
+      NULL, NULL, NULL, "Display LANCE controller" },
+#else
     { MTAB_XTD | MTAB_VDV, 0, "AMD Am7990 LANCE 10Mb Ethernet, PA 0x1F8C0000, IOASIC gap16 DMA", NULL,
       NULL, NULL, NULL, "Display LANCE controller" },
+#endif
     { MTAB_XTD | MTAB_VDV, 0, "MAC", "MAC=xx:xx:xx:xx:xx:xx",
       &ln_set_mac, &ln_show_mac, NULL, "MAC address" },
     { MTAB_XTD | MTAB_VDV | MTAB_NMO, 0, "ETH", NULL,
@@ -158,6 +172,63 @@ static void ln_update_irq(void)
         ioasic_irq_clr(IO_INR_LANCE);
 }
 
+#if defined(MIPS_MACH_3MAX)
+extern void pmad_sram_read(uint32 off, uint8 *buf, uint32 len);
+extern void pmad_sram_write(uint32 off, const uint8 *buf, uint32 len);
+
+static void ln_mem_read(uint32 baddr, uint8 *buf, uint32 len)
+{
+    pmad_sram_read(baddr, buf, len);
+}
+
+static void ln_mem_write(uint32 baddr, const uint8 *buf, uint32 len)
+{
+    pmad_sram_write(baddr, buf, len);
+}
+
+static uint16 ln_rd16(uint32 laddr)
+{
+    uint8 b[2];
+    pmad_sram_read(laddr, b, 2);
+    return (uint16)(b[0] | (b[1] << 8));
+}
+
+static void ln_wr16(uint32 laddr, uint16 val)
+{
+    uint8 b[2];
+    b[0] = (uint8)(val & 0xFFu);
+    b[1] = (uint8)((val >> 8) & 0xFFu);
+    pmad_sram_write(laddr, b, 2);
+}
+#elif defined(MIPS_MACH_PMAX) || defined(MIPS_MACH_MIPSMATE) || defined(MIPS_MACH_MIPSFAIR)
+extern void kn01_lance_sram_read(uint32 laddr, uint8 *buf, uint32 len);
+extern void kn01_lance_sram_write(uint32 laddr, const uint8 *buf, uint32 len);
+
+static void ln_mem_read(uint32 baddr, uint8 *buf, uint32 len)
+{
+    kn01_lance_sram_read(baddr, buf, len);
+}
+
+static void ln_mem_write(uint32 baddr, const uint8 *buf, uint32 len)
+{
+    kn01_lance_sram_write(baddr, buf, len);
+}
+
+static uint16 ln_rd16(uint32 laddr)
+{
+    uint8 b[2];
+    kn01_lance_sram_read(laddr, b, 2);
+    return (uint16)(b[0] | (b[1] << 8));
+}
+
+static void ln_wr16(uint32 laddr, uint16 val)
+{
+    uint8 b[2];
+    b[0] = (uint8)(val & 0xFFu);
+    b[1] = (uint8)((val >> 8) & 0xFFu);
+    kn01_lance_sram_write(laddr, b, 2);
+}
+#else
 static void ln_mem_read(uint32 baddr, uint8 *buf, uint32 len)
 {
     t_uint64 base = ioasic_lance_dmaptr_pa() + ((t_uint64)(baddr & 0xFFFFu) << 1);
@@ -208,6 +279,7 @@ static void ln_wr16(uint32 laddr, uint16 val)
     b[1] = (uint8)((val >> 8) & 0xFFu);
     kn05_ram_write_bytes(ln_gap2_pa(laddr), b, 2);
 }
+#endif
 
 static void ln_update_filter(void)
 {

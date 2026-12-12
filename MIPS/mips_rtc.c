@@ -37,7 +37,34 @@
 */
 
 #include "mips_defs.h"
+#include "kn05/kn05_defs.h"
 #include <time.h>
+
+static void rtc_irq_set(void)
+{
+#if defined(MIPS_MACH_3MIN)
+    ioasic_irq_set(IO_INR_RTC);
+#elif defined(MIPS_MACH_PMAX)
+    mips_irq_set(0, CAUSE_IP5);
+#elif defined(MIPS_MACH_MIPSMATE)
+    mips_irq_set(0, CAUSE_IP4);
+#else
+    mips_irq_set(0, CAUSE_IP3);
+#endif
+}
+
+static void rtc_irq_clr(void)
+{
+#if defined(MIPS_MACH_3MIN)
+    ioasic_irq_clr(IO_INR_RTC);
+#elif defined(MIPS_MACH_PMAX)
+    mips_irq_clr(0, CAUSE_IP5);
+#elif defined(MIPS_MACH_MIPSMATE)
+    mips_irq_clr(0, CAUSE_IP4);
+#else
+    mips_irq_clr(0, CAUSE_IP3);
+#endif
+}
 
 static uint8 rtc_ram[64];
 static uint32 rtc_uip_toggle = 0;
@@ -50,11 +77,27 @@ static UNIT rtc_unit = { UDATA(&rtc_svc, 0, 0), 15625 }; /* ~64 Hz */
 static const char *rtc_description(DEVICE *dptr)
 {
     (void)dptr;
+#if defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+    return "Dallas DS1287 / MC146818 TOY RTC + 64B NVRAM, PA 0x1C200000, 256 Hz periodic IRQ";
+#elif defined(MIPS_MACH_3MAX)
+    return "Dallas DS1287 / MC146818 TOY RTC + 64B NVRAM, PA 0x1FE80000, 256 Hz periodic IRQ";
+#elif defined(MIPS_MACH_PMAX) || defined(MIPS_MACH_MIPSMATE)
+    return "Dallas DS1287 / MC146818 TOY RTC + 64B NVRAM, PA 0x1D000000, 256 Hz periodic IRQ";
+#else
     return "Dallas DS1287 / MC146818 TOY RTC + 64B NVRAM, PA 0x1FA00000, 256 Hz periodic IRQ";
+#endif
 }
 
 static MTAB rtc_mod[] = {
+#if defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+    { MTAB_XTD|MTAB_VDV, 0, "Dallas DS1287 / MC146818 TOY RTC + 64B NVRAM, PA 0x1C200000, 256 Hz periodic IRQ", NULL, NULL, NULL, NULL, "Display RTC configuration" },
+#elif defined(MIPS_MACH_3MAX)
+    { MTAB_XTD|MTAB_VDV, 0, "Dallas DS1287 / MC146818 TOY RTC + 64B NVRAM, PA 0x1FE80000, 256 Hz periodic IRQ", NULL, NULL, NULL, NULL, "Display RTC configuration" },
+#elif defined(MIPS_MACH_PMAX) || defined(MIPS_MACH_MIPSMATE)
+    { MTAB_XTD|MTAB_VDV, 0, "Dallas DS1287 / MC146818 TOY RTC + 64B NVRAM, PA 0x1D000000, 256 Hz periodic IRQ", NULL, NULL, NULL, NULL, "Display RTC configuration" },
+#else
     { MTAB_XTD|MTAB_VDV, 0, "Dallas DS1287 / MC146818 TOY RTC + 64B NVRAM, PA 0x1FA00000, 256 Hz periodic IRQ", NULL, NULL, NULL, NULL, "Display RTC configuration" },
+#endif
     { 0 }
 };
 
@@ -96,7 +139,7 @@ static t_stat rtc_reset(DEVICE *dptr)
     rtc_ram[0x0B] = 0x02; /* 24-hour mode */
     rtc_ram[0x0C] = 0x00;
     rtc_ram[0x0D] = 0x80; /* VRT = 1 */
-    mips_irq_clr(0, CAUSE_IP3);
+    rtc_irq_clr();
     sim_rtcn_init(rtc_unit.wait, TMR_CLK);
     sim_activate(&rtc_unit, rtc_unit.wait);
     return SCPE_OK;
@@ -119,7 +162,7 @@ static t_stat rtc_svc(UNIT *uptr)
     int32 t = sim_rtcn_calb(rtc_hz(), TMR_CLK);
     if (rtc_ram[0x0B] & 0x40) { /* PIE */
         rtc_ram[0x0C] |= 0xC0;  /* IRQF | PF */
-        mips_irq_set(0, CAUSE_IP3);
+        rtc_irq_set();
     }
     sim_activate(uptr, t);
     return SCPE_OK;
@@ -139,7 +182,7 @@ uint32 mips_rtc_read(uint32 offset)
     if (reg == 0x0C) {
         uint8 val = rtc_ram[0x0C];
         rtc_ram[0x0C] = 0;
-        mips_irq_clr(0, CAUSE_IP3);
+        rtc_irq_clr();
         return val;
     }
     return rtc_ram[reg];
@@ -156,6 +199,6 @@ void mips_rtc_write(uint32 offset, uint32 data)
         sim_rtcn_init(rtc_unit.wait, TMR_CLK);
     if (reg == 0x0B && !(val & 0x40)) {
         rtc_ram[0x0C] = 0;
-        mips_irq_clr(0, CAUSE_IP3);
+        rtc_irq_clr();
     }
 }

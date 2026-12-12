@@ -67,7 +67,17 @@ DEVICE tlb_dev = {
 void mips_tlb_reset(MIPS_CPU *c)
 {
     uint32 i;
-    for (i = 0; i < MIPS_TLB_ENTRIES; i++) {
+    if (c->is_r3000) {
+        for (i = 0; i < MIPS_R3000_TLB_ENTRIES; i++) {
+            c->tlb[i].pagemask = 0;
+            c->tlb[i].entryhi = 0x80000000ULL + ((t_uint64)i << 12);
+            c->tlb[i].entrylo0 = 0;
+            c->tlb[i].entrylo1 = 0;
+            c->tlb[i].global = 0;
+        }
+        return;
+    }
+    for (i = 0; i < MIPS_R4400_TLB_ENTRIES; i++) {
         c->tlb[i].pagemask = 0;
         /* Unique unreachable VPN2 per entry to avoid duplicate-match hazards */
         c->tlb[i].entryhi = 0xFFFFFFFF80000000ULL + ((t_uint64)i << 13);
@@ -79,8 +89,15 @@ void mips_tlb_reset(MIPS_CPU *c)
 
 void mips_tlbr(MIPS_CPU *c)
 {
+    if (c->is_r3000) {
+        uint32 idx = (uint32)((c->cp0[CP0_INDEX] >> 8) & 0x3Fu);
+        MIPS_TLB_ENTRY *e = &c->tlb[idx];
+        c->cp0[CP0_ENTRYHI] = e->entryhi;
+        c->cp0[CP0_ENTRYLO0] = e->entrylo0;
+        return;
+    }
     uint32 idx = (uint32)(c->cp0[CP0_INDEX] & 0x3Fu);
-    if (idx >= MIPS_TLB_ENTRIES)
+    if (idx >= MIPS_R4400_TLB_ENTRIES)
         return;
     MIPS_TLB_ENTRY *e = &c->tlb[idx];
     c->cp0[CP0_PAGEMASK] = e->pagemask;
@@ -91,7 +108,18 @@ void mips_tlbr(MIPS_CPU *c)
 
 static void tlb_write_idx(MIPS_CPU *c, uint32 idx)
 {
-    if (idx >= MIPS_TLB_ENTRIES)
+    if (c->is_r3000) {
+        if (idx >= MIPS_R3000_TLB_ENTRIES)
+            return;
+        MIPS_TLB_ENTRY *e = &c->tlb[idx];
+        e->pagemask = 0;
+        e->entryhi = c->cp0[CP0_ENTRYHI] & 0xFFFFFFC0ULL;
+        e->entrylo0 = c->cp0[CP0_ENTRYLO0] & 0xFFFFFF00ULL;
+        e->entrylo1 = 0;
+        e->global = (uint8)((e->entrylo0 & 0x100u) != 0);
+        return;
+    }
+    if (idx >= MIPS_R4400_TLB_ENTRIES)
         return;
     MIPS_TLB_ENTRY *e = &c->tlb[idx];
     uint32 mask = (uint32)(c->cp0[CP0_PAGEMASK] & 0x01FFE000u);
@@ -104,16 +132,22 @@ static void tlb_write_idx(MIPS_CPU *c, uint32 idx)
 
 void mips_tlbwi(MIPS_CPU *c)
 {
-    tlb_write_idx(c, (uint32)(c->cp0[CP0_INDEX] & 0x3Fu));
+    uint32 idx = c->is_r3000 ? (uint32)((c->cp0[CP0_INDEX] >> 8) & 0x3Fu)
+                             : (uint32)(c->cp0[CP0_INDEX] & 0x3Fu);
+    tlb_write_idx(c, idx);
 }
 
 void mips_tlbwr(MIPS_CPU *c)
 {
+    if (c->is_r3000) {
+        tlb_write_idx(c, (uint32)((c->cp0[CP0_RANDOM] >> 8) & 0x3Fu));
+        return;
+    }
     uint32 wired = (uint32)(c->cp0[CP0_WIRED] & 0x3Fu);
     uint32 rnd = (uint32)(c->cp0[CP0_RANDOM] & 0x3Fu);
-    if (wired >= MIPS_TLB_ENTRIES)
+    if (wired >= MIPS_R4400_TLB_ENTRIES)
         wired = 0;
-    if (rnd < wired || rnd >= MIPS_TLB_ENTRIES)
+    if (rnd < wired || rnd >= MIPS_R4400_TLB_ENTRIES)
         rnd = wired;
     tlb_write_idx(c, rnd);
 }
@@ -121,11 +155,27 @@ void mips_tlbwr(MIPS_CPU *c)
 void mips_tlbp(MIPS_CPU *c)
 {
     uint32 i;
+    if (c->is_r3000) {
+        uint32 hi = (uint32)c->cp0[CP0_ENTRYHI];
+        uint32 pid = hi & 0xFC0u;
+        uint32 vpn = hi & 0xFFFFF000u;
+        c->cp0[CP0_INDEX] = 0x80000000ULL;
+        for (i = 0; i < MIPS_R3000_TLB_ENTRIES; i++) {
+            MIPS_TLB_ENTRY *e = &c->tlb[i];
+            if (((uint32)e->entryhi & 0xFFFFF000u) == vpn) {
+                if ((e->entrylo0 & 0x100u) || (((uint32)e->entryhi & 0xFC0u) == pid)) {
+                    c->cp0[CP0_INDEX] = (t_uint64)(i << 8);
+                    return;
+                }
+            }
+        }
+        return;
+    }
     t_uint64 hi = c->cp0[CP0_ENTRYHI];
     uint32 asid = (uint32)(hi & 0xFFu);
 
     c->cp0[CP0_INDEX] = 0x80000000ULL;
-    for (i = 0; i < MIPS_TLB_ENTRIES; i++) {
+    for (i = 0; i < MIPS_R4400_TLB_ENTRIES; i++) {
         MIPS_TLB_ENTRY *e = &c->tlb[i];
         t_uint64 mask = ((t_uint64)(e->pagemask & 0x01FFE000u)) | 0x1FFFULL;
         t_uint64 vpn_mask = ~mask & 0xC00000FFFFFFE000ULL;
@@ -142,6 +192,46 @@ t_bool mips_vtop(MIPS_CPU *c, t_uint64 va, uint32 access, t_uint64 *pa,
                  uint32 *exc_code, t_bool *is_tlb_refill, t_bool *is_xtlb)
 {
     uint32 st = (uint32)c->cp0[CP0_STATUS];
+    if (c->is_r3000) {
+        uint32 va32 = (uint32)va;
+        t_bool user = (st & ST_R3K_KUC) != 0;
+        uint32 pid = (uint32)c->cp0[CP0_ENTRYHI] & 0xFC0u;
+        uint32 vpn = va32 & 0xFFFFF000u;
+        uint32 i;
+        *is_tlb_refill = FALSE;
+        *is_xtlb = FALSE;
+        if (user && va32 >= 0x80000000u) {
+            *exc_code = (access == ACC_STORE) ? EXC_ADES : EXC_ADEL;
+            return FALSE;
+        }
+        if (va32 >= 0x80000000u && va32 < 0xC0000000u) {
+            *pa = (t_uint64)(va32 & 0x1FFFFFFFu);
+            return TRUE;
+        }
+        for (i = 0; i < MIPS_R3000_TLB_ENTRIES; i++) {
+            MIPS_TLB_ENTRY *e = &c->tlb[i];
+            if (((uint32)e->entryhi & 0xFFFFF000u) == vpn) {
+                if ((e->entrylo0 & 0x100u) || (((uint32)e->entryhi & 0xFC0u) == pid)) {
+                    uint32 lo = (uint32)e->entrylo0;
+                    if (!(lo & 0x200u)) {
+                        *exc_code = (access == ACC_STORE) ? EXC_TLBS : EXC_TLBL;
+                        *is_tlb_refill = FALSE;
+                        return FALSE;
+                    }
+                    if (access == ACC_STORE && !(lo & 0x400u)) {
+                        *exc_code = EXC_MOD;
+                        *is_tlb_refill = FALSE;
+                        return FALSE;
+                    }
+                    *pa = (t_uint64)((lo & 0xFFFFF000u) | (va32 & 0xFFFu));
+                    return TRUE;
+                }
+            }
+        }
+        *exc_code = (access == ACC_STORE) ? EXC_TLBS : EXC_TLBL;
+        *is_tlb_refill = (va32 < 0x80000000u);
+        return FALSE;
+    }
     uint32 ksu = (st & (ST_EXL | ST_ERL)) ? KSU_K : ((st >> ST_KSU_SHIFT) & 3u);
     uint32 asid = (uint32)(c->cp0[CP0_ENTRYHI] & 0xFFu);
     uint32 i;
@@ -210,7 +300,7 @@ addr_err:
     return FALSE;
 
 tlb_lookup:
-    for (i = 0; i < MIPS_TLB_ENTRIES; i++) {
+    for (i = 0; i < MIPS_R4400_TLB_ENTRIES; i++) {
         MIPS_TLB_ENTRY *e = &c->tlb[i];
         t_uint64 mask = ((t_uint64)(e->pagemask & 0x01FFE000u)) | 0x1FFFULL;
         t_uint64 vpn_mask = ~mask & 0xC00000FFFFFFE000ULL;

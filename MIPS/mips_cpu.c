@@ -41,6 +41,10 @@ MIPS_CPU mips_cpu[MIPS_MAX_CPUS];
 uint32 mips_ncpus = 1;
 uint32 mips_cur_cpu = 0;
 
+static t_bool mips_cfg_r3000 = MIPS_MACH_IS_R3000;
+static uint32 mips_cfg_prid  = MIPS_MACH_PRID;
+static uint32 mips_cfg_fir   = MIPS_MACH_FIR;
+
 static t_stat cpu_ex(t_value *vptr, t_addr ea, UNIT *uptr, int32 sw);
 static t_stat cpu_dep(t_value val, t_addr ea, UNIT *uptr, int32 sw);
 static t_stat cpu_reset(DEVICE *dptr);
@@ -112,10 +116,29 @@ static t_stat cpu_set_ncpus(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
     return SCPE_OK;
 }
 
+static t_stat cpu_set_model(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    (void)uptr; (void)cptr; (void)desc;
+    switch (val) {
+    case 2000:
+        mips_cfg_r3000 = TRUE;  mips_cfg_prid = MIPS_PRID_R2000; mips_cfg_fir = MIPS_FIR_R2010; break;
+    case 3000:
+        mips_cfg_r3000 = TRUE;  mips_cfg_prid = MIPS_PRID_R3000; mips_cfg_fir = MIPS_FIR_R3010; break;
+    case 4000:
+        mips_cfg_r3000 = FALSE; mips_cfg_prid = MIPS_PRID_R4000; mips_cfg_fir = MIPS_FIR_R4400; break;
+    case 4400:
+    default:
+        mips_cfg_r3000 = FALSE; mips_cfg_prid = MIPS_PRID_R4400; mips_cfg_fir = MIPS_FIR_R4400; break;
+    }
+    return cpu_reset(&cpu_dev);
+}
+
 static t_stat cpu_show_cfg(FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 {
     (void)uptr; (void)val; (void)desc;
-    fprintf(st, "ncpus=%u, %uMB RAM", mips_ncpus, (uint32)(cpu_unit.capac >> 20));
+    fprintf(st, "ncpus=%u, %uMB RAM, %s (PRId=0x%08X)",
+            mips_ncpus, (uint32)(cpu_unit.capac >> 20),
+            mips_cfg_r3000 ? "MIPS-I" : "MIPS-III", mips_cfg_prid);
     return SCPE_OK;
 }
 
@@ -133,6 +156,10 @@ static MTAB cpu_mod[] = {
     { MTAB_XTD|MTAB_VDV, 2, NULL, "2CPU", &cpu_set_ncpus, NULL, NULL, "Configure 2 CPUs" },
     { MTAB_XTD|MTAB_VDV, 3, NULL, "3CPU", &cpu_set_ncpus, NULL, NULL, "Configure 3 CPUs" },
     { MTAB_XTD|MTAB_VDV, 4, NULL, "4CPU", &cpu_set_ncpus, NULL, NULL, "Configure 4 CPUs" },
+    { MTAB_XTD|MTAB_VDV, 2000, NULL, "R2000", &cpu_set_model, NULL, NULL, "Select MIPS-I R2000 CPU" },
+    { MTAB_XTD|MTAB_VDV, 3000, NULL, "R3000", &cpu_set_model, NULL, NULL, "Select MIPS-I R3000 CPU" },
+    { MTAB_XTD|MTAB_VDV, 4000, NULL, "R4000", &cpu_set_model, NULL, NULL, "Select MIPS-III R4000 CPU" },
+    { MTAB_XTD|MTAB_VDV, 4400, NULL, "R4400", &cpu_set_model, NULL, NULL, "Select MIPS-III R4400 CPU" },
     { MTAB_XTD|MTAB_VDV, 0, "IDLE", "IDLE", &sim_set_idle, &sim_show_idle },
     { MTAB_XTD|MTAB_VDV, 0, NULL, "NOIDLE", &sim_clr_idle, NULL },
     { MTAB_XTD|MTAB_VDV, 16u*1024u*1024u,  NULL, "16M",  &cpu_set_size, NULL },
@@ -192,6 +219,35 @@ void mips_irq_clr(uint32 cpu_id, uint32 ip_bit)
 void mips_exception(MIPS_CPU *c, uint32 exc_code, t_uint64 badva,
                     t_bool tlb_refill, t_bool xtlb, uint32 ce)
 {
+    if (c->is_r3000) {
+        uint32 st = (uint32)c->cp0[CP0_STATUS];
+        t_uint64 vec_base = (st & ST_BEV) ? 0xFFFFFFFFBFC00100ULL : 0xFFFFFFFF80000000ULL;
+        t_uint64 offset = tlb_refill ? 0x00ULL : 0x80ULL;
+        if (c->in_delay_slot) {
+            c->cp0[CP0_EPC] = c->pc - 4;
+            c->cp0[CP0_CAUSE] |= CAUSE_BD;
+        } else {
+            c->cp0[CP0_EPC] = c->pc;
+            c->cp0[CP0_CAUSE] &= ~CAUSE_BD;
+        }
+        c->in_delay_slot = FALSE;
+        c->nullify_delay = FALSE;
+        c->cp0[CP0_CAUSE] = (c->cp0[CP0_CAUSE] & ~(CAUSE_EXC_MASK | CAUSE_CE_MASK)) |
+                            ((exc_code & 0x1Fu) << CAUSE_EXC_SHIFT) |
+                            ((ce & 3u) << CAUSE_CE_SHIFT);
+        c->cp0[CP0_STATUS] = (st & ~0x3Fu) | ((st & 0x0Fu) << 2);
+        if (exc_code == EXC_MOD || exc_code == EXC_TLBL || exc_code == EXC_TLBS ||
+            exc_code == EXC_ADEL || exc_code == EXC_ADES) {
+            c->cp0[CP0_BADVADDR] = badva;
+            if (exc_code == EXC_MOD || exc_code == EXC_TLBL || exc_code == EXC_TLBS) {
+                c->cp0[CP0_ENTRYHI] = (badva & 0xFFFFF000ULL) | (c->cp0[CP0_ENTRYHI] & 0xFC0ULL);
+                c->cp0[CP0_CONTEXT] = (c->cp0[CP0_CONTEXT] & 0xFFE00000ULL) |
+                                      ((badva >> 10) & 0x001FFFFCULL);
+            }
+        }
+        c->pc = vec_base + offset;
+        return;
+    }
     t_bool prev_exl = (c->cp0[CP0_STATUS] & ST_EXL) != 0;
     t_uint64 vec_base = (c->cp0[CP0_STATUS] & ST_BEV) ?
                         0xFFFFFFFFBFC00200ULL : 0xFFFFFFFF80000000ULL;
@@ -238,6 +294,12 @@ void mips_exception(MIPS_CPU *c, uint32 exc_code, t_uint64 badva,
 static t_bool cp0_priv_ok(MIPS_CPU *c)
 {
     uint32 st = (uint32)c->cp0[CP0_STATUS];
+    if (c->is_r3000) {
+        if (!(st & ST_R3K_KUC) || (st & ST_CU0))
+            return TRUE;
+        mips_exception(c, EXC_CPU, 0, FALSE, FALSE, 0);
+        return FALSE;
+    }
     if ((st & (ST_EXL | ST_ERL)) || ((st & ST_KSU_MASK) == 0) || (st & ST_CU0))
         return TRUE;
     mips_exception(c, EXC_CPU, 0, FALSE, FALSE, 0);
@@ -256,6 +318,22 @@ static t_bool mem_read_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 *val)
     if (!mips_vtop(c, va, ACC_LOAD, &pa, &exc, &refill, &xtlb)) {
         mips_exception(c, exc, va, refill, xtlb, 0);
         return FALSE;
+    }
+    if (c->is_r3000 && (c->cp0[CP0_STATUS] & ST_R3K_ISC) &&
+        (uint32)va >= 0x80000000u && (uint32)va < 0xA0000000u) {
+        t_bool swc = (c->cp0[CP0_STATUS] & ST_R3K_SWC) != 0;
+        const uint8 *cache = swc ? c->r3k_icache : c->r3k_dcache;
+        const uint32 *tags = swc ? c->r3k_itag : c->r3k_dtag;
+        uint32 off = (uint32)(pa & 0xFFFFu);
+        uint32 want = ((uint32)pa & 0xFFFF0000u) | 1u;
+        t_uint64 v = 0;
+        memcpy(&v, cache + off, width);
+        *val = v;
+        if (tags[off >> 2] == want)
+            c->cp0[CP0_STATUS] &= ~(t_uint64)ST_R3K_CM;
+        else
+            c->cp0[CP0_STATUS] |= ST_R3K_CM;
+        return TRUE;
     }
     if (!mips_phys_read(pa, width, val)) {
         mips_exception(c, EXC_DBE, va, FALSE, FALSE, 0);
@@ -276,6 +354,16 @@ static t_bool mem_write_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 val)
     if (!mips_vtop(c, va, ACC_STORE, &pa, &exc, &refill, &xtlb)) {
         mips_exception(c, exc, va, refill, xtlb, 0);
         return FALSE;
+    }
+    if (c->is_r3000 && (c->cp0[CP0_STATUS] & ST_R3K_ISC) &&
+        (uint32)va >= 0x80000000u && (uint32)va < 0xA0000000u) {
+        t_bool swc = (c->cp0[CP0_STATUS] & ST_R3K_SWC) != 0;
+        uint8 *cache = swc ? c->r3k_icache : c->r3k_dcache;
+        uint32 *tags = swc ? c->r3k_itag : c->r3k_dtag;
+        uint32 off = (uint32)(pa & 0xFFFFu);
+        memcpy(cache + off, &val, width);
+        tags[off >> 2] = ((uint32)pa & 0xFFFF0000u) | 1u;
+        return TRUE;
     }
     if (!mips_phys_write(pa, width, val)) {
         mips_exception(c, EXC_DBE, va, FALSE, FALSE, 0);
@@ -303,11 +391,15 @@ t_stat sim_instr(void)
         }
 
         /* Tick CP0 Random & Count */
-        {
+        if (c->is_r3000) {
+            uint32 rnd = (uint32)((c->cp0[CP0_RANDOM] >> 8) & 0x3Fu);
+            rnd = (rnd <= 8u) ? 63u : (rnd - 1u);
+            c->cp0[CP0_RANDOM] = (t_uint64)(rnd << 8);
+        } else {
             uint32 wired = (uint32)(c->cp0[CP0_WIRED] & 0x3Fu);
             uint32 rnd = (uint32)c->cp0[CP0_RANDOM];
-            if (rnd <= wired || rnd >= MIPS_TLB_ENTRIES)
-                c->cp0[CP0_RANDOM] = MIPS_TLB_ENTRIES - 1;
+            if (rnd <= wired || rnd >= MIPS_R4400_TLB_ENTRIES)
+                c->cp0[CP0_RANDOM] = MIPS_R4400_TLB_ENTRIES - 1;
             else
                 c->cp0[CP0_RANDOM] = rnd - 1;
 
@@ -322,7 +414,9 @@ t_stat sim_instr(void)
         /* Deliver pending interrupts if not in delay slot */
         if (!c->in_delay_slot) {
             uint32 st = (uint32)c->cp0[CP0_STATUS];
-            if ((st & ST_IE) && !(st & (ST_EXL | ST_ERL))) {
+            t_bool ie_ok = c->is_r3000 ? ((st & ST_R3K_IEC) != 0)
+                                       : ((st & ST_IE) && !(st & (ST_EXL | ST_ERL)));
+            if (ie_ok) {
                 uint32 pend = (uint32)(c->cp0[CP0_CAUSE] & st) & CAUSE_IP_MASK;
                 if (pend) {
                     mips_exception(c, EXC_INT, 0, FALSE, FALSE, 0);
@@ -764,8 +858,8 @@ t_stat sim_instr(void)
                         /* read-only */
                     } else {
                         c->cp0[rd] = c->gpr[rt];
-                        if (rd == CP0_WIRED)
-                            c->cp0[CP0_RANDOM] = MIPS_TLB_ENTRIES - 1;
+                        if (rd == CP0_WIRED && !c->is_r3000)
+                            c->cp0[CP0_RANDOM] = MIPS_R4400_TLB_ENTRIES - 1;
                     }
                     break;
                 case 0x05: /* DMTC0 */
@@ -774,6 +868,26 @@ t_stat sim_instr(void)
                         c->cp0[CP0_CAUSE] &= ~CAUSE_IP7;
                     } else if (rd != CP0_PRID && rd != CP0_RANDOM) {
                         c->cp0[rd] = c->gpr[rt];
+                    }
+                    break;
+                case 0x08: /* BC0F/BC0T/BC0FL/BC0TL (CpCond0=1: write buffer always empty) */
+                    switch (rt & 3u) {
+                    case 0: /* BC0F: not taken */
+                        break;
+                    case 1: /* BC0T: taken */
+                        c->delay_pc = c->pc + 4 + (simm << 2);
+                        set_delay = TRUE;
+                        break;
+                    case 2: /* BC0FL: not taken, nullify delay */
+                        c->delay_pc = c->pc + 8;
+                        c->nullify_delay = TRUE;
+                        set_delay = TRUE;
+                        break;
+                    case 3: /* BC0TL: taken */
+                        c->delay_pc = c->pc + 4 + (simm << 2);
+                        c->nullify_delay = FALSE;
+                        set_delay = TRUE;
+                        break;
                     }
                     break;
                 default:
@@ -787,6 +901,11 @@ t_stat sim_instr(void)
                 case 0x02: mips_tlbwi(c); break;
                 case 0x06: mips_tlbwr(c); break;
                 case 0x08: mips_tlbp(c); break;
+                case 0x10: { /* RFE */
+                    uint32 st = (uint32)c->cp0[CP0_STATUS];
+                    c->cp0[CP0_STATUS] = (st & ~0x0Fu) | ((st >> 2) & 0x0Fu);
+                    break;
+                }
                 case 0x18: /* ERET */
                     if (c->cp0[CP0_STATUS] & ST_ERL) {
                         c->pc = c->cp0[CP0_ERROREPC];
@@ -813,6 +932,23 @@ t_stat sim_instr(void)
                 exc_raised = TRUE;
             else
                 set_delay = c->in_delay_slot && !was_delay;
+            break;
+
+        case 0x13: /* COP3 (R3000 BC3F/BC3T for KN230 wbflush) */
+            if (c->is_r3000 && rs == 0x08u) {
+                t_bool cp3_cond = TRUE;
+                t_bool cond = (rt & 1u) ? cp3_cond : !cp3_cond;
+                t_bool likely = (rt & 2u) != 0;
+                if (cond) {
+                    next_pc = c->pc + 4 + ((t_uint64)simm << 2);
+                    set_delay = TRUE;
+                } else if (likely) {
+                    c->nullify_delay = TRUE;
+                }
+            } else {
+                mips_exception(c, EXC_CPU, 0, FALSE, FALSE, 3);
+                exc_raised = TRUE;
+            }
             break;
 
         case 0x14: /* BEQL */
@@ -1131,12 +1267,13 @@ static t_stat cpu_reset(DEVICE *dptr)
     for (i = 0; i < MIPS_MAX_CPUS; i++) {
         MIPS_CPU *c = &mips_cpu[i];
         memset(c, 0, sizeof(*c));
+        c->is_r3000 = mips_cfg_r3000;
         c->pc = 0xFFFFFFFFBFC00000ULL;
-        c->cp0[CP0_STATUS] = ST_BEV | ST_ERL;
-        c->cp0[CP0_PRID] = MIPS_MACH_PRID;
+        c->cp0[CP0_STATUS] = c->is_r3000 ? ST_BEV : (ST_BEV | ST_ERL);
+        c->cp0[CP0_PRID] = mips_cfg_prid;
         c->cp0[CP0_CONFIG] = 0x00046463ULL;
-        c->cp0[CP0_RANDOM] = MIPS_TLB_ENTRIES - 1;
-        c->fir = MIPS_MACH_FIR;
+        c->cp0[CP0_RANDOM] = c->is_r3000 ? (63ULL << 8) : (MIPS_R4400_TLB_ENTRIES - 1);
+        c->fir = mips_cfg_fir;
         mips_tlb_reset(c);
     }
     sim_brk_types = SWMASK('E');

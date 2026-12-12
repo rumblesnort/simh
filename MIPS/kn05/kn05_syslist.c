@@ -41,6 +41,61 @@ extern DEVICE audio_dev;
 extern DEVICE cr_dev;
 extern DEVICE lp_dev;
 
+#if defined(MIPS_MACH_3MAX)
+extern DEVICE kn02_dev;
+extern DEVICE dz_dev;
+
+DEVICE *sim_devices[] = {
+    &cpu_dev,
+    &tlb_dev,
+    &rom_dev,
+    &kn02_dev,
+    &rtc_dev,
+    &dz_dev,
+    &rz_dev,
+    &ln_dev,
+    &tc_dev,
+    &fb_dev,
+    &pmazc_dev,
+    &cr_dev,
+    &lp_dev,
+    NULL
+};
+#elif defined(MIPS_MACH_PMAX) || defined(MIPS_MACH_MIPSMATE)
+extern DEVICE kn01_dev;
+extern DEVICE dz_dev;
+
+DEVICE *sim_devices[] = {
+    &cpu_dev,
+    &tlb_dev,
+    &rom_dev,
+    &kn01_dev,
+    &rtc_dev,
+    &dz_dev,
+    &rz_dev,
+    &ln_dev,
+    &cr_dev,
+    &lp_dev,
+    NULL
+};
+#elif defined(MIPS_MACH_MIPSFAIR)
+extern DEVICE kn210_dev;
+extern DEVICE ssc_dev;
+extern DEVICE rq_dev;
+
+DEVICE *sim_devices[] = {
+    &cpu_dev,
+    &tlb_dev,
+    &rom_dev,
+    &kn210_dev,
+    &ssc_dev,
+    &rq_dev,
+    &ln_dev,
+    &cr_dev,
+    &lp_dev,
+    NULL
+};
+#else
 DEVICE *sim_devices[] = {
     &cpu_dev,
     &tlb_dev,
@@ -59,3 +114,4 @@ DEVICE *sim_devices[] = {
     &lp_dev,
     NULL
 };
+#endif

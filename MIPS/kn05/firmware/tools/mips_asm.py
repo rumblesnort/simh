@@ -306,6 +306,7 @@ def assemble_insn(op, args, pc, syms, pass_num):
     if op == "tlbwr": return [0x42000006]
     if op == "tlbp":  return [0x42000008]
     if op == "eret":  return [0x42000018]
+    if op == "rfe":   return [0x42000010]
 
     if op in ("mfc1", "dmfc1", "cfc1", "mtc1", "dmtc1", "ctc1"):
         rs_map = {"mfc1": 0, "dmfc1": 1, "cfc1": 2, "mtc1": 4, "dmtc1": 5, "ctc1": 6}
@@ -333,11 +334,11 @@ def assemble_insn(op, args, pc, syms, pass_num):
 
     raise ValueError(f"Unknown instruction: {op} {args}")
 
-def assemble_file(path: str, base_addr: int):
+def assemble_file(path: str, base_addr: int, predefs: dict = None):
     with open(path, "r") as f:
         lines = f.readlines()
 
-    syms = {}
+    syms = dict(predefs) if predefs else {}
     out = bytearray()
 
     for pass_num in (1, 2):
@@ -365,7 +366,9 @@ def assemble_file(path: str, base_addr: int):
 
             if op == ".equ":
                 k, v = split_args(rest)
-                syms[k.strip()] = eval_expr(v, syms)
+                key = k.strip()
+                if key not in (predefs or {}):
+                    syms[key] = eval_expr(v, syms)
             elif op == ".org":
                 target = eval_expr(rest, syms)
                 if target < pc:
@@ -432,10 +435,16 @@ def main():
     ap.add_argument("-o", "--output", required=True)
     ap.add_argument("--base", default="0xBFC00000")
     ap.add_argument("--symmap", default=None)
+    ap.add_argument("--def", dest="defs", action="append", default=[])
     args = ap.parse_args()
 
+    predefs = {}
+    for d in args.defs:
+        k, v = d.split("=", 1)
+        predefs[k.strip()] = int(v.strip(), 0)
+
     base = int(args.base, 0)
-    data, syms = assemble_file(args.input, base)
+    data, syms = assemble_file(args.input, base, predefs)
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, "wb") as f:
         f.write(data)
