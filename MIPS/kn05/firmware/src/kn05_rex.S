@@ -68,6 +68,8 @@
 .equ SSC_BASE,        0xB0140000
 .equ DMA_MODE_UQ,     0
 .equ UQ_BASE,         0xB0001468
+.equ UQ_SA_OFF,       2
+.equ HAS_CCA,         0
 .equ UQ_RPKT_HDR,     0xA0003000
 .equ UQ_CPKT_HDR,     0xA0003080
 .equ UQ_RING,         0xA0003100
@@ -231,6 +233,15 @@ probe_done:
     la      $a1, env_oscons_v
     jal     rex_setenv
     nop
+
+    li      $t0, HAS_CCA
+    beqz    $t0, skip_cca_env
+    nop
+    la      $a0, env_cca_k
+    la      $a1, env_cca_v
+    jal     rex_setenv
+    nop
+skip_cca_env:
 
     # Print banner
     la      $a0, str_banner
@@ -1218,32 +1229,32 @@ uq_bootinit:
     li      $t2, UQ_BASE
     sh      $zero, 0($t2)       # Write IP -> reset controller to Step 1
 uq_s1:
-    lhu     $t3, 2($t2)
+    lhu     $t3, UQ_SA_OFF($t2)
     andi    $t4, $t3, 0x0800    # SA_S1
     beqz    $t4, uq_s1
     nop
     li      $t3, 0x8000         # Ring 1x1, no interrupts
-    sh      $t3, 2($t2)
+    sh      $t3, UQ_SA_OFF($t2)
 uq_s2:
-    lhu     $t3, 2($t2)
+    lhu     $t3, UQ_SA_OFF($t2)
     andi    $t4, $t3, 0x1000    # SA_S2
     beqz    $t4, uq_s2
     nop
     li      $t3, 0x3100         # UQ_RING PA low 16
-    sh      $t3, 2($t2)
+    sh      $t3, UQ_SA_OFF($t2)
 uq_s3:
-    lhu     $t3, 2($t2)
+    lhu     $t3, UQ_SA_OFF($t2)
     andi    $t4, $t3, 0x2000    # SA_S3
     beqz    $t4, uq_s3
     nop
-    sh      $zero, 2($t2)       # UQ_RING PA high 16
+    sh      $zero, UQ_SA_OFF($t2)       # UQ_RING PA high 16
 uq_s4:
-    lhu     $t3, 2($t2)
+    lhu     $t3, UQ_SA_OFF($t2)
     andi    $t4, $t3, 0x4000    # SA_S4
     beqz    $t4, uq_s4
     nop
     li      $t3, 0x0001         # GO
-    sh      $t3, 2($t2)
+    sh      $t3, UQ_SA_OFF($t2)
 
     # Zero UQ_RPKT_HDR..UQ_CPKT_HDR+0x7F
     li      $t4, UQ_RPKT_HDR
@@ -2019,3 +2030,5 @@ env_cons_k:   .asciiz "console"
 env_cons_v:   .asciiz "s"
 env_oscons_k: .asciiz "osconsole"
 env_oscons_v: .asciiz "3"
+env_cca_k:    .asciiz "cca"
+env_cca_v:    .asciiz "b0180000"

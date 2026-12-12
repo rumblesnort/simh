@@ -73,6 +73,9 @@ All source files, definitions, REX PROM firmware, assembler tooling, and tests u
 - **[CQBIC]**: Digital Equipment Corporation, *CQBIC (CVAX Q22-bus Interface Chip) Technical Manual*.
 - **[CVAXSSC]**: Digital Equipment Corporation, *CVAX System Support Chip (DC339) User's Guide*.
 - **[UQSSP]**: Digital Equipment Corporation, *UQSSP / MSCP Storage Architecture Reference Manual*.
+- **[XMI]**: Digital Equipment Corporation, *XMI (eXtended Memory Interconnect) Architecture Specification*.
+- **[VAXBI]**: Digital Equipment Corporation, *VAXBI System Architecture Reference Manual*.
+- **[KDM70]**: Digital Equipment Corporation, *KDM70 XMI Storage Controller User's Guide*.
 - **[BT459]**: Brooktree *Bt459 135 MHz Monolithic CMOS 256x24 Color Palette RAMDAC* Data Sheet.
 - **[PMAG]**: Digital Equipment Corporation, *PMAG-AA/BA/B-BA/JA Framebuffer Functional Specifications*.
 - **[AM79C30]**: AMD *Am79C30A Digital Subscriber Controller (DECaudio)* Data Sheet.

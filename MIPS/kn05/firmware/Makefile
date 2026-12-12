@@ -10,11 +10,12 @@ XINE_BIN  := $(BUILD_DIR)/xine_rex.bin
 KN02_BIN  := $(BUILD_DIR)/kn02_rex.bin
 KN01_BIN  := $(BUILD_DIR)/kn01_rex.bin
 KN230_BIN := $(BUILD_DIR)/kn230_rex.bin
-KN210_BIN := $(BUILD_DIR)/kn210_rex.bin
+KN210_BIN  := $(BUILD_DIR)/kn210_rex.bin
+KN5800_BIN := $(BUILD_DIR)/kn5800_rex.bin
 
 .PHONY: all clean test
 
-all: $(REX_BIN) $(KMIN_BIN) $(XINE_BIN) $(KN02_BIN) $(KN01_BIN) $(KN230_BIN) $(KN210_BIN)
+all: $(REX_BIN) $(KMIN_BIN) $(XINE_BIN) $(KN02_BIN) $(KN01_BIN) $(KN230_BIN) $(KN210_BIN) $(KN5800_BIN)
 
 $(REX_BIN): src/kn05_rex.S tools/mips_asm.py Makefile
 	$(ASM) src/kn05_rex.S -o $@ --base 0xBFC00000 --symmap $(REX_MAP)
@@ -56,6 +57,12 @@ $(KN210_BIN): src/kn05_rex.S tools/mips_asm.py Makefile
 	$(ASM) src/kn05_rex.S -o $@ --base 0xBFC00000 \
 		--def CON_MODE_SSC=1 --def DMA_MODE_UQ=1 \
 		--def SYSID_VAL=0x82060201 --def MAX_RAM=0x08000000
+
+$(KN5800_BIN): src/kn05_rex.S tools/mips_asm.py Makefile
+	$(ASM) src/kn05_rex.S -o $@ --base 0xBFC00000 \
+		--def CON_MODE_SSC=1 --def DMA_MODE_UQ=1 --def UQ_BASE=0xB1A80040 \
+		--def UQ_SA_OFF=4 --def HAS_CCA=1 \
+		--def SYSID_VAL=0x82050201 --def MAX_RAM=0x10000000
 
 test: all
 	$(PYTHON) tests/run_mips_tests.py --simh $(SIMH) --rex-bin $(REX_BIN)

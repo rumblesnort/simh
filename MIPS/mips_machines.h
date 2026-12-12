@@ -133,7 +133,7 @@
 #define MIPS_MACH_SIM_NAME      "ISIS"
 #define MIPS_MACH_BANNER        "DECsystem 5800 Series 5810/5820/5830/5840 (KN5800 / Isis)"
 #define MIPS_MACH_CPU_BANNER    "MIPS R3000 25MHz (1-4 CPUs, XMI/VAXBI)"
-#define MIPS_MACH_CPU_DESC      "DECsystem 5800 Series (5810/5820/5830/5840, KN5800 / Isis) XMI/VAXBI SMP Server (clean-room MIPS/KN05 scaffold)"
+#define MIPS_MACH_CPU_DESC      "DECsystem 5800 Series (5810/5820/5830/5840, KN5800 / Isis) 1-4x MIPS R3000 @ 25MHz, XMI/VAXBI, KDM70 MSCP, CVAX SSC"
 #define MIPS_MACH_PRID          0x00000230u
 #define MIPS_MACH_FIR           0x00000300u
 #define MIPS_MACH_INITMEM       (64u * 1024u * 1024u)

@@ -42,7 +42,23 @@ import time
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 SIMH = os.path.join(REPO_ROOT, "BIN", "ds5900")
 REX_BIN = os.path.join(REPO_ROOT, "MIPS", "kn05", "firmware", "build", "kn05_rex.bin")
-ULTRIX_IMG = os.path.join(REPO_ROOT, "3MAX+", "Ultrix_RISC_4.5.img")
+def find_image(subpath: str, filename: str) -> str:
+    env_dir = os.environ.get("SIMH_IMAGES_DIR")
+    candidates = []
+    if env_dir:
+        candidates.extend([os.path.join(env_dir, subpath, filename), os.path.join(env_dir, filename)])
+    candidates.extend([
+        os.path.join(REPO_ROOT, "..", "simh-images", subpath, filename),
+        os.path.join(REPO_ROOT, "..", "simh-images", filename),
+        os.path.join(REPO_ROOT, "3MAX+", filename),
+    ])
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return candidates[0]
+
+
+ULTRIX_IMG = find_image("Ultrix", "Ultrix_RISC_4.5.img")
 
 
 def boot_ultrix(disk_img: str, attach_nat: bool):

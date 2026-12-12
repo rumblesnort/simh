@@ -40,7 +40,23 @@ import time
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 SIMH = os.path.join(REPO_ROOT, "BIN", "ds5900")
 REX_BIN = os.path.join(REPO_ROOT, "MIPS", "kn05", "firmware", "build", "kn05_rex.bin")
-NETBSD_ISO = os.path.join(REPO_ROOT, "3MAX+", "NetBSD-11.1-pmax.iso")
+def find_image(subpath: str, filename: str) -> str:
+    env_dir = os.environ.get("SIMH_IMAGES_DIR")
+    candidates = []
+    if env_dir:
+        candidates.extend([os.path.join(env_dir, subpath, filename), os.path.join(env_dir, filename)])
+    candidates.extend([
+        os.path.join(REPO_ROOT, "..", "simh-images", subpath, filename),
+        os.path.join(REPO_ROOT, "..", "simh-images", filename),
+        os.path.join(REPO_ROOT, "3MAX+", filename),
+    ])
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return candidates[0]
+
+
+NETBSD_ISO = find_image("netbsd", "NetBSD-11.1-pmax.iso")
 
 
 def extract_miniroot(iso_path: str, out_path: str):

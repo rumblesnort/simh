@@ -2275,10 +2275,15 @@ KN05D = ${MIPSD}/kn05
 KN02D = ${MIPSD}/kn02
 KN01D = ${MIPSD}/kn01
 KN210D = ${MIPSD}/kn210
+KN5800D = ${MIPSD}/kn5800
 DS5900 = ${KN05D}/kn05_syslist.c ${KN05D}/kn05_io.c ${MIPS_CORE}
 KN02 = ${KN05D}/kn05_syslist.c ${KN02D}/kn02_io.c ${MIPS_KN02_CORE}
 KN01 = ${KN05D}/kn05_syslist.c ${KN01D}/kn01_io.c ${MIPS_KN01_CORE}
 KN210 = ${KN05D}/kn05_syslist.c ${KN210D}/kn210_io.c ${MIPS_KN210_CORE}
+MIPS_KN5800_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
+    ${MIPSD}/mips_sys.c ${MIPSD}/mips_ssc.c ${PDP11D}/pdp11_rq.c \
+    ${MIPSD}/mips_periph.c
+KN5800 = ${KN05D}/kn05_syslist.c ${KN5800D}/kn5800_io.c ${MIPS_KN5800_CORE}
 DS5900_OPT = -I ${KN05D} -I ${MIPSD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
 KN210_OPT = ${DS5900_OPT} -I ${PDP11D} -DVM_MIPS
 
@@ -3010,9 +3015,9 @@ ${BIN}mipsfair${EXE} : ${KN210} ${SIM}
 # Isis (KN5800): DECsystem 5800 Series 5810, 5820, 5830, 5840 (XMI/VAXBI SMP)
 isis : ${BIN}isis${EXE}
 
-${BIN}isis${EXE} : ${DS5900} ${SIM}
+${BIN}isis${EXE} : ${KN5800} ${SIM}
 	${MKDIRBIN}
-	${CC} ${DS5900} ${SIM} ${DS5900_OPT} -DMIPS_MACH_ISIS ${CC_OUTSPEC} ${LDFLAGS}
+	${CC} ${KN5800} ${SIM} ${KN210_OPT} -DMIPS_MACH_ISIS ${CC_OUTSPEC} ${LDFLAGS}
 
 mips : ds5900 pmax maxine 3min 3max 3maxplus mipsmate mipsfair isis
 

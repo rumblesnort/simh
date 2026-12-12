@@ -144,7 +144,11 @@ struct uq_ring {
 
 #define UQ_DESC_OWN     0x80000000                      /* ownership */
 #define UQ_DESC_F       0x40000000                      /* flag */
+#if defined (MIPS_MACH_ISIS)
+#define UQ_ADDR         0x3FFFFFFE                      /* KDM70 XMI 30-bit addr */
+#else
 #define UQ_ADDR         0x003FFFFE                      /* addr, word aligned */
+#endif
 
 /* Packet header */
 
