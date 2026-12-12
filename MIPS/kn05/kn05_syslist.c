@@ -111,6 +111,22 @@ DEVICE *sim_devices[] = {
     &lp_dev,
     NULL
 };
+#elif defined(MIPS_MACH_NEWS5000)
+extern DEVICE news5000_dev;
+extern DEVICE scc0_dev;
+extern DEVICE rz_dev;
+
+DEVICE *sim_devices[] = {
+    &cpu_dev,
+    &tlb_dev,
+    &rom_dev,
+    &news5000_dev,
+    &scc0_dev,
+    &rz_dev,
+    &cr_dev,
+    &lp_dev,
+    NULL
+};
 #else
 DEVICE *sim_devices[] = {
     &cpu_dev,

@@ -88,3 +88,8 @@ All source files, definitions, REX PROM firmware, assembler tooling, and tests u
 - **[KN220SYS]**: Digital Equipment Corporation, *DECsystem 5500 (KN220 / MIPSfair-2) Q-bus System Manual*.
 - **[KN230SYS]**: Digital Equipment Corporation, *DECsystem 5100 (KN230 / MIPSmate) System Manual*.
 - **[KN5800SYS]**: Digital Equipment Corporation, *DECsystem 5800 Series (KN5800 / Isis) XMI/VAXBI SMP System Manual*.
+- **[NEWS5000]**: Sony Corporation, *NEWS NWS-5000 Series Hardware Architecture* (R4400 Big-Endian, APbus, Z85230 ESCC, MK48T02 RTC/NVRAM, IDROM).
+- **[SPIFI3]**: Hewlett-Packard, *SPIFI3-SE (1TV3-0302) SCSI-2 Protocol Controller* & Sony *CXD8403Q DMAC3* Architecture.
+- **[NETBSD-NEWS]**: NetBSD 11.1 `newsmips` (`news5000.c`, `apbus.c`, `zsc_ap.c`, `mkclock_ap.c`, `dmac3.c`, `spifi.c`) — factual register and `bootinfo` cross-reference.
+- **[NEWSOS421]**: Sony *NEWS-OS 4.2.1R* (`vmunix_50`, `scsi_spifi.c`) — factual cross-reference.
+- **[BRICEONK-NEWS]**: Brice Onken, *Sony NEWS / NEWS-OS preservation & setup documentation* (`https://github.com/briceonk/news-os/`) — NWS-3400/5000 hardware, ROM monitor `bo scsi(,60)` boot conventions, and NEWS-OS 4.2.1RD / 6.x release lineage.

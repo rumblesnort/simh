@@ -78,13 +78,16 @@ t_stat sim_load(FILE *fileref, CONST char *cptr, CONST char *fnam, int flag)
     if (n < 4)
         return SCPE_FMT;
 
-    /* ELF32 little-endian MIPS */
+    /* ELF32 little-endian or big-endian MIPS */
     if (hdr[0] == 0x7Fu && hdr[1] == 'E' && hdr[2] == 'L' && hdr[3] == 'F' &&
-        hdr[4] == 1 && hdr[5] == 1) {
-        uint32 e_entry = *(uint32 *)(hdr + 24);
-        uint32 e_phoff = *(uint32 *)(hdr + 28);
-        uint16 e_phentsize = *(uint16 *)(hdr + 42);
-        uint16 e_phnum = *(uint16 *)(hdr + 44);
+        hdr[4] == 1 && (hdr[5] == 1 || hdr[5] == 2)) {
+        t_bool be = (hdr[5] == 2);
+        uint32 e_entry = be ? (((uint32)hdr[24] << 24) | ((uint32)hdr[25] << 16) | ((uint32)hdr[26] << 8) | hdr[27])
+                            : *(uint32 *)(hdr + 24);
+        uint32 e_phoff = be ? (((uint32)hdr[28] << 24) | ((uint32)hdr[29] << 16) | ((uint32)hdr[30] << 8) | hdr[31])
+                            : *(uint32 *)(hdr + 28);
+        uint16 e_phentsize = be ? (uint16)(((uint16)hdr[42] << 8) | hdr[43]) : *(uint16 *)(hdr + 42);
+        uint16 e_phnum = be ? (uint16)(((uint16)hdr[44] << 8) | hdr[45]) : *(uint16 *)(hdr + 44);
         uint16 i;
 
         for (i = 0; i < e_phnum; i++) {
@@ -92,11 +95,16 @@ t_stat sim_load(FILE *fileref, CONST char *cptr, CONST char *fnam, int flag)
             fseek(fileref, (long)(e_phoff + (uint32)i * e_phentsize), SEEK_SET);
             if (fread(ph, 1, 32, fileref) != 32)
                 return SCPE_IOERR;
-            uint32 p_type = *(uint32 *)(ph + 0);
-            uint32 p_offset = *(uint32 *)(ph + 4);
-            uint32 p_vaddr = *(uint32 *)(ph + 8);
-            uint32 p_paddr = *(uint32 *)(ph + 12);
-            uint32 p_filesz = *(uint32 *)(ph + 16);
+            uint32 p_type = be ? (((uint32)ph[0] << 24) | ((uint32)ph[1] << 16) | ((uint32)ph[2] << 8) | ph[3])
+                               : *(uint32 *)(ph + 0);
+            uint32 p_offset = be ? (((uint32)ph[4] << 24) | ((uint32)ph[5] << 16) | ((uint32)ph[6] << 8) | ph[7])
+                                 : *(uint32 *)(ph + 4);
+            uint32 p_vaddr = be ? (((uint32)ph[8] << 24) | ((uint32)ph[9] << 16) | ((uint32)ph[10] << 8) | ph[11])
+                                : *(uint32 *)(ph + 8);
+            uint32 p_paddr = be ? (((uint32)ph[12] << 24) | ((uint32)ph[13] << 16) | ((uint32)ph[14] << 8) | ph[15])
+                                : *(uint32 *)(ph + 12);
+            uint32 p_filesz = be ? (((uint32)ph[16] << 24) | ((uint32)ph[17] << 16) | ((uint32)ph[18] << 8) | ph[19])
+                                 : *(uint32 *)(ph + 16);
             if (p_type != 1 || p_filesz == 0)
                 continue;
             t_uint64 pa = va_to_pa_load(p_paddr ? p_paddr : p_vaddr);

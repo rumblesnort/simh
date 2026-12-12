@@ -88,6 +88,8 @@ static const char *scc0_description(DEVICE *dptr)
     return "Zilog Z8530 Dual SCC0, PA 0x1C100000, Ch B VT220-VT510 console / Ch A aux serial";
 #elif defined(MIPS_MACH_3MIN)
     return "Zilog Z8530 Dual SCC0, PA 0x1C100000, Ch B LK201 keyboard / Ch A VSXXX mouse & aux serial";
+#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
+    return "Zilog Z85230/Z8530 ESCC, Ch A serial console / Ch B aux serial";
 #else
     return "Zilog Z8530 Dual SCC0, PA 0x1F900000, Ch B LK201 keyboard / Ch A VSXXX mouse & aux serial";
 #endif
@@ -174,7 +176,7 @@ static t_stat scc_reset(DEVICE *dptr)
         scc[chip].ch[c].rr[0] = 0x2C; /* TxEmpty | DCD | CTS */
         scc[chip].ch[c].rr[1] = 0x01; /* All Sent */
     }
-#if defined(MIPS_MACH_MAXINE)
+#if defined(MIPS_MACH_MAXINE) || defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
     if (chip == 0)
         sim_activate(&scc0_unit[0], scc0_unit[0].wait);
 #else
@@ -199,6 +201,20 @@ static t_stat scc0_rx_svc(UNIT *uptr)
                 cb->rr[0] |= 0x01;
                 scc_update_irq(0);
             }
+        }
+    }
+    sim_activate(uptr, uptr->wait);
+#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
+    int32 ch = sim_poll_kbd();
+    if (ch >= SCPE_KFLAG) {
+        uint8 c = (uint8)(ch & 0xFF);
+        SCC_CHAN *ca = &scc[0].ch[1]; /* Ch A = Sony NEWS serial console */
+        if (ca->rx_count < SCC_RX_FIFO_SIZE) {
+            ca->rx_fifo[ca->rx_tail] = c;
+            ca->rx_tail = (ca->rx_tail + 1) % SCC_RX_FIFO_SIZE;
+            ca->rx_count++;
+            ca->rr[0] |= 0x01;
+            scc_update_irq(0);
         }
     }
     sim_activate(uptr, uptr->wait);
@@ -306,6 +322,9 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
             sim_putchar(val);
         else if (chip == 1 && ch_idx == 1)
             mips_lp_putchar(val);
+#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
+        if (chip == 0 && ch_idx == 1)
+            sim_putchar(val);
 #else
         if (chip == 1 && ch_idx == 0)
             sim_putchar(val);
@@ -332,6 +351,9 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
                 sim_putchar(val);
             else if (chip == 1 && ch_idx == 1)
                 mips_lp_putchar(val);
+#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
+            if (chip == 0 && ch_idx == 1)
+                sim_putchar(val);
 #else
             if (chip == 1 && ch_idx == 0)
                 sim_putchar(val);
@@ -344,7 +366,12 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
             c->reg_ptr = 0;
             scc_update_irq(chip & 1u);
         } else {
-            c->wr[ptr] = val;
+            if (ptr == 2 || ptr == 9) {
+                s->ch[0].wr[ptr] = val;
+                s->ch[1].wr[ptr] = val;
+            } else {
+                c->wr[ptr] = val;
+            }
             c->reg_ptr = 0;
             scc_update_irq(chip & 1u);
         }

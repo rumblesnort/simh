@@ -35,6 +35,14 @@
 */
 
 #include "mips_defs.h"
+
+#if defined(MIPS_BIG_ENDIAN)
+#define MIPS_LANE4(va)  (3u - ((uint32)(va) & 3u))
+#define MIPS_LANE8(va)  (7u - ((uint32)(va) & 7u))
+#else
+#define MIPS_LANE4(va)  ((uint32)(va) & 3u)
+#define MIPS_LANE8(va)  ((uint32)(va) & 7u)
+#endif
 #include "mips_machines.h"
 
 MIPS_CPU mips_cpu[MIPS_MAX_CPUS];
@@ -327,7 +335,12 @@ static t_bool mem_read_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 *val)
         uint32 off = (uint32)(pa & 0xFFFFu);
         uint32 want = ((uint32)pa & 0xFFFF0000u) | 1u;
         t_uint64 v = 0;
+#if defined(MIPS_BIG_ENDIAN)
+        for (uint32 b = 0; b < width; b++)
+            v = (v << 8) | cache[off + b];
+#else
         memcpy(&v, cache + off, width);
+#endif
         *val = v;
         if (tags[off >> 2] == want)
             c->cp0[CP0_STATUS] &= ~(t_uint64)ST_R3K_CM;
@@ -361,7 +374,12 @@ static t_bool mem_write_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 val)
         uint8 *cache = swc ? c->r3k_icache : c->r3k_dcache;
         uint32 *tags = swc ? c->r3k_itag : c->r3k_dtag;
         uint32 off = (uint32)(pa & 0xFFFFu);
+#if defined(MIPS_BIG_ENDIAN)
+        for (uint32 b = 0; b < width; b++)
+            cache[off + b] = (uint8)(val >> ((width - 1u - b) * 8u));
+#else
         memcpy(cache + off, &val, width);
+#endif
         tags[off >> 2] = ((uint32)pa & 0xFFFF0000u) | 1u;
         return TRUE;
     }
@@ -991,7 +1009,7 @@ t_stat sim_instr(void)
         case 0x1A: { /* LDL */
             t_uint64 va = c->gpr[rs] + (t_uint64)simm;
             t_uint64 mem = 0;
-            uint32 sh = (uint32)(va & 7u) * 8u;
+            uint32 sh = MIPS_LANE8(va) * 8u;
             if (!mem_read_v(c, va & ~7ULL, 8, &mem)) { exc_raised = TRUE; break; }
             if (sh == 56) c->gpr[rt] = mem;
             else          c->gpr[rt] = (mem << (56 - sh)) | (c->gpr[rt] & ((1ULL << (56 - sh)) - 1ULL));
@@ -1000,7 +1018,7 @@ t_stat sim_instr(void)
         case 0x1B: { /* LDR */
             t_uint64 va = c->gpr[rs] + (t_uint64)simm;
             t_uint64 mem = 0;
-            uint32 sh = (uint32)(va & 7u) * 8u;
+            uint32 sh = MIPS_LANE8(va) * 8u;
             if (!mem_read_v(c, va & ~7ULL, 8, &mem)) { exc_raised = TRUE; break; }
             if (sh == 0) c->gpr[rt] = mem;
             else         c->gpr[rt] = (mem >> sh) | (c->gpr[rt] & (~0ULL << (64 - sh)));
@@ -1022,7 +1040,7 @@ t_stat sim_instr(void)
         case 0x22: { /* LWL */
             t_uint64 va = c->gpr[rs] + (t_uint64)simm;
             t_uint64 mem64 = 0;
-            uint32 sh = (uint32)(va & 3u) * 8u;
+            uint32 sh = MIPS_LANE4(va) * 8u;
             uint32 cur = (uint32)c->gpr[rt];
             uint32 res;
             if (!mem_read_v(c, va & ~3ULL, 4, &mem64)) { exc_raised = TRUE; break; }
@@ -1052,7 +1070,7 @@ t_stat sim_instr(void)
         case 0x26: { /* LWR */
             t_uint64 va = c->gpr[rs] + (t_uint64)simm;
             t_uint64 mem64 = 0;
-            uint32 sh = (uint32)(va & 3u) * 8u;
+            uint32 sh = MIPS_LANE4(va) * 8u;
             uint32 cur = (uint32)c->gpr[rt];
             uint32 res;
             if (!mem_read_v(c, va & ~3ULL, 4, &mem64)) { exc_raised = TRUE; break; }
@@ -1077,7 +1095,7 @@ t_stat sim_instr(void)
         case 0x2A: { /* SWL */
             t_uint64 va = c->gpr[rs] + (t_uint64)simm;
             t_uint64 old64 = 0;
-            uint32 sh = (uint32)(va & 3u) * 8u;
+            uint32 sh = MIPS_LANE4(va) * 8u;
             uint32 mask = (sh == 24) ? 0xFFFFFFFFu : ((1u << (sh + 8u)) - 1u);
             if (!mem_read_v(c, va & ~3ULL, 4, &old64)) { exc_raised = TRUE; break; }
             if (!mem_write_v(c, va & ~3ULL, 4, (((uint32)old64 & ~mask) | ((uint32)c->gpr[rt] >> (24 - sh)))))
@@ -1090,7 +1108,7 @@ t_stat sim_instr(void)
         case 0x2C: { /* SDL */
             t_uint64 va = c->gpr[rs] + (t_uint64)simm;
             t_uint64 old64 = 0;
-            uint32 sh = (uint32)(va & 7u) * 8u;
+            uint32 sh = MIPS_LANE8(va) * 8u;
             t_uint64 mask = (sh == 56) ? 0xFFFFFFFFFFFFFFFFULL : ((1ULL << (sh + 8u)) - 1ULL);
             if (!mem_read_v(c, va & ~7ULL, 8, &old64)) { exc_raised = TRUE; break; }
             if (!mem_write_v(c, va & ~7ULL, 8, (old64 & ~mask) | (c->gpr[rt] >> (56 - sh))))
@@ -1100,7 +1118,7 @@ t_stat sim_instr(void)
         case 0x2D: { /* SDR */
             t_uint64 va = c->gpr[rs] + (t_uint64)simm;
             t_uint64 old64 = 0;
-            uint32 sh = (uint32)(va & 7u) * 8u;
+            uint32 sh = MIPS_LANE8(va) * 8u;
             t_uint64 mask = ~0ULL << sh;
             if (!mem_read_v(c, va & ~7ULL, 8, &old64)) { exc_raised = TRUE; break; }
             if (!mem_write_v(c, va & ~7ULL, 8, (old64 & ~mask) | (c->gpr[rt] << sh)))
@@ -1110,7 +1128,7 @@ t_stat sim_instr(void)
         case 0x2E: { /* SWR */
             t_uint64 va = c->gpr[rs] + (t_uint64)simm;
             t_uint64 old64 = 0;
-            uint32 sh = (uint32)(va & 3u) * 8u;
+            uint32 sh = MIPS_LANE4(va) * 8u;
             uint32 mask = ~0u << sh;
             if (!mem_read_v(c, va & ~3ULL, 4, &old64)) { exc_raised = TRUE; break; }
             if (!mem_write_v(c, va & ~3ULL, 4, ((uint32)old64 & ~mask) | ((uint32)c->gpr[rt] << sh)))
@@ -1271,7 +1289,11 @@ static t_stat cpu_reset(DEVICE *dptr)
         c->pc = 0xFFFFFFFFBFC00000ULL;
         c->cp0[CP0_STATUS] = c->is_r3000 ? ST_BEV : (ST_BEV | ST_ERL);
         c->cp0[CP0_PRID] = mips_cfg_prid;
+#if defined(MIPS_BIG_ENDIAN)
+        c->cp0[CP0_CONFIG] = 0x0004E463ULL; /* BE=1 (bit 15) */
+#else
         c->cp0[CP0_CONFIG] = 0x00046463ULL;
+#endif
         c->cp0[CP0_RANDOM] = c->is_r3000 ? (63ULL << 8) : (MIPS_R4400_TLB_ENTRIES - 1);
         c->fir = mips_cfg_fir;
         mips_tlb_reset(c);

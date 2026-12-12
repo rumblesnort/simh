@@ -139,6 +139,18 @@
 #define MIPS_MACH_INITMEM       (64u * 1024u * 1024u)
 #define MIPS_MACH_MAXMEM        (256u * 1024u * 1024u)
 
+#elif defined(MIPS_MACH_NEWS5000)
+/* Sony NEWS NWS-5000 Series (R4400 Big-Endian, APbus) */
+#define MIPS_MACH_SIM_NAME      "NEWS5000"
+#define MIPS_MACH_BANNER        "Sony NEWS NWS-5000 Series (R4400 Big-Endian, APbus)"
+#define MIPS_MACH_CPU_BANNER    "MIPS R4400SC Big-Endian + R4010 FPU"
+#define MIPS_MACH_CPU_DESC      "Sony NEWS NWS-5000 (R4400SC Big-Endian, APbus, Z85230 ESCC, MK48T02 RTC, IDROM)"
+#define MIPS_MACH_PRID          0x00000440u
+#define MIPS_MACH_FIR           0x00000500u
+#define MIPS_MACH_IS_R3000      FALSE
+#define MIPS_MACH_INITMEM       (64u * 1024u * 1024u)
+#define MIPS_MACH_MAXMEM        (256u * 1024u * 1024u)
+
 #else
 /* Default: DECsystem 5900/260 (KN05-AA / 3MAX+) */
 #define MIPS_MACH_DS5900        1

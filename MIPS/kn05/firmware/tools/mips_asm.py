@@ -334,7 +334,8 @@ def assemble_insn(op, args, pc, syms, pass_num):
 
     raise ValueError(f"Unknown instruction: {op} {args}")
 
-def assemble_file(path: str, base_addr: int, predefs: dict = None):
+def assemble_file(path: str, base_addr: int, predefs: dict = None, big_endian: bool = False):
+    ep = ">" if big_endian else "<"
     with open(path, "r") as f:
         lines = f.readlines()
 
@@ -392,19 +393,19 @@ def assemble_file(path: str, base_addr: int, predefs: dict = None):
                 for a in split_args(rest):
                     v = 0 if pass_num == 1 else eval_expr(a, syms)
                     if pass_num == 2:
-                        out.extend(struct.pack("<I", v & 0xFFFFFFFF))
+                        out.extend(struct.pack(ep + "I", v & 0xFFFFFFFF))
                     pc += 4
             elif op == ".dword":
                 for a in split_args(rest):
                     v = 0 if pass_num == 1 else eval_expr(a, syms)
                     if pass_num == 2:
-                        out.extend(struct.pack("<Q", v & 0xFFFFFFFFFFFFFFFF))
+                        out.extend(struct.pack(ep + "Q", v & 0xFFFFFFFFFFFFFFFF))
                     pc += 8
             elif op == ".half":
                 for a in split_args(rest):
                     v = 0 if pass_num == 1 else eval_expr(a, syms)
                     if pass_num == 2:
-                        out.extend(struct.pack("<H", v & 0xFFFF))
+                        out.extend(struct.pack(ep + "H", v & 0xFFFF))
                     pc += 2
             elif op == ".byte":
                 for a in split_args(rest):
@@ -424,7 +425,7 @@ def assemble_file(path: str, base_addr: int, predefs: dict = None):
                 words = assemble_insn(op, args, pc, syms, pass_num)
                 if pass_num == 2:
                     for w in words:
-                        out.extend(struct.pack("<I", w & 0xFFFFFFFF))
+                        out.extend(struct.pack(ep + "I", w & 0xFFFFFFFF))
                 pc += 4 * len(words)
 
     return bytes(out), syms
@@ -436,6 +437,7 @@ def main():
     ap.add_argument("--base", default="0xBFC00000")
     ap.add_argument("--symmap", default=None)
     ap.add_argument("--def", dest="defs", action="append", default=[])
+    ap.add_argument("--big-endian", "-EB", action="store_true", default=False)
     args = ap.parse_args()
 
     predefs = {}
@@ -444,7 +446,7 @@ def main():
         predefs[k.strip()] = int(v.strip(), 0)
 
     base = int(args.base, 0)
-    data, syms = assemble_file(args.input, base, predefs)
+    data, syms = assemble_file(args.input, base, predefs, big_endian=args.big_endian)
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, "wb") as f:
         f.write(data)
