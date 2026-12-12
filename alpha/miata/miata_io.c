@@ -2176,7 +2176,8 @@ switch (off & 7) {
         u->lsr |= (UART_LSR_THRE | UART_LSR_TEMT);
         u->thre_ip = 0;
         uart_eval_irq (idx);
-        sim_activate (&tti_units[1 + (idx & 1)], 200);
+        sim_cancel (&tti_units[1 + (idx & 1)]);
+        sim_activate (&tti_units[1 + (idx & 1)], 2000);
         break;
     case 1:                                             /* IER / DLM */
         if (u->lcr & 0x80) {
@@ -2263,8 +2264,8 @@ return SCPE_OK;
 
 UNIT tti_units[3] = {
     { UDATA (&tti_svc, UNIT_IDLE, 0), 5000 },
-    { UDATA (&com_tx_svc, 0, 0), 200 },
-    { UDATA (&com_tx_svc, 0, 0), 200 }
+    { UDATA (&com_tx_svc, 0, 0), 2000 },
+    { UDATA (&com_tx_svc, 0, 0), 2000 }
     };
 
 REG tti_reg[] = {
