@@ -1,0 +1,81 @@
+# DEC MIPS (R4400) & DECsystem 5900/260 (KN05) Clean-Room Sources
+
+All source files, definitions, REX PROM firmware, assembler tooling, and tests under `MIPS/` and `MIPS/kn05/` are authored clean-room from published Digital Equipment Corporation (DEC), MIPS Technologies, Zilog, NCR/Symbios, and Dallas Semiconductor hardware manuals and architecture reference specifications (with the NCR 53C94 state machine in `mips_asc.c` adapted from upstream SIMH's MIT-licensed `VAX/vax4xx_rz94.c`). No DEC/Compaq/HP binary KN05/KN03 PROM firmware images were copied or disassembled into these sources.
+
+## Primary Reference Works Cited in Source Comments
+
+1. **`[R4400UM]` — _MIPS R4000 Microprocessor User's Manual_, Second Edition**
+   - Author: Joe Heinrich (MIPS Technologies, Inc. / Silicon Graphics)
+   - Publisher: Prentice Hall PTR, 1994 (ISBN `0-13-105925-4` / `978-0131059252`)
+   - Cited Sections:
+     - **Ch. 2–3**: MIPS-III 64-bit integer ISA, 32-bit sign-extension rules, branch delay slots, branch-likely nullification, `LL`/`SC` & `LLD`/`SCD`
+     - **Ch. 4–5**: CP0 registers (`Index`, `Random`, `EntryLo0`/`1`, `Context`, `PageMask`, `Wired`, `BadVAddr`, `Count`/`Compare`, `EntryHi`, `Status`, `Cause`, `EPC`, `PRId`, `Config`, `XContext`, `ErrorEPC`), 48-entry paired TLB, exception vectors (`BEV=1` `0xBFC00200`..`0xBFC00380`, `BEV=0` `0x80000000`..`0x80000180`), `ERET`
+     - **Ch. 6–7**: CP1 Floating-Point Unit (`FR=0`/`FR=1` register modes, `FIR`, `FCSR` rounding & condition bit `C`, `.S`/`.D`/`.W`/`.L` operations)
+
+2. **`[TCFW]` — _TURBOchannel Firmware Specification_**
+   - Digital Equipment Corporation, TRI/ADD Program (DEC Order No. `EK-TCDEV-DK-004`, Version 2C, September 1991)
+   - Cited Sections:
+     - **Ch. 3**: Option Module ROM header (`TCF0` magic `0x30464354`)
+     - **Ch. 4**: Standard REX console commands (`boot`, `cnfg`, `printenv`, `setenv`, `go`, `halt`) and `argc`/`argv`/`magic`/`callvec` handoff
+     - **Ch. 5**: System Module Callback Routines (`struct callback` offsets `0x00..0xAC`: `memcpy`..`bootinit`/`bootread`/`bootwrite`, `getsysid`, `getbitmap`, `gettcinfo`, `slot_address`)
+
+3. **`[TCHW]` — _TURBOchannel Hardware Specification_**
+   - Digital Equipment Corporation (DEC Order No. `EK-369AA-OD-006` / `-007A`)
+   - Cited Sections:
+     - Physical 8 MB TURBOchannel slot layout (Slots 0–2 option space `0x1E000000..0x1F7FFFFF`, Slot 3 system module `0x1F800000..0x1FFFFFFF`)
+
+4. **`[KN05SYS]` — _DECstation/DECsystem 5000 Model 200 Series Maintenance Guide_ (`EK-PM38C-MG-002`), _DECstation 5000 Model 240 Hardware Installation Guide_ (`EK-PM38A-IN-001`), and _DECsystem 5900 CPU System Manual / Owner's Guide / Service Guide_ (`EK-D590A-SM`, `EK-D590A-OG`, `EK-D590A-PS`)**
+   - Digital Equipment Corporation
+   - Cited Sections:
+     - 3MAX+ (KN03/KN05) 480 MB physical memory map (`0x00000000..0x1DFFFFFF`)
+     - IOASIC (`0x1F840000`: DMA pointer `pa << 3`, 4 KB page chaining, `SCSI_SCR`/`SDR0`/`SDR1` `0x1B0..0x1D0`, SCC TX/RX DMA `0x030..0x060`, `SSR`/`SIR`/`SIMR` `0x100..0x120`, write-0-to-clear `SIR`)
+     - ESAR (`0x1F880000`), MCR (`0x1FD00000`), KN05 MBCSR/MBINT (`0x1FF00000`/`0x1FF80000`)
+     - CPU hardware interrupt routing (`IP2`=IOASIC, `IP3`=RTC, `IP7`=R4400 `Count`/`Compare`)
+
+5. **`[Z8530]` — _Zilog Z8530 / Z85C30 Serial Communications Controller (SCC) Technical Manual_**
+   - Zilog, Inc.
+   - Cited Sections:
+     - `WR0..WR15` / `RR0..RR15` register file, interrupt arbitration (`RR3`), and 3MAX+ bits `[15:8]` byte-lane wiring
+
+6. **`[NCR53C94]` — _NCR 53C94 / 53C95 / 53C96 Advanced SCSI Controller Data Manual_**
+   - NCR Microelectronics / Symbios Logic
+   - Cited Sections:
+     - 16-register interface, 16-byte FIFO, DMA/PIO initiator command sequences
+
+7. **`[DS1287]` — _Dallas Semiconductor DS1287 / Motorola MC146818 Real-Time Clock Data Sheet_**
+   - Dallas Semiconductor / Motorola
+   - Cited Sections:
+     - Time/date registers, Reg A `UIP` & `RS` periodic rate (`32768 >> (RS-1)` Hz), Reg B `PIE`, Reg C read-to-clear `IRQF`/`PF`, Reg D `VRT`, 50-byte NVRAM
+
+## Upstream SIMH Base Code (MIT-style License)
+
+- **Open SIMH V4.1-0** (`VAX/vax4xx_rz94.c`, `VAX/vax_rzdev.h`, `sim_scsi.c`, `sim_scsi.h`; Copyright (c) 2019, Matt Burke) — adaptation base for `MIPS/mips_asc.c` and `MIPS/mips_rzdev.h`.
+- **Open SIMH V4.1-0** (`stub/`; Copyright (c) 2020, Lars Brinkhoff) — initial simulator skeleton structure.
+
+## Open-Source OS Hardware Cross-References (Factual Register/Bitmask Verification Only — No Code Copied)
+
+1. **`[NETBSD]` — NetBSD/pmax (NetBSD 10.x / 11.x, BSD-2-Clause / BSD-3-Clause)**
+   - Referenced files/concepts: `sys/arch/pmax/include/kn03.h`, `kn05.h`, `dec_prom.h`, `sys/arch/pmax/tc/asc_ioasic.c`, `sys/dev/tc/ioasicreg.h`.
+   - Verified facts: KN03/KN05 physical memory map, TURBOchannel 8 MB slot layout, DEC REX `struct callback` vector offsets (`0x00..0xAC`) and `DEC_REX_MAGIC` (`0x30464354`), `DS_3MAXPLUS` (`0x04`) `getsysid` encoding, and IOASIC SCSI/SCC DMA conventions.
+
+2. **`[LINUX-DEC]` — Linux/MIPS DECstation Port (Linux 6.x, GPL-2.0)**
+   - Referenced via public documentation summaries of `arch/mips/include/asm/dec/ioasic_addrs.h`, `ioasic_ints.h`, `kn03.h`, and `drivers/scsi/dec_esp.c`.
+   - Verified facts (hardware register offsets and bit positions only — **no GPL source code copied or translated**): `IO_REG_SCSI_SCR = 0x1B0`, `IO_REG_SCSI_SDR0 = 0x1C0`, `IO_REG_SCSI_SDR1 = 0x1D0`, `IO_SSR_LANCE_DMA_EN = 1<<16`, `IO_SSR_SCSI_DMA_EN = 1<<17`, `IO_SSR_SCSI_DMA_DIR = 1<<18`, `IO_SSR_SCC0A_TX_DMA_EN = 1<<31`, `KN03_IO_INR_ASC = 9`, `KN03_IO_INR_LANCE = 8`, `KN03_IO_INR_SCC0 = 6`, `KN03_IO_INR_SCC1 = 7`, `KN03_CPU_INR_CASCADE = 2`, `KN03_CPU_INR_RTC = 3`, and `pa << 3` IOASIC DMA pointer scaling.
+
+## Guest Operating System Regression Targets (Black-Box Testing Only)
+
+- **ULTRIX V4.5 (Rev. 47) RISC** (`3MAX+/Ultrix_RISC_4.5.img`, mounted read-only) — used strictly for Phase 3 boot regression (validating DEC pmax bootblock `0x0002757a`, REX `argc`/`argv` handoff, Slot 3 register map, IOASIC SCC TX DMA, DS1287 256 Hz RTC, and `asc0` SCSI probing).
+- **NetBSD 11.1/pmax** (`3MAX+/NetBSD-11.1-pmax.iso`) — planned Phase 4 secondary OS regression target.
+- **[AM7990]**: AMD *Am7990 Local Area Network Controller for Ethernet (LANCE)* Data Sheet.
+- **[BT459]**: Brooktree *Bt459 135 MHz Monolithic CMOS 256x24 Color Palette RAMDAC* Data Sheet.
+- **[PMAG]**: Digital Equipment Corporation, *PMAG-AA/BA/B-BA/JA Framebuffer Functional Specifications*.
+- **[AM79C30]**: AMD *Am79C30A Digital Subscriber Controller (DECaudio)* Data Sheet.
+- **[R3000UM]**: Gerry Kane & Joe Heinrich, *MIPS RISC Architecture* (Prentice Hall, 1992) — R2000/R3000 MIPS-I CP0/TLB reference.
+- **[KN01SYS]**: Digital Equipment Corporation, *DECstation 3100/2100 (KN01 / PMAX) Functional Specification*.
+- **[KN02SYS]**: Digital Equipment Corporation, *DECstation 5000/200 & DECsystem 5200 (KN02 / 3MAX) System Manual*.
+- **[KN02BASYS]**: Digital Equipment Corporation, *DECstation 5000/120, /125, /133, /150 (KN02-BA/KN04-BA / 3MIN) System Manual*.
+- **[KN02CASYS]**: Digital Equipment Corporation, *Personal DECstation 5000/20, /25, /33, /50 (KN02-CA/KN04-CA / MAXINE) System Manual*.
+- **[KN210SYS]**: Digital Equipment Corporation, *DECsystem 5400 (KN210 / MIPSfair) Q-bus System Manual*.
+- **[KN220SYS]**: Digital Equipment Corporation, *DECsystem 5500 (KN220 / MIPSfair-2) Q-bus System Manual*.
+- **[KN230SYS]**: Digital Equipment Corporation, *DECsystem 5100 (KN230 / MIPSmate) System Manual*.
+- **[KN5800SYS]**: Digital Equipment Corporation, *DECsystem 5800 Series (KN5800 / Isis) XMI/VAXBI SMP System Manual*.

@@ -1,0 +1,287 @@
+/* mips_scc.c: Dual Zilog Z8530 SCC for KN03/KN05
+
+   Copyright (c) 2026, Richard Fogle
+   SPDX-License-Identifier: BSD-3-Clause
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions are met:
+
+   1. Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+   2. Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+   3. Neither the name of the copyright holder nor the names of its
+      contributors may be used to endorse or promote products derived from
+      this software without specific prior written permission.
+
+   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+   AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+   IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+   ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+   LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+   SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+   CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+   ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+   POSSIBILITY OF SUCH DAMAGE.
+
+   Clean-Room Sources Cited:
+     [Z8530]     Zilog Z8530 / Z85C30 SCC Technical Manual (WR0-WR15, RR0-RR15)
+     [KN05SYS]   DECstation/DECsystem 5000/240 & 5900 Manuals (bits [15:8]
+                 byte-lane wiring, IOASIC SCC0 bit 6 / SCC1 bit 7 interrupts)
+     [NETBSD]    NetBSD 10.x/11.x pmax (kn03.h) - factual IRQ bit verification
+     [LINUX-DEC] Linux 6.x DECstation (kn03.h: KN03_IO_INR_SCC0=6, SCC1=7) -
+                 factual IRQ bit verification only; no GPL code copied
+*/
+
+#include "mips_defs.h"
+
+extern void ioasic_irq_set(uint32 bit);
+extern t_bool ioasic_scc1_rx_dma_put(uint8 ch);
+extern void ioasic_irq_clr(uint32 bit);
+extern void mips_lp_putchar(uint8 ch);
+#define IOASIC_INTR_SCC0    (1u << 6)
+#define IOASIC_INTR_SCC1    (1u << 7)
+
+#define SCC_RX_FIFO_SIZE    16
+
+typedef struct {
+    uint8 wr[16];
+    uint8 rr[16];
+    uint8 reg_ptr;
+    uint8 rx_fifo[SCC_RX_FIFO_SIZE];
+    uint8 rx_head;
+    uint8 rx_tail;
+    uint8 rx_count;
+    t_bool tx_pending;
+} SCC_CHAN;
+
+typedef struct {
+    SCC_CHAN ch[2]; /* 0 = Ch B, 1 = Ch A */
+    uint32 irq_bit;
+} SCC_CHIP;
+
+static SCC_CHIP scc[2];
+
+static t_stat scc0_rx_svc(UNIT *uptr);
+static t_stat scc1_rx_svc(UNIT *uptr);
+static t_stat scc0_tx_svc(UNIT *uptr);
+static t_stat scc1_tx_svc(UNIT *uptr);
+static t_stat scc_reset(DEVICE *dptr);
+
+static UNIT scc0_unit[] = {
+    { UDATA(&scc0_rx_svc, 0, 0), 10000 },
+    { UDATA(&scc0_tx_svc, 0, 0), 200 }
+};
+
+static UNIT scc1_unit[] = {
+    { UDATA(&scc1_rx_svc, 0, 0), 10000 },
+    { UDATA(&scc1_tx_svc, 0, 0), 200 }
+};
+
+static const char *scc0_description(DEVICE *dptr)
+{
+    (void)dptr;
+    return "Zilog Z8530 Dual SCC0, PA 0x1F900000, Ch B LK201 keyboard / Ch A VSXXX mouse & aux serial";
+}
+
+static const char *scc1_description(DEVICE *dptr)
+{
+    (void)dptr;
+    return "Zilog Z8530 Dual SCC1, PA 0x1F980000, Ch B VT220-VT510 console / Ch A comm2 serial";
+}
+
+static MTAB scc0_mod[] = {
+    { MTAB_XTD|MTAB_VDV, 0, "Zilog Z8530 Dual SCC0, PA 0x1F900000, Ch B LK201 keyboard / Ch A VSXXX mouse & aux serial", NULL, NULL, NULL, NULL, "Display SCC0 configuration" },
+    { 0 }
+};
+
+static MTAB scc1_mod[] = {
+    { MTAB_XTD|MTAB_VDV, 0, "Zilog Z8530 Dual SCC1, PA 0x1F980000, Ch B VT220-VT510 console / Ch A comm2 serial", NULL, NULL, NULL, NULL, "Display SCC1 configuration" },
+    { 0 }
+};
+
+DEVICE scc0_dev = {
+    "SCC0", scc0_unit, NULL, scc0_mod,
+    2, 16, 8, 1, 16, 8,
+    NULL, NULL, &scc_reset,
+    NULL, NULL, NULL, NULL, 0, 0, NULL,
+    NULL, NULL, NULL, NULL, NULL, &scc0_description
+};
+
+DEVICE scc1_dev = {
+    "SCC1", scc1_unit, NULL, scc1_mod,
+    2, 16, 8, 1, 16, 8,
+    NULL, NULL, &scc_reset,
+    NULL, NULL, NULL, NULL, 0, 0, NULL,
+    NULL, NULL, NULL, NULL, NULL, &scc1_description
+};
+
+static void scc_update_irq(uint32 chip)
+{
+    SCC_CHIP *s = &scc[chip];
+    uint8 rr3 = 0;
+    /* Ch A (1) */
+    if (s->ch[1].rx_count > 0 && (s->ch[1].wr[1] & 0x18))
+        rr3 |= 0x20;
+    if (s->ch[1].tx_pending && (s->ch[1].wr[1] & 0x02))
+        rr3 |= 0x10;
+    /* Ch B (0) */
+    if (s->ch[0].rx_count > 0 && (s->ch[0].wr[1] & 0x18))
+        rr3 |= 0x04;
+    if (s->ch[0].tx_pending && (s->ch[0].wr[1] & 0x02))
+        rr3 |= 0x02;
+
+    s->ch[1].rr[3] = rr3;
+    if ((s->ch[1].wr[9] & 0x08) && rr3)
+        ioasic_irq_set(s->irq_bit);
+    else
+        ioasic_irq_clr(s->irq_bit);
+}
+
+static t_stat scc_reset(DEVICE *dptr)
+{
+    uint32 chip = (dptr == &scc1_dev) ? 1 : 0;
+    memset(&scc[chip], 0, sizeof(SCC_CHIP));
+    scc[chip].irq_bit = (chip == 1) ? IOASIC_INTR_SCC1 : IOASIC_INTR_SCC0;
+    for (int c = 0; c < 2; c++) {
+        scc[chip].ch[c].rr[0] = 0x2C; /* TxEmpty | DCD | CTS */
+        scc[chip].ch[c].rr[1] = 0x01; /* All Sent */
+    }
+    if (chip == 1)
+        sim_activate(&scc1_unit[0], scc1_unit[0].wait);
+    return SCPE_OK;
+}
+
+static t_stat scc0_rx_svc(UNIT *uptr) { return SCPE_OK; }
+
+static t_stat scc1_rx_svc(UNIT *uptr)
+{
+    int32 ch = sim_poll_kbd();
+    if (ch >= SCPE_KFLAG) {
+        uint8 c = (uint8)(ch & 0xFF);
+        if (!ioasic_scc1_rx_dma_put(c)) {
+            SCC_CHAN *cb = &scc[1].ch[0]; /* Ch B = serial console */
+            if (cb->rx_count < SCC_RX_FIFO_SIZE) {
+                cb->rx_fifo[cb->rx_tail] = c;
+                cb->rx_tail = (cb->rx_tail + 1) % SCC_RX_FIFO_SIZE;
+                cb->rx_count++;
+                cb->rr[0] |= 0x01;
+                scc_update_irq(1);
+            }
+        }
+    }
+    sim_activate(uptr, uptr->wait);
+    return SCPE_OK;
+}
+
+static t_stat scc0_tx_svc(UNIT *uptr)
+{
+    scc[0].ch[0].rr[0] |= 0x04;
+    scc[0].ch[1].rr[0] |= 0x04;
+    scc[0].ch[0].tx_pending = TRUE;
+    scc[0].ch[1].tx_pending = TRUE;
+    scc_update_irq(0);
+    return SCPE_OK;
+}
+
+static t_stat scc1_tx_svc(UNIT *uptr)
+{
+    scc[1].ch[0].rr[0] |= 0x04;
+    scc[1].ch[1].rr[0] |= 0x04;
+    scc[1].ch[0].tx_pending = TRUE;
+    scc[1].ch[1].tx_pending = TRUE;
+    scc_update_irq(1);
+    return SCPE_OK;
+}
+
+uint32 mips_scc_read(uint32 chip, uint32 offset)
+{
+    SCC_CHIP *s = &scc[chip & 1u];
+    uint32 reg_idx = (offset >> 2) & 3u;
+    uint32 ch_idx = (reg_idx >= 2) ? 1u : 0u; /* 0=B, 1=A */
+    t_bool is_data = (reg_idx & 1u) != 0;
+    SCC_CHAN *c = &s->ch[ch_idx];
+    uint8 val = 0;
+
+    if (is_data) {
+        if (c->rx_count > 0) {
+            val = c->rx_fifo[c->rx_head];
+            c->rx_head = (c->rx_head + 1) % SCC_RX_FIFO_SIZE;
+            c->rx_count--;
+            if (c->rx_count == 0)
+                c->rr[0] &= ~0x01;
+        }
+        scc_update_irq(chip & 1u);
+    } else {
+        uint8 ptr = c->reg_ptr & 0x0Fu;
+        if (ptr == 8) {
+            if (c->rx_count > 0) {
+                val = c->rx_fifo[c->rx_head];
+                c->rx_head = (c->rx_head + 1) % SCC_RX_FIFO_SIZE;
+                c->rx_count--;
+                if (c->rx_count == 0)
+                    c->rr[0] &= ~0x01;
+            }
+            scc_update_irq(chip & 1u);
+        } else if (ptr == 2 && ch_idx == 0) {
+            val = s->ch[1].wr[2];
+        } else {
+            val = c->rr[ptr];
+        }
+        c->reg_ptr = 0;
+    }
+
+    /* KN03/KN05 byte lane: bits [15:8] */
+    if ((offset & 3u) == 1u)
+        return val;
+    return ((uint32)val << 8);
+}
+
+void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
+{
+    SCC_CHIP *s = &scc[chip & 1u];
+    uint32 reg_idx = (offset >> 2) & 3u;
+    uint32 ch_idx = (reg_idx >= 2) ? 1u : 0u;
+    t_bool is_data = (reg_idx & 1u) != 0;
+    SCC_CHAN *c = &s->ch[ch_idx];
+    uint8 val = ((offset & 3u) == 1u) ? (uint8)(data & 0xFFu) : (uint8)((data >> 8) & 0xFFu);
+
+    if (is_data) {
+        if (chip == 1 && ch_idx == 0)
+            sim_putchar(val);
+        else if (ch_idx == 1)
+            mips_lp_putchar(val);
+        c->rr[0] &= ~0x04;
+        c->tx_pending = FALSE;
+        sim_activate((chip == 1) ? &scc1_unit[1] : &scc0_unit[1], 200);
+        scc_update_irq(chip & 1u);
+    } else {
+        uint8 ptr = c->reg_ptr & 0x0Fu;
+        if (ptr == 0) {
+            uint8 cmd = (val >> 3) & 7u;
+            c->reg_ptr = val & 7u;
+            if (cmd == 1) c->reg_ptr |= 8u; /* point high */
+            if (cmd == 5) { /* Reset Tx Int Pending */
+                c->tx_pending = FALSE;
+                scc_update_irq(chip & 1u);
+            }
+        } else if (ptr == 8) {
+            if (chip == 1 && ch_idx == 0)
+                sim_putchar(val);
+            else if (ch_idx == 1)
+                mips_lp_putchar(val);
+            c->rr[0] &= ~0x04;
+            c->tx_pending = FALSE;
+            sim_activate((chip == 1) ? &scc1_unit[1] : &scc0_unit[1], 200);
+            c->reg_ptr = 0;
+            scc_update_irq(chip & 1u);
+        } else {
+            c->wr[ptr] = val;
+            c->reg_ptr = 0;
+            scc_update_irq(chip & 1u);
+        }
+    }
+}

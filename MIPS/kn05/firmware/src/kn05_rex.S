@@ -1,0 +1,1495 @@
+# kn05_rex.S: Clean-room DECsystem 5900/260 (KN05) REX PROM Firmware
+#
+# Copyright (c) 2026, Richard Fogle
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice,
+#    this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright notice,
+#    this list of conditions and the following disclaimer in the documentation
+#    and/or other materials provided with the distribution.
+# 3. Neither the name of the copyright holder nor the names of its
+#    contributors may be used to endorse or promote products derived from
+#    this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+# POSSIBILITY OF SUCH DAMAGE.
+#
+# Clean-Room Sources Cited:
+#   [TCFW]     TURBOchannel Firmware Specification (EK-TCDEV-DK-004):
+#              - Ch. 3-4: REX console commands, DEC pmax bootblock (0x0002757a),
+#                argc/argv/DEC_REX_MAGIC (0x30464354)/callvec handoff
+#              - Ch. 5: System Module Callback Routines (0x00..0xAC)
+#   [R4400UM]  MIPS R4000 Microprocessor User's Manual (Ch. 4-5: BEV=1 vectors, TLB)
+#   [KN05SYS]  DECsystem 5900 / KN03 / KN05 Manuals (IOASIC, SCC1, ASC)
+#   [Z8530]    Zilog Z8530 SCC Technical Manual
+#   [NCR53C94] NCR 53C94 Advanced SCSI Controller Data Manual
+#   [NETBSD]   NetBSD 10.x/11.x pmax (dec_prom.h) - cross-referenced for REX
+#              callback vector offsets and DEC_REX_MAGIC (no code copied)
+
+.equ SCC1_BASE,      0xBF980000
+.equ SCC1_CHB_CTL,   0xBF980000
+.equ SCC1_CHB_DATA,  0xBF980004
+.equ IOASIC_SCSI_PTR, 0xBF840000
+.equ IOASIC_CSR,     0xBF840100
+.equ IOASIC_IMSK,    0xBF840120
+.equ ASC_BASE,       0xBFB00000
+.equ KN05_HALT_REG,  0xBFF800FC
+.equ KN05_HALT_VAL,  0x48414C54
+
+.equ DEC_REX_MAGIC,  0x30464354
+
+# Low-RAM REX workspace (below 0x80030000 kernel & 0x80600000 bootblock)
+.equ REX_WS,         0xA0001000
+.equ WS_RAM_BYTES,   0xA0001000
+.equ WS_BOOT_TGT,    0xA0001004
+.equ WS_LINEBUF,     0xA0001100
+.equ WS_ARGV,        0xA0001200
+.equ WS_ARG_STRS,    0xA0001240
+.equ WS_ENV,         0xA0001400   # 16 entries * 64 bytes (32 key + 32 val)
+.equ WS_BOUNCE,      0xA0004000   # 4 KB aligned DMA bounce buffer
+.equ WS_BOOTBLK,     0x80005000   # 512B sector 0 buffer
+
+.org 0xBFC00000
+_reset:
+    j       reset_entry
+    nop
+
+.org 0xBFC00200
+_vec_tlb:
+    j       exc_handler
+    nop
+
+.org 0xBFC00280
+_vec_xtlb:
+    j       exc_handler
+    nop
+
+.org 0xBFC00300
+_vec_cache:
+    j       exc_handler
+    nop
+
+.org 0xBFC00380
+_vec_gen:
+    j       exc_handler
+    nop
+
+.org 0xBFC00400
+reset_entry:
+    # Enable BEV, CU0, CU1; clear ERL/EXL
+    li      $t0, 0x30400000
+    mtc0    $t0, $status
+    mtc0    $zero, $wired
+
+    # Invalidate all 48 TLB entries with unique unreachable VPN2s
+    li      $t0, 0
+    li      $t1, 48
+    li      $t2, 0x80000000
+    mtc0    $zero, $pagemask
+    mtc0    $zero, $entrylo0
+    mtc0    $zero, $entrylo1
+tlb_init_loop:
+    mtc0    $t0, $index
+    mtc0    $t2, $entryhi
+    tlbwi
+    addiu   $t0, $t0, 1
+    addiu   $t2, $t2, 0x2000
+    bne     $t0, $t1, tlb_init_loop
+    nop
+
+    # Mask IOASIC interrupts
+    li      $t0, IOASIC_IMSK
+    sw      $zero, 0($t0)
+
+    # Set up stack
+    li      $sp, 0x8000FFF0
+
+    # Detect RAM size in 16 MB steps up to 480 MB (0x1E000000)
+    # Use a simple probe: read word at 0xA0000000 + off; exc_handler catches DBE
+    li      $s0, 0x01000000     # 16 MB
+    li      $s1, 0x1E000000     # 480 MB max
+    li      $s2, 0              # detected bytes
+    la      $s3, probe_done     # if DBE occurs, exc_handler jumps here when $k1 == 1
+    li      $k1, 1
+probe_loop:
+    li      $t0, 0xA0000000
+    addu    $t0, $t0, $s0
+    addiu   $t0, $t0, -4
+    lw      $zero, 0($t0)
+    move    $s2, $s0
+    li      $t1, 0x01000000
+    addu    $s0, $s0, $t1
+    ble     $s0, $s1, probe_loop
+    nop
+probe_done:
+    li      $k1, 0
+    li      $t0, WS_RAM_BYTES
+    sw      $s2, 0($t0)
+
+    # Clear env table and set defaults
+    li      $a0, WS_ENV
+    li      $a1, 0
+    li      $a2, 1024
+    jal     rex_memset
+    nop
+
+    la      $a0, env_boot_k
+    la      $a1, env_boot_v
+    jal     rex_setenv
+    nop
+    la      $a0, env_cons_k
+    la      $a1, env_cons_v
+    jal     rex_setenv
+    nop
+    la      $a0, env_oscons_k
+    la      $a1, env_oscons_v
+    jal     rex_setenv
+    nop
+
+    # Print banner
+    la      $a0, str_banner
+    li      $t0, WS_RAM_BYTES
+    lw      $a1, 0($t0)
+    srl     $a1, $a1, 20
+    jal     rex_printf
+    nop
+
+prompt_loop:
+    la      $a0, str_prompt
+    jal     rex_puts
+    nop
+    li      $a0, WS_LINEBUF
+    li      $a1, 128
+    jal     rex_gets
+    nop
+    li      $a0, WS_LINEBUF
+    jal     rex_execute_cmd
+    nop
+    b       prompt_loop
+    nop
+
+exc_handler:
+    beqz    $k1, exc_normal
+    nop
+    # RAM probe DBE: advance to probe_done
+    mfc0    $t0, $status
+    li      $t1, ~2
+    and     $t0, $t0, $t1
+    mtc0    $t0, $status
+    jr      $s3
+    nop
+exc_normal:
+    la      $a0, str_exc
+    mfc0    $a1, $cause
+    mfc0    $a2, $epc
+    mfc0    $a3, $badvaddr
+    jal     rex_printf
+    nop
+    li      $t0, 0x30400000
+    mtc0    $t0, $status
+    li      $sp, 0x8000FFF0
+    b       prompt_loop
+    nop
+
+# ============================================================================
+# REX Callback Vector Table (44 entries, 0x00..0xAC)
+# ============================================================================
+.align 4
+rex_callvec:
+    .word rex_memcpy        # 0x00
+    .word rex_memset        # 0x04
+    .word rex_strcat        # 0x08
+    .word rex_strcmp        # 0x0C
+    .word rex_strcpy        # 0x10
+    .word rex_strlen        # 0x14
+    .word rex_strncat       # 0x18
+    .word rex_strncpy       # 0x1C
+    .word rex_strncmp       # 0x20
+    .word rex_getchar       # 0x24
+    .word rex_gets          # 0x28
+    .word rex_puts          # 0x2C
+    .word rex_printf        # 0x30
+    .word rex_sprintf       # 0x34
+    .word rex_io_poll       # 0x38
+    .word rex_strtol        # 0x3C
+    .word rex_stub_zero     # 0x40 signal
+    .word rex_stub_zero     # 0x44 raise
+    .word rex_stub_zero     # 0x48 time
+    .word rex_stub_zero     # 0x4C setjmp
+    .word rex_stub_zero     # 0x50 longjmp
+    .word rex_bootinit      # 0x54 bootinit
+    .word rex_bootread      # 0x58 bootread
+    .word rex_bootwrite     # 0x5C bootwrite
+    .word rex_setenv        # 0x60
+    .word rex_getenv        # 0x64
+    .word rex_unsetenv      # 0x68
+    .word rex_slot_address  # 0x6C
+    .word rex_wbflush       # 0x70
+    .word rex_msdelay       # 0x74
+    .word rex_stub_zero     # 0x78 leds
+    .word rex_stub_zero     # 0x7C clear_cache
+    .word rex_getsysid      # 0x80
+    .word rex_getbitmap     # 0x84
+    .word rex_stub_zero     # 0x88 disableintr
+    .word rex_stub_zero     # 0x8C enableintr
+    .word rex_stub_zero     # 0x90 testintr
+    .word rex_stub_zero     # 0x94 console_init
+    .word rex_halt          # 0x98
+    .word rex_stub_zero     # 0x9C showfault
+    .word rex_gettcinfo     # 0xA0
+    .word rex_execute_cmd   # 0xA4
+    .word rex_stub_zero     # 0xA8 rex
+    .word rex_stub_neg1     # 0xAC bootinit_i
+
+# ============================================================================
+# Console I/O (SCC1 Ch B)
+# ============================================================================
+rex_putchar:
+    li      $t0, SCC1_CHB_CTL
+pc_wait:
+    lw      $t1, 0($t0)
+    srl     $t1, $t1, 8
+    andi    $t1, $t1, 0x04      # TxEmpty
+    beqz    $t1, pc_wait
+    nop
+    li      $t0, SCC1_CHB_DATA
+    sll     $t1, $a0, 8
+    sw      $t1, 0($t0)
+    jr      $ra
+    nop
+
+rex_getchar:
+    li      $t0, SCC1_CHB_CTL
+gc_wait:
+    lw      $t1, 0($t0)
+    srl     $t1, $t1, 8
+    andi    $t1, $t1, 0x01      # RxAvail
+    beqz    $t1, gc_wait
+    nop
+    li      $t0, SCC1_CHB_DATA
+    lw      $v0, 0($t0)
+    srl     $v0, $v0, 8
+    andi    $v0, $v0, 0xFF
+    jr      $ra
+    nop
+
+rex_io_poll:
+    li      $t0, SCC1_CHB_CTL
+    lw      $v0, 0($t0)
+    srl     $v0, $v0, 8
+    andi    $v0, $v0, 0x01
+    jr      $ra
+    nop
+
+rex_puts:
+    addiu   $sp, $sp, -16
+    sw      $ra, 0($sp)
+    sw      $s0, 4($sp)
+    move    $s0, $a0
+puts_lp:
+    lbu     $a0, 0($s0)
+    beqz    $a0, puts_done
+    nop
+    li      $t0, 10             # '\n' -> '\r\n'
+    bne     $a0, $t0, puts_ch
+    nop
+    li      $a0, 13
+    jal     rex_putchar
+    nop
+    li      $a0, 10
+puts_ch:
+    jal     rex_putchar
+    nop
+    addiu   $s0, $s0, 1
+    b       puts_lp
+    nop
+puts_done:
+    lw      $ra, 0($sp)
+    lw      $s0, 4($sp)
+    addiu   $sp, $sp, 16
+    jr      $ra
+    nop
+
+rex_gets:
+    addiu   $sp, $sp, -24
+    sw      $ra, 0($sp)
+    sw      $s0, 4($sp)
+    sw      $s1, 8($sp)
+    sw      $s2, 12($sp)
+    move    $s0, $a0            # buf
+    addiu   $s1, $a1, -1        # max
+    li      $s2, 0              # len
+gets_lp:
+    jal     rex_getchar
+    nop
+    li      $t0, 13
+    beq     $v0, $t0, gets_cr
+    li      $t0, 10
+    beq     $v0, $t0, gets_cr
+    li      $t0, 8
+    beq     $v0, $t0, gets_bs
+    li      $t0, 127
+    beq     $v0, $t0, gets_bs
+    bge     $s2, $s1, gets_lp
+    nop
+    addu    $t0, $s0, $s2
+    sb      $v0, 0($t0)
+    addiu   $s2, $s2, 1
+    move    $a0, $v0
+    jal     rex_putchar
+    nop
+    b       gets_lp
+    nop
+gets_bs:
+    beqz    $s2, gets_lp
+    nop
+    addiu   $s2, $s2, -1
+    li      $a0, 8
+    jal     rex_putchar
+    nop
+    li      $a0, 32
+    jal     rex_putchar
+    nop
+    li      $a0, 8
+    jal     rex_putchar
+    nop
+    b       gets_lp
+    nop
+gets_cr:
+    addu    $t0, $s0, $s2
+    sb      $zero, 0($t0)
+    li      $a0, 13
+    jal     rex_putchar
+    nop
+    li      $a0, 10
+    jal     rex_putchar
+    nop
+    move    $v0, $s0
+    lw      $ra, 0($sp)
+    lw      $s0, 4($sp)
+    lw      $s1, 8($sp)
+    lw      $s2, 12($sp)
+    addiu   $sp, $sp, 24
+    jr      $ra
+    nop
+
+# Simple printf supporting %s, %d, %u, %x, %%
+rex_printf:
+    addiu   $sp, $sp, -48
+    sw      $ra, 0($sp)
+    sw      $s0, 4($sp)
+    sw      $s1, 8($sp)
+    sw      $s2, 12($sp)
+    sw      $a1, 20($sp)
+    sw      $a2, 24($sp)
+    sw      $a3, 28($sp)
+    move    $s0, $a0
+    addiu   $s1, $sp, 20        # arg ptr
+pf_lp:
+    lbu     $a0, 0($s0)
+    beqz    $a0, pf_done
+    nop
+    li      $t0, 37             # '%'
+    beq     $a0, $t0, pf_fmt
+    nop
+    li      $t0, 10
+    bne     $a0, $t0, pf_ch
+    nop
+    li      $a0, 13
+    jal     rex_putchar
+    nop
+    li      $a0, 10
+pf_ch:
+    jal     rex_putchar
+    nop
+    addiu   $s0, $s0, 1
+    b       pf_lp
+    nop
+pf_fmt:
+    addiu   $s0, $s0, 1
+    lbu     $t0, 0($s0)
+    beqz    $t0, pf_done
+    nop
+    li      $t1, 37             # '%%'
+    beq     $t0, $t1, pf_ch
+    nop
+    lw      $s2, 0($s1)
+    addiu   $s1, $s1, 4
+    li      $t1, 115            # 's'
+    beq     $t0, $t1, pf_s
+    li      $t1, 120            # 'x'
+    beq     $t0, $t1, pf_x
+    li      $t1, 100            # 'd'
+    beq     $t0, $t1, pf_d
+    li      $t1, 117            # 'u'
+    beq     $t0, $t1, pf_u
+    li      $t1, 99             # 'c'
+    beq     $t0, $t1, pf_c
+    nop
+    addiu   $s0, $s0, 1
+    b       pf_lp
+    nop
+pf_s:
+    move    $a0, $s2
+    jal     rex_puts
+    nop
+    addiu   $s0, $s0, 1
+    b       pf_lp
+    nop
+pf_c:
+    andi    $a0, $s2, 0xFF
+    li      $t0, 10
+    bne     $a0, $t0, pf_c_out
+    nop
+    li      $a0, 13
+    jal     rex_putchar
+    nop
+    li      $a0, 10
+pf_c_out:
+    jal     rex_putchar
+    nop
+    addiu   $s0, $s0, 1
+    b       pf_lp
+    nop
+pf_x:
+    move    $a0, $s2
+    li      $a1, 16
+    jal     print_num
+    nop
+    addiu   $s0, $s0, 1
+    b       pf_lp
+    nop
+pf_d:
+    bgez    $s2, pf_u
+    nop
+    li      $a0, 45             # '-'
+    jal     rex_putchar
+    nop
+    subu    $s2, $zero, $s2
+pf_u:
+    move    $a0, $s2
+    li      $a1, 10
+    jal     print_num
+    nop
+    addiu   $s0, $s0, 1
+    b       pf_lp
+    nop
+pf_done:
+    lw      $ra, 0($sp)
+    lw      $s0, 4($sp)
+    lw      $s1, 8($sp)
+    lw      $s2, 12($sp)
+    addiu   $sp, $sp, 48
+    jr      $ra
+    nop
+
+print_num:
+    addiu   $sp, $sp, -48
+    sw      $ra, 0($sp)
+    addiu   $t0, $sp, 47
+    sb      $zero, 0($t0)
+    move    $t1, $a0
+pn_lp:
+    divu    $t1, $a1
+    mfhi    $t2
+    mflo    $t1
+    li      $t3, 10
+    blt     $t2, $t3, pn_dig
+    nop
+    addiu   $t2, $t2, 39
+pn_dig:
+    addiu   $t2, $t2, 48
+    addiu   $t0, $t0, -1
+    sb      $t2, 0($t0)
+    bnez    $t1, pn_lp
+    nop
+    move    $a0, $t0
+    jal     rex_puts
+    nop
+    lw      $ra, 0($sp)
+    addiu   $sp, $sp, 48
+    jr      $ra
+    nop
+
+rex_sprintf:
+    move    $v0, $a0
+    jr      $ra
+    nop
+
+# ============================================================================
+# String / Memory Utilities
+# ============================================================================
+rex_memcpy:
+    move    $v0, $a0
+    beqz    $a2, mc_done
+    nop
+mc_lp:
+    lbu     $t0, 0($a1)
+    sb      $t0, 0($a0)
+    addiu   $a0, $a0, 1
+    addiu   $a1, $a1, 1
+    addiu   $a2, $a2, -1
+    bnez    $a2, mc_lp
+    nop
+mc_done:
+    jr      $ra
+    nop
+
+rex_memset:
+    move    $v0, $a0
+    beqz    $a2, ms_done
+    nop
+ms_lp:
+    sb      $a1, 0($a0)
+    addiu   $a0, $a0, 1
+    addiu   $a2, $a2, -1
+    bnez    $a2, ms_lp
+    nop
+ms_done:
+    jr      $ra
+    nop
+
+rex_strlen:
+    li      $v0, 0
+sl_lp:
+    addu    $t0, $a0, $v0
+    lbu     $t1, 0($t0)
+    beqz    $t1, sl_done
+    nop
+    addiu   $v0, $v0, 1
+    b       sl_lp
+    nop
+sl_done:
+    jr      $ra
+    nop
+
+rex_strcmp:
+sc_lp:
+    lbu     $t0, 0($a0)
+    lbu     $t1, 0($a1)
+    bne     $t0, $t1, sc_diff
+    nop
+    beqz    $t0, sc_eq
+    nop
+    addiu   $a0, $a0, 1
+    addiu   $a1, $a1, 1
+    b       sc_lp
+    nop
+sc_eq:
+    li      $v0, 0
+    jr      $ra
+    nop
+sc_diff:
+    subu    $v0, $t0, $t1
+    jr      $ra
+    nop
+
+rex_strncmp:
+    beqz    $a2, snc_eq
+    nop
+snc_lp:
+    lbu     $t0, 0($a0)
+    lbu     $t1, 0($a1)
+    bne     $t0, $t1, sc_diff
+    nop
+    beqz    $t0, snc_eq
+    nop
+    addiu   $a0, $a0, 1
+    addiu   $a1, $a1, 1
+    addiu   $a2, $a2, -1
+    bnez    $a2, snc_lp
+    nop
+snc_eq:
+    li      $v0, 0
+    jr      $ra
+    nop
+
+rex_strcpy:
+    move    $v0, $a0
+scp_lp:
+    lbu     $t0, 0($a1)
+    sb      $t0, 0($a0)
+    beqz    $t0, scp_done
+    nop
+    addiu   $a0, $a0, 1
+    addiu   $a1, $a1, 1
+    b       scp_lp
+    nop
+scp_done:
+    jr      $ra
+    nop
+
+rex_strncpy:
+    move    $v0, $a0
+    beqz    $a2, sncp_done
+    nop
+sncp_lp:
+    lbu     $t0, 0($a1)
+    sb      $t0, 0($a0)
+    addiu   $a0, $a0, 1
+    addiu   $a2, $a2, -1
+    beqz    $t0, sncp_pad
+    nop
+    addiu   $a1, $a1, 1
+    bnez    $a2, sncp_lp
+    nop
+sncp_done:
+    jr      $ra
+    nop
+sncp_pad:
+    beqz    $a2, sncp_done
+    nop
+    sb      $zero, 0($a0)
+    addiu   $a0, $a0, 1
+    addiu   $a2, $a2, -1
+    b       sncp_pad
+    nop
+
+rex_strcat:
+    move    $v0, $a0
+sct_find:
+    lbu     $t0, 0($a0)
+    beqz    $t0, scp_lp
+    nop
+    addiu   $a0, $a0, 1
+    b       sct_find
+    nop
+
+rex_strncat:
+    move    $v0, $a0
+snct_find:
+    lbu     $t0, 0($a0)
+    beqz    $t0, snct_cp
+    nop
+    addiu   $a0, $a0, 1
+    b       snct_find
+    nop
+snct_cp:
+    beqz    $a2, snct_end
+    nop
+    lbu     $t0, 0($a1)
+    beqz    $t0, snct_end
+    nop
+    sb      $t0, 0($a0)
+    addiu   $a0, $a0, 1
+    addiu   $a1, $a1, 1
+    addiu   $a2, $a2, -1
+    b       snct_cp
+    nop
+snct_end:
+    sb      $zero, 0($a0)
+    jr      $ra
+    nop
+
+rex_strtol:
+    li      $v0, 0
+    jr      $ra
+    nop
+
+# ============================================================================
+# Environment & System Info Callbacks
+# ============================================================================
+rex_setenv:
+    addiu   $sp, $sp, -24
+    sw      $ra, 0($sp)
+    sw      $s0, 4($sp)
+    sw      $s1, 8($sp)
+    sw      $s2, 12($sp)
+    move    $s0, $a0
+    move    $s1, $a1
+    li      $s2, WS_ENV
+    li      $t4, 16
+    li      $t5, 0              # first free slot
+se_lp:
+    lbu     $t0, 0($s2)
+    bnez    $t0, se_chk
+    nop
+    bnez    $t5, se_next
+    nop
+    move    $t5, $s2
+    b       se_next
+    nop
+se_chk:
+    move    $a0, $s2
+    move    $a1, $s0
+    jal     rex_strcmp
+    nop
+    beqz    $v0, se_found
+    nop
+se_next:
+    addiu   $s2, $s2, 64
+    addiu   $t4, $t4, -1
+    bnez    $t4, se_lp
+    nop
+    beqz    $t5, se_done
+    nop
+    move    $s2, $t5
+se_found:
+    move    $a0, $s2
+    move    $a1, $s0
+    li      $a2, 31
+    jal     rex_strncpy
+    nop
+    addiu   $a0, $s2, 32
+    move    $a1, $s1
+    li      $a2, 31
+    jal     rex_strncpy
+    nop
+se_done:
+    li      $v0, 0
+    lw      $ra, 0($sp)
+    lw      $s0, 4($sp)
+    lw      $s1, 8($sp)
+    lw      $s2, 12($sp)
+    addiu   $sp, $sp, 24
+    jr      $ra
+    nop
+
+rex_getenv:
+    addiu   $sp, $sp, -16
+    sw      $ra, 0($sp)
+    sw      $s0, 4($sp)
+    sw      $s1, 8($sp)
+    move    $s0, $a0
+    li      $s1, WS_ENV
+    li      $t4, 16
+ge_lp:
+    lbu     $t0, 0($s1)
+    beqz    $t0, ge_next
+    nop
+    move    $a0, $s1
+    move    $a1, $s0
+    jal     rex_strcmp
+    nop
+    beqz    $v0, ge_hit
+    nop
+ge_next:
+    addiu   $s1, $s1, 64
+    addiu   $t4, $t4, -1
+    bnez    $t4, ge_lp
+    nop
+    li      $v0, 0
+    b       ge_done
+    nop
+ge_hit:
+    addiu   $v0, $s1, 32
+ge_done:
+    lw      $ra, 0($sp)
+    lw      $s0, 4($sp)
+    lw      $s1, 8($sp)
+    addiu   $sp, $sp, 16
+    jr      $ra
+    nop
+
+rex_unsetenv:
+    addiu   $sp, $sp, -16
+    sw      $ra, 0($sp)
+    sw      $s0, 4($sp)
+    sw      $s1, 8($sp)
+    move    $s0, $a0
+    li      $s1, WS_ENV
+    li      $t4, 16
+ue_lp:
+    lbu     $t0, 0($s1)
+    beqz    $t0, ue_next
+    nop
+    move    $a0, $s1
+    move    $a1, $s0
+    jal     rex_strcmp
+    nop
+    beqz    $v0, ue_hit
+    nop
+ue_next:
+    addiu   $s1, $s1, 64
+    addiu   $t4, $t4, -1
+    bnez    $t4, ue_lp
+    nop
+    b       ue_done
+    nop
+ue_hit:
+    sb      $zero, 0($s1)
+ue_done:
+    li      $v0, 0
+    lw      $ra, 0($sp)
+    lw      $s0, 4($sp)
+    lw      $s1, 8($sp)
+    addiu   $sp, $sp, 16
+    jr      $ra
+    nop
+
+rex_slot_address:
+    li      $t0, 0xBE000000
+    sll     $t1, $a0, 23
+    addu    $v0, $t0, $t1
+    jr      $ra
+    nop
+
+rex_wbflush:
+    sync
+    jr      $ra
+    nop
+
+rex_msdelay:
+    beqz    $a0, md_done
+    nop
+md_lp:
+    addiu   $a0, $a0, -1
+    bnez    $a0, md_lp
+    nop
+md_done:
+    jr      $ra
+    nop
+
+rex_getsysid:
+    li      $v0, 0x82040201
+    jr      $ra
+    nop
+
+rex_getbitmap:
+    # a0 = memmap ptr: memmap[0] = 4096, memmap[1..] = 0xFFFFFFFF words
+    li      $t0, 4096
+    sw      $t0, 0($a0)
+    li      $t1, WS_RAM_BYTES
+    lw      $t1, 0($t1)
+    srl     $t1, $t1, 17        # num 32-page (128KB) words = ram_bytes / (4096*32)
+    addiu   $t2, $a0, 4
+    li      $t3, -1
+    sll     $v0, $t1, 2         # return bitmap bytes
+gb_lp:
+    beqz    $t1, gb_done
+    nop
+    sw      $t3, 0($t2)
+    addiu   $t2, $t2, 4
+    addiu   $t1, $t1, -1
+    b       gb_lp
+    nop
+gb_done:
+    jr      $ra
+    nop
+
+rex_gettcinfo:
+    la      $v0, tcinfo_data
+    jr      $ra
+    nop
+
+rex_halt:
+    li      $t0, KN05_HALT_REG
+    li      $t1, KN05_HALT_VAL
+    sw      $t1, 0($t0)
+    nop
+    b       rex_halt
+    nop
+
+# ============================================================================
+# NCR 53C94 + IOASIC DMA Boot Driver
+# ============================================================================
+# Wait for 53C94 STS_INT (0x80), return INT reg in $v0
+asc_wait_int:
+    li      $t0, ASC_BASE
+awi_lp:
+    lw      $t1, 0x10($t0)      # STAT
+    andi    $t1, $t1, 0x80
+    beqz    $t1, awi_lp
+    nop
+    lw      $v0, 0x14($t0)      # INT (clears STS_INT)
+    jr      $ra
+    nop
+
+# rex_bootinit(fname): parse rzN -> WS_BOOT_TGT, reset 53C94, TEST UNIT READY
+rex_bootinit:
+    addiu   $sp, $sp, -16
+    sw      $ra, 0($sp)
+    li      $t1, WS_BOOT_TGT
+    lw      $t0, 0($t1)         # default: preserve current WS_BOOT_TGT
+    beqz    $a0, bi_got_tgt
+    nop
+    bgez    $a0, bi_got_tgt     # guard non-KSEG0 pointer
+    nop
+bi_scan:
+    lbu     $t1, 0($a0)
+    beqz    $t1, bi_got_tgt
+    nop
+    li      $t2, 114            # 'r'
+    bne     $t1, $t2, bi_next
+    nop
+    lbu     $t1, 1($a0)
+    li      $t2, 122            # 'z'
+    bne     $t1, $t2, bi_next
+    nop
+    lbu     $t1, 2($a0)
+    li      $t2, 40             # '(' for rz(c,u,p)
+    bne     $t1, $t2, bi_chk_digit
+    nop
+    addiu   $t3, $a0, 3
+bi_paren_lp:
+    lbu     $t1, 0($t3)
+    beqz    $t1, bi_got_tgt
+    nop
+    li      $t2, 44             # ','
+    beq     $t1, $t2, bi_paren_comma
+    nop
+    addiu   $t3, $t3, 1
+    b       bi_paren_lp
+    nop
+bi_paren_comma:
+    lbu     $t1, 1($t3)
+bi_chk_digit:
+    li      $t2, 48             # '0'
+    blt     $t1, $t2, bi_got_tgt
+    nop
+    li      $t2, 54             # '6'
+    bgt     $t1, $t2, bi_got_tgt
+    nop
+    addiu   $t0, $t1, -48
+    b       bi_got_tgt
+    nop
+bi_next:
+    addiu   $a0, $a0, 1
+    b       bi_scan
+    nop
+bi_got_tgt:
+    li      $t1, WS_BOOT_TGT
+    sw      $t0, 0($t1)
+
+    li      $t2, ASC_BASE
+    li      $t3, 2              # Reset chip
+    sw      $t3, 0x0C($t2)
+    li      $t3, 7              # CFG1: initiator ID 7
+    sw      $t3, 0x20($t2)
+    sw      $t0, 0x10($t2)      # DST = target
+    li      $t3, 1              # Flush FIFO
+    sw      $t3, 0x0C($t2)
+    # 6-byte TEST UNIT READY in FIFO
+    sw      $zero, 0x08($t2)
+    sw      $zero, 0x08($t2)
+    sw      $zero, 0x08($t2)
+    sw      $zero, 0x08($t2)
+    sw      $zero, 0x08($t2)
+    sw      $zero, 0x08($t2)
+    li      $t3, 0x41           # Select without ATN
+    sw      $t3, 0x0C($t2)
+    jal     asc_wait_int
+    nop
+    andi    $t0, $v0, 0x20      # INT_DIS?
+    bnez    $t0, bi_fail
+    nop
+    li      $t2, ASC_BASE
+    li      $t3, 0x11           # Initiator Cmd Complete
+    sw      $t3, 0x0C($t2)
+    jal     asc_wait_int
+    nop
+    li      $t2, ASC_BASE
+    lw      $t4, 0x08($t2)      # status byte
+    lw      $zero, 0x08($t2)    # msg byte
+    li      $t3, 0x12           # Message Accepted
+    sw      $t3, 0x0C($t2)
+    jal     asc_wait_int
+    nop
+    li      $v0, 0
+    b       bi_done
+    nop
+bi_fail:
+    li      $v0, -1
+bi_done:
+    lw      $ra, 0($sp)
+    addiu   $sp, $sp, 16
+    jr      $ra
+    nop
+
+# rex_bootread(lbn, buf, nbytes)
+rex_bootread:
+    addiu   $sp, $sp, -32
+    sw      $ra, 0($sp)
+    sw      $s0, 4($sp)
+    sw      $s1, 8($sp)
+    sw      $s2, 12($sp)
+    sw      $s3, 16($sp)
+    sw      $s4, 20($sp)
+    move    $s0, $a0            # lbn
+    move    $s1, $a1            # dst buf
+    move    $s2, $a2            # remaining bytes
+    move    $s3, $a2            # total bytes to return
+
+br_loop:
+    blez    $s2, br_ok
+    nop
+    # Read up to 4096 bytes (8 sectors) per chunk via WS_BOUNCE
+    li      $s4, 4096
+    blt     $s2, $s4, br_chk_len
+    nop
+    b       br_have_len
+    nop
+br_chk_len:
+    move    $s4, $s2
+br_have_len:
+    addiu   $t0, $s4, 511
+    srl     $t0, $t0, 9         # nsec = (chunk + 511) >> 9
+
+    li      $t2, ASC_BASE
+    li      $t1, WS_BOOT_TGT
+    lw      $t1, 0($t1)
+    sw      $t1, 0x10($t2)      # DST
+    li      $t3, 1              # Flush FIFO
+    sw      $t3, 0x0C($t2)
+
+    # CDB: READ(10) = 0x28, 0, lbn[3..0], 0, nsec[1..0], 0
+    li      $t3, 0x28
+    sw      $t3, 0x08($t2)
+    sw      $zero, 0x08($t2)
+    srl     $t3, $s0, 24
+    sw      $t3, 0x08($t2)
+    srl     $t3, $s0, 16
+    andi    $t3, $t3, 0xFF
+    sw      $t3, 0x08($t2)
+    srl     $t3, $s0, 8
+    andi    $t3, $t3, 0xFF
+    sw      $t3, 0x08($t2)
+    andi    $t3, $s0, 0xFF
+    sw      $t3, 0x08($t2)
+    sw      $zero, 0x08($t2)
+    srl     $t3, $t0, 8
+    andi    $t3, $t3, 0xFF
+    sw      $t3, 0x08($t2)
+    andi    $t3, $t0, 0xFF
+    sw      $t3, 0x08($t2)
+    sw      $zero, 0x08($t2)
+
+    li      $t3, 0x41           # Select without ATN
+    sw      $t3, 0x0C($t2)
+    jal     asc_wait_int
+    nop
+    andi    $t1, $v0, 0x20
+    bnez    $t1, br_err
+    nop
+
+    # Setup IOASIC SCSI DMA to WS_BOUNCE (PA 0x00004000 << 3)
+    addiu   $t4, $s4, 511
+    srl     $t4, $t4, 9
+    sll     $t4, $t4, 9         # dma_bytes = nsec * 512 (recomputed after asc_wait_int)
+    li      $t5, IOASIC_SCSI_PTR
+    li      $t6, 0x00004000
+    sll     $t6, $t6, 3
+    sw      $t6, 0($t5)
+    li      $t5, IOASIC_CSR
+    lw      $t6, 0($t5)
+    li      $t7, 0x00060000     # DMA_DIR (read) | DMA_EN
+    or      $t6, $t6, $t7
+    sw      $t6, 0($t5)
+
+    li      $t2, ASC_BASE
+    andi    $t3, $t4, 0xFF
+    sw      $t3, 0x00($t2)      # TX L
+    srl     $t3, $t4, 8
+    andi    $t3, $t3, 0xFF
+    sw      $t3, 0x04($t2)      # TX H
+    li      $t3, 0x90           # Transfer Info + DMA
+    sw      $t3, 0x0C($t2)
+    jal     asc_wait_int
+    nop
+
+    # Disable SCSI DMA
+    li      $t5, IOASIC_CSR
+    lw      $t6, 0($t5)
+    li      $t7, ~0x00020000
+    and     $t6, $t6, $t7
+    sw      $t6, 0($t5)
+
+    # Status + Message
+    li      $t2, ASC_BASE
+    li      $t3, 0x11
+    sw      $t3, 0x0C($t2)
+    jal     asc_wait_int
+    nop
+    li      $t2, ASC_BASE
+    lw      $zero, 0x08($t2)
+    lw      $zero, 0x08($t2)
+    li      $t3, 0x12
+    sw      $t3, 0x0C($t2)
+    jal     asc_wait_int
+    nop
+
+    # Copy chunk from WS_BOUNCE to $s1
+    move    $a0, $s1
+    li      $a1, WS_BOUNCE
+    move    $a2, $s4
+    jal     rex_memcpy
+    nop
+
+    addu    $s1, $s1, $s4
+    subu    $s2, $s2, $s4
+    addiu   $s0, $s0, 8
+    b       br_loop
+    nop
+
+br_ok:
+    move    $v0, $s3
+    b       br_done
+    nop
+br_err:
+    li      $v0, -1
+br_done:
+    lw      $ra, 0($sp)
+    lw      $s0, 4($sp)
+    lw      $s1, 8($sp)
+    lw      $s2, 12($sp)
+    lw      $s3, 16($sp)
+    lw      $s4, 20($sp)
+    addiu   $sp, $sp, 32
+    jr      $ra
+    nop
+
+rex_bootwrite:
+    li      $v0, -1
+    jr      $ra
+    nop
+
+do_boot:
+    # Build full command line starting with "boot " in KSEG0 0x80001240
+    addiu   $t0, $s0, 4
+    lbu     $t1, 0($t0)
+    li      $t2, 32
+    beq     $t1, $t2, db_have_arg
+    nop
+    li      $a0, 0x80001240
+    la      $a1, cmd_boot_sp
+    jal     rex_strcpy
+    nop
+    la      $a0, env_boot_k
+    jal     rex_getenv
+    nop
+    move    $a1, $v0
+    li      $a0, 0x80001240
+    jal     rex_strcat
+    nop
+    b       db_tok
+    nop
+db_have_arg:
+    li      $a0, 0x80001240
+    move    $a1, $s0
+    jal     rex_strcpy
+    nop
+db_tok:
+    li      $t0, 0x80001240
+    li      $t1, 0x80001200     # KSEG0 argv[]
+    li      $t2, 0              # argc
+db_tok_lp:
+    lbu     $t3, 0($t0)
+    beqz    $t3, db_tok_done
+    nop
+    li      $t4, 32
+    bne     $t3, $t4, db_arg_start
+    nop
+    sb      $zero, 0($t0)
+    addiu   $t0, $t0, 1
+    b       db_tok_lp
+    nop
+db_arg_start:
+    sw      $t0, 0($t1)
+    addiu   $t1, $t1, 4
+    addiu   $t2, $t2, 1
+db_skip_ch:
+    lbu     $t3, 0($t0)
+    beqz    $t3, db_tok_done
+    nop
+    li      $t4, 32
+    beq     $t3, $t4, db_tok_lp
+    nop
+    addiu   $t0, $t0, 1
+    b       db_skip_ch
+    nop
+db_tok_done:
+    sw      $zero, 0($t1)
+    li      $t3, 0xA0001008
+    sw      $t2, 0($t3)     # save argc
+
+    li      $t1, 0x80001200
+    lw      $a0, 4($t1)         # argv[1] = "3/rz0/vmunix"
+    jal     rex_bootinit
+    nop
+    bltz    $v0, db_fail
+    nop
+
+    # Read sector 0 to WS_BOOTBLK (0x80005000)
+    li      $a0, 0
+    li      $a1, WS_BOOTBLK
+    li      $a2, 512
+    jal     rex_bootread
+    nop
+    bltz    $v0, db_fail
+    nop
+
+    li      $t0, WS_BOOTBLK
+    lw      $t1, 8($t0)         # magic == 0x0002757a
+    li      $t2, 0x0002757a
+    bne     $t1, $t2, db_fail
+    nop
+
+    lw      $a1, 16($t0)        # load_addr
+    lw      $s1, 20($t0)        # entry_addr
+    lw      $a2, 24($t0)        # count (sectors)
+    lw      $a0, 28($t0)        # start (lbn)
+    sll     $a2, $a2, 9
+    jal     rex_bootread
+    nop
+    bltz    $v0, db_fail
+    nop
+
+    li      $t3, 0xA0001008
+    lw      $a0, 0($t3)     # argc
+    li      $a1, 0x80001200     # KSEG0 argv
+    li      $a2, DEC_REX_MAGIC
+    la      $a3, rex_callvec
+    jalr    $s1
+    nop
+    b       cmd_done
+    nop
+db_fail:
+    la      $a0, str_booterr
+    jal     rex_puts
+    nop
+    b       cmd_done
+    nop
+
+rex_stub_zero:
+    li      $v0, 0
+    jr      $ra
+    nop
+
+rex_stub_neg1:
+    li      $v0, -1
+    jr      $ra
+    nop
+
+# ============================================================================
+# Interactive Monitor Commands
+# ============================================================================
+rex_execute_cmd:
+    addiu   $sp, $sp, -16
+    sw      $ra, 0($sp)
+    sw      $s0, 4($sp)
+    move    $s0, $a0
+    lbu     $t0, 0($s0)
+    beqz    $t0, cmd_done
+    nop
+
+    la      $a1, cmd_cnfg
+    jal     rex_strcmp
+    nop
+    beqz    $v0, do_cnfg
+    nop
+
+    move    $a0, $s0
+    la      $a1, cmd_printenv
+    jal     rex_strcmp
+    nop
+    beqz    $v0, do_printenv
+    nop
+
+    move    $a0, $s0
+    la      $a1, cmd_halt
+    jal     rex_strcmp
+    nop
+    beqz    $v0, rex_halt
+    nop
+
+    move    $a0, $s0
+    la      $a1, cmd_setenv
+    li      $a2, 7
+    jal     rex_strncmp
+    nop
+    beqz    $v0, do_setenv
+    nop
+
+    move    $a0, $s0
+    la      $a1, cmd_go
+    li      $a2, 3
+    jal     rex_strncmp
+    nop
+    beqz    $v0, do_go
+    nop
+
+    move    $a0, $s0
+    la      $a1, cmd_boot
+    li      $a2, 4
+    jal     rex_strncmp
+    nop
+    beqz    $v0, do_boot
+    nop
+
+    la      $a0, str_unknown
+    jal     rex_puts
+    nop
+    b       cmd_done
+    nop
+
+do_cnfg:
+    la      $a0, str_cnfg
+    li      $t0, WS_RAM_BYTES
+    lw      $a1, 0($t0)
+    srl     $a1, $a1, 20
+    jal     rex_printf
+    nop
+    li      $s0, 0
+    li      $s1, 0xBE000000
+cnfg_tc_lp:
+    li      $k1, 1
+    la      $s3, cnfg_tc_next
+    lw      $t0, 0x3E0($s1)
+    li      $t1, 1
+    bne     $t0, $t1, cnfg_tc_next
+    nop
+    lw      $t0, 0x3E4($s1)
+    li      $t1, 4
+    bne     $t0, $t1, cnfg_tc_next
+    nop
+    move    $k1, $zero
+    la      $a0, str_tc_slot
+    move    $a1, $s0
+    jal     rex_printf
+    nop
+cnfg_tc_next:
+    move    $k1, $zero
+    addiu   $s0, $s0, 1
+    li      $t0, 0x00800000
+    addu    $s1, $s1, $t0
+    li      $t0, 3
+    blt     $s0, $t0, cnfg_tc_lp
+    nop
+    b       cmd_done
+    nop
+
+do_printenv:
+    li      $s0, WS_ENV
+    li      $t4, 16
+pe_lp:
+    lbu     $t0, 0($s0)
+    beqz    $t0, pe_next
+    nop
+    la      $a0, str_envfmt
+    move    $a1, $s0
+    addiu   $a2, $s0, 32
+    sw      $t4, 8($sp)
+    jal     rex_printf
+    nop
+    lw      $t4, 8($sp)
+pe_next:
+    addiu   $s0, $s0, 64
+    addiu   $t4, $t4, -1
+    bnez    $t4, pe_lp
+    nop
+    b       cmd_done
+    nop
+
+do_setenv:
+    addiu   $t0, $s0, 7
+    move    $t1, $t0
+se_find_sp:
+    lbu     $t2, 0($t1)
+    beqz    $t2, cmd_done
+    nop
+    li      $t3, 32
+    beq     $t2, $t3, se_split
+    nop
+    addiu   $t1, $t1, 1
+    b       se_find_sp
+    nop
+se_split:
+    sb      $zero, 0($t1)
+    addiu   $a1, $t1, 1
+    move    $a0, $t0
+    jal     rex_setenv
+    nop
+    b       cmd_done
+    nop
+
+do_go:
+    addiu   $t0, $s0, 3
+    li      $t1, 0              # parsed hex addr
+go_hex:
+    lbu     $t2, 0($t0)
+    beqz    $t2, go_jump
+    nop
+    li      $t3, 48
+    blt     $t2, $t3, go_jump
+    li      $t3, 57
+    ble     $t2, $t3, go_dig
+    nop
+    ori     $t2, $t2, 0x20
+    addiu   $t2, $t2, -87
+    b       go_acc
+    nop
+go_dig:
+    addiu   $t2, $t2, -48
+go_acc:
+    sll     $t1, $t1, 4
+    or      $t1, $t1, $t2
+    addiu   $t0, $t0, 1
+    b       go_hex
+    nop
+go_jump:
+    li      $a0, 1
+    li      $a1, WS_ARGV
+    la      $t0, cmd_go
+    sw      $t0, 0($a1)
+    li      $a2, DEC_REX_MAGIC
+    la      $a3, rex_callvec
+    jalr    $t1
+    nop
+    b       cmd_done
+    nop
+
+cmd_done:
+    lw      $ra, 0($sp)
+    lw      $s0, 4($sp)
+    addiu   $sp, $sp, 16
+    jr      $ra
+    nop
+
+# ============================================================================
+# Strings & Static Data
+# ============================================================================
+.align 4
+tcinfo_data:
+    .word 1     # revision
+    .word 40    # clk_period (25 MHz)
+    .word 8     # slot_size (8 MB)
+    .word 10    # io_timeout
+    .word 64    # dma_range
+    .word 64    # max_dma_burst
+    .word 1     # parity
+    .word 0     # reserved
+
+str_banner:   .asciiz "\nKN05-AA Clean-Room REX Firmware V1.0\nDECsystem 5900/260 (R4400SC, %d MB RAM)\n"
+str_prompt:   .asciiz ">> "
+str_exc:      .asciiz "\n?EXC cause=0x%x epc=0x%x badva=0x%x\n"
+str_cnfg:     .asciiz "KN05-AA  DECsystem 5900/260  R4400SC  %d MB\n"
+str_tc_slot:  .asciiz "TC%d: option present\n"
+str_envfmt:   .asciiz "%s=%s\n"
+str_unknown:  .asciiz "?Unknown command\n"
+cmd_cnfg:     .asciiz "cnfg"
+cmd_printenv: .asciiz "printenv"
+cmd_setenv:   .asciiz "setenv "
+cmd_go:       .asciiz "go "
+cmd_boot:     .asciiz "boot"
+cmd_boot_sp:  .asciiz "boot "
+cmd_halt:     .asciiz "halt"
+str_booterr:  .asciiz "?Boot failed\n"
+env_boot_k:   .asciiz "boot"
+env_boot_v:   .asciiz "3/rz0/vmunix -a"
+env_cons_k:   .asciiz "console"
+env_cons_v:   .asciiz "s"
+env_oscons_k: .asciiz "osconsole"
+env_oscons_v: .asciiz "3"

@@ -1,0 +1,235 @@
+/* mips_defs.h: MIPS-III / R4400 architecture definitions
+
+   Copyright (c) 2026, Richard Fogle
+   SPDX-License-Identifier: BSD-3-Clause
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions are met:
+
+   1. Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+   2. Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+   3. Neither the name of the copyright holder nor the names of its
+      contributors may be used to endorse or promote products derived from
+      this software without specific prior written permission.
+
+   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+   AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+   IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+   ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+   LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+   SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+   CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+   ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+   POSSIBILITY OF SUCH DAMAGE.
+
+   Clean-Room Sources Cited:
+     [R4400UM] MIPS R4000 Microprocessor User's Manual, 2nd Ed. (Heinrich, 1994):
+               - Ch. 4-5: CP0 registers, Status/Cause/ExcCode, 48-entry TLB
+               - Ch. 6-7: CP1 FPU (FIR, FCSR)
+     [KN05SYS] DECsystem 5900 / KN03 / KN05 System Manuals (480 MB max RAM)
+*/
+
+#ifndef _MIPS_DEFS_H_
+#define _MIPS_DEFS_H_ 0
+
+#include "sim_defs.h"
+
+/* Simulator stops */
+#define STOP_HALT       1
+#define STOP_IBKPT      2
+#define STOP_UNIMP      3
+#define STOP_MCHECK     4
+
+/* Configuration */
+#define MIPS_MAX_CPUS   4
+#define MIPS_TLB_ENTRIES 48
+#define MIPS_INITMEMSIZE (64u * 1024u * 1024u)
+#define MIPS_MAXMEMSIZE  (480u * 1024u * 1024u)
+#define TMR_CLK         0
+
+/* Instruction field extraction */
+#define MIPS_OP(i)      (((i) >> 26) & 0x3Fu)
+#define MIPS_RS(i)      (((i) >> 21) & 0x1Fu)
+#define MIPS_RT(i)      (((i) >> 16) & 0x1Fu)
+#define MIPS_RD(i)      (((i) >> 11) & 0x1Fu)
+#define MIPS_SA(i)      (((i) >> 6) & 0x1Fu)
+#define MIPS_FN(i)      ((i) & 0x3Fu)
+#define MIPS_IMM(i)     ((i) & 0xFFFFu)
+#define MIPS_SIMM(i)    ((int32)(int16)((i) & 0xFFFFu))
+#define MIPS_TARGET(i)  ((i) & 0x03FFFFFFu)
+#define MIPS_FMT(i)     (((i) >> 21) & 0x1Fu)
+#define MIPS_FT(i)      (((i) >> 16) & 0x1Fu)
+#define MIPS_FS(i)      (((i) >> 11) & 0x1Fu)
+#define MIPS_FD(i)      (((i) >> 6) & 0x1Fu)
+
+/* Sign extension */
+#define SEXT32(x)       ((t_uint64)(t_int64)(int32)(uint32)(x))
+
+/* CP0 register indices */
+#define CP0_INDEX       0
+#define CP0_RANDOM      1
+#define CP0_ENTRYLO0    2
+#define CP0_ENTRYLO1    3
+#define CP0_CONTEXT     4
+#define CP0_PAGEMASK    5
+#define CP0_WIRED       6
+#define CP0_BADVADDR    8
+#define CP0_COUNT       9
+#define CP0_ENTRYHI     10
+#define CP0_COMPARE     11
+#define CP0_STATUS      12
+#define CP0_CAUSE       13
+#define CP0_EPC         14
+#define CP0_PRID        15
+#define CP0_CONFIG      16
+#define CP0_LLADDR      17
+#define CP0_WATCHLO     18
+#define CP0_WATCHHI     19
+#define CP0_XCONTEXT    20
+#define CP0_ECC         26
+#define CP0_CACHEERR    27
+#define CP0_TAGLO       28
+#define CP0_TAGHI       29
+#define CP0_ERROREPC    30
+
+/* CP0 Status bits */
+#define ST_IE           (1u << 0)
+#define ST_EXL          (1u << 1)
+#define ST_ERL          (1u << 2)
+#define ST_KSU_SHIFT    3
+#define ST_KSU_MASK     (3u << 3)
+#define  KSU_K          0
+#define  KSU_S          1
+#define  KSU_U          2
+#define ST_UX           (1u << 5)
+#define ST_SX           (1u << 6)
+#define ST_KX           (1u << 7)
+#define ST_IM_SHIFT     8
+#define ST_IM_MASK      (0xFFu << 8)
+#define ST_DE           (1u << 16)
+#define ST_SR           (1u << 20)
+#define ST_TS           (1u << 21)
+#define ST_BEV          (1u << 22)
+#define ST_RE           (1u << 25)
+#define ST_FR           (1u << 26)
+#define ST_RP           (1u << 27)
+#define ST_CU0          (1u << 28)
+#define ST_CU1          (1u << 29)
+#define ST_CU2          (1u << 30)
+#define ST_CU3          (1u << 31)
+
+/* CP0 Cause bits */
+#define CAUSE_EXC_SHIFT 2
+#define CAUSE_EXC_MASK  (0x1Fu << 2)
+#define CAUSE_IP_SHIFT  8
+#define CAUSE_IP_MASK   (0xFFu << 8)
+#define CAUSE_IP0       (1u << 8)
+#define CAUSE_IP1       (1u << 9)
+#define CAUSE_IP2       (1u << 10)
+#define CAUSE_IP3       (1u << 11)
+#define CAUSE_IP4       (1u << 12)
+#define CAUSE_IP5       (1u << 13)
+#define CAUSE_IP6       (1u << 14)
+#define CAUSE_IP7       (1u << 15)
+#define CAUSE_CE_SHIFT  28
+#define CAUSE_CE_MASK   (3u << 28)
+#define CAUSE_BD        (1u << 31)
+
+/* Exception codes */
+#define EXC_INT         0
+#define EXC_MOD         1
+#define EXC_TLBL        2
+#define EXC_TLBS        3
+#define EXC_ADEL        4
+#define EXC_ADES        5
+#define EXC_IBE         6
+#define EXC_DBE         7
+#define EXC_SYS         8
+#define EXC_BP          9
+#define EXC_RI          10
+#define EXC_CPU         11
+#define EXC_OV          12
+#define EXC_TR          13
+#define EXC_FPE         15
+#define EXC_WATCH       23
+
+/* R4400 IDs */
+#define MIPS_PRID_R4400 0x00000450u
+#define MIPS_FIR_R4400  0x00000500u
+
+/* Memory access types */
+#define ACC_IFETCH      0
+#define ACC_LOAD        1
+#define ACC_STORE       2
+
+/* Debug flags */
+#define DBG_CPU         0x0001
+#define DBG_EXC         0x0002
+#define DBG_TLB         0x0004
+#define DBG_FPU         0x0008
+#define DBG_IO          0x0010
+#define DBG_IRQ         0x0020
+
+typedef struct {
+    uint32 pagemask;
+    t_uint64 entryhi;
+    t_uint64 entrylo0;
+    t_uint64 entrylo1;
+    uint8 global;
+} MIPS_TLB_ENTRY;
+
+typedef struct {
+    t_uint64 pc;
+    t_uint64 gpr[32];
+    t_uint64 hi;
+    t_uint64 lo;
+    t_uint64 cp0[32];
+    t_uint64 fpr[32];
+    uint32 fir;
+    uint32 fcsr;
+    t_bool in_delay_slot;
+    t_bool nullify_delay;
+    t_uint64 delay_pc;
+    t_bool ll_bit;
+    t_uint64 ll_addr;
+    uint32 hw_irq;
+    uint32 count_sub;
+    t_bool halted;
+    MIPS_TLB_ENTRY tlb[MIPS_TLB_ENTRIES];
+} MIPS_CPU;
+
+extern MIPS_CPU mips_cpu[MIPS_MAX_CPUS];
+extern uint32 mips_ncpus;
+extern uint32 mips_cur_cpu;
+#define CPU (&mips_cpu[mips_cur_cpu])
+
+extern DEVICE cpu_dev;
+extern DEVICE tlb_dev;
+extern REG cpu_reg[];
+
+/* Platform bus callbacks */
+t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val);
+t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val);
+void mips_phys_read_debug(t_uint64 pa, uint32 width, t_uint64 *val);
+void mips_phys_write_debug(t_uint64 pa, uint32 width, t_uint64 val);
+void mips_irq_set(uint32 cpu_id, uint32 ip_bit);
+void mips_irq_clr(uint32 cpu_id, uint32 ip_bit);
+
+/* MMU & FPU & Exception interfaces */
+t_bool mips_vtop(MIPS_CPU *c, t_uint64 va, uint32 access, t_uint64 *pa,
+                 uint32 *exc_code, t_bool *is_tlb_refill, t_bool *is_xtlb);
+void mips_tlb_reset(MIPS_CPU *c);
+void mips_tlbr(MIPS_CPU *c);
+void mips_tlbwi(MIPS_CPU *c);
+void mips_tlbwr(MIPS_CPU *c);
+void mips_tlbp(MIPS_CPU *c);
+t_bool mips_fpu_exec(MIPS_CPU *c, uint32 inst);
+void mips_exception(MIPS_CPU *c, uint32 exc_code, t_uint64 badva,
+                    t_bool tlb_refill, t_bool xtlb, uint32 ce);
+
+#endif /* _MIPS_DEFS_H_ */

@@ -190,9 +190,9 @@ ifneq (,$(findstring pdp8,${MAKECMDGOALS}))
   VIDEO_USEFUL = true
 endif
 # building miata (DEC 21143 Tulip NIC + PCI VGA), pdp11, any pdp10, any 3b2, or any vax simulator could use networking support
-ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
+ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
   NETWORK_USEFUL = true
-  ifneq (,$(findstring miata,${MAKECMDGOALS}))
+  ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS}))
     VIDEO_USEFUL = true
   endif
   ifneq (,$(findstring all,${MAKECMDGOALS}))
@@ -2259,6 +2259,14 @@ MIATA = ${MIATAD}/miata_syslist.c ${MIATAD}/miata_io.c \
     ${ALPHA_CORE} ${ALPHA_EV5} ${ALPHA_DEV}
 MIATA_OPT = -I ${MIATAD} -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
 
+MIPSD = ${SIMHD}/MIPS
+MIPS_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
+    ${MIPSD}/mips_sys.c ${MIPSD}/mips_scc.c ${MIPSD}/mips_rtc.c \
+    ${MIPSD}/mips_asc.c ${MIPSD}/mips_lance.c ${MIPSD}/mips_tc.c ${MIPSD}/mips_tc_fb.c ${MIPSD}/mips_periph.c ${SCSI}
+KN05D = ${MIPSD}/kn05
+DS5900 = ${KN05D}/kn05_syslist.c ${KN05D}/kn05_io.c ${MIPS_CORE}
+DS5900_OPT = -I ${KN05D} -I ${MIPSD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
+
 SAGED = ${SIMHD}/SAGE
 SAGE = ${SAGED}/sage_cpu.c ${SAGED}/sage_sys.c ${SAGED}/sage_stddev.c \
     ${SAGED}/sage_cons.c ${SAGED}/sage_fd.c ${SAGED}/sage_lp.c \
@@ -2925,6 +2933,73 @@ ${BIN}miata${EXE} : ${MIATA} ${SIM}
 ifneq (,$(call find_test,${MIATAD},miata))
 	$@ $(call find_test,${MIATAD},miata) ${TEST_ARG}
 endif
+
+ds5900 kn05 : ${BIN}ds5900${EXE}
+
+${BIN}ds5900${EXE} : ${DS5900} ${SIM}
+	${MKDIRBIN}
+	${CC} ${DS5900} ${SIM} ${DS5900_OPT} ${CC_OUTSPEC} ${LDFLAGS}
+ifneq (,$(call find_test,${KN05D},ds5900))
+	$@ $(call find_test,${KN05D},ds5900) ${TEST_ARG}
+endif
+
+# PMAX (KN01): DECstation 3100 (16.67 MHz R2000) & DECstation 2100 (12.5 MHz R2000)
+pmax : ${BIN}pmax${EXE}
+
+${BIN}pmax${EXE} : ${DS5900} ${SIM}
+	${MKDIRBIN}
+	${CC} ${DS5900} ${SIM} ${DS5900_OPT} -DMIPS_MACH_PMAX ${CC_OUTSPEC} ${LDFLAGS}
+
+# MAXINE (KN02-CA / KN04-CA): Personal DECstation 5000/20, 5000/25, 5000/33 (R3000) & 5000/50 (R4000)
+maxine : ${BIN}maxine${EXE}
+
+${BIN}maxine${EXE} : ${DS5900} ${SIM}
+	${MKDIRBIN}
+	${CC} ${DS5900} ${SIM} ${DS5900_OPT} -DMIPS_MACH_MAXINE ${CC_OUTSPEC} ${LDFLAGS}
+
+# 3MIN (KN02-BA / KN04-BA): DECstation 5000/120, 5000/125, 5000/133 (R3000) & 5000/150 (R4000)
+3min : ${BIN}3min${EXE}
+
+${BIN}3min${EXE} : ${DS5900} ${SIM}
+	${MKDIRBIN}
+	${CC} ${DS5900} ${SIM} ${DS5900_OPT} -DMIPS_MACH_3MIN ${CC_OUTSPEC} ${LDFLAGS}
+
+# 3MAX (KN02): DECstation 5000/200 & DECsystem 5200 (25 MHz R3000)
+3max : ${BIN}3max${EXE}
+
+${BIN}3max${EXE} : ${DS5900} ${SIM}
+	${MKDIRBIN}
+	${CC} ${DS5900} ${SIM} ${DS5900_OPT} -DMIPS_MACH_3MAX ${CC_OUTSPEC} ${LDFLAGS}
+
+# 3MAX+ (KN03 / KN05): DECstation 5000/240 (40 MHz R3000), 5000/260 (60 MHz R4400), DECsystem 5900 & 5900/260
+3maxplus : ${BIN}3maxplus${EXE}
+
+${BIN}3maxplus${EXE} : ${DS5900} ${SIM}
+	${MKDIRBIN}
+	${CC} ${DS5900} ${SIM} ${DS5900_OPT} -DMIPS_MACH_3MAXPLUS ${CC_OUTSPEC} ${LDFLAGS}
+
+# MIPSmate (KN230): DECsystem 5100 (20 MHz R3000)
+mipsmate : ${BIN}mipsmate${EXE}
+
+${BIN}mipsmate${EXE} : ${DS5900} ${SIM}
+	${MKDIRBIN}
+	${CC} ${DS5900} ${SIM} ${DS5900_OPT} -DMIPS_MACH_MIPSMATE ${CC_OUTSPEC} ${LDFLAGS}
+
+# MIPSfair / MIPSfair-2 (KN210 / KN220): DECsystem 5400 & DECsystem 5500 (Q-bus)
+mipsfair : ${BIN}mipsfair${EXE}
+
+${BIN}mipsfair${EXE} : ${DS5900} ${SIM}
+	${MKDIRBIN}
+	${CC} ${DS5900} ${SIM} ${DS5900_OPT} -DMIPS_MACH_MIPSFAIR ${CC_OUTSPEC} ${LDFLAGS}
+
+# Isis (KN5800): DECsystem 5800 Series 5810, 5820, 5830, 5840 (XMI/VAXBI SMP)
+isis : ${BIN}isis${EXE}
+
+${BIN}isis${EXE} : ${DS5900} ${SIM}
+	${MKDIRBIN}
+	${CC} ${DS5900} ${SIM} ${DS5900_OPT} -DMIPS_MACH_ISIS ${CC_OUTSPEC} ${LDFLAGS}
+
+mips : ds5900 pmax maxine 3min 3max 3maxplus mipsmate mipsfair isis
 
 sage : ${BIN}sage${EXE}
 

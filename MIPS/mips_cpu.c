@@ -1,0 +1,1145 @@
+/* mips_cpu.c: MIPS-III / R4400 CPU simulator
+
+   Copyright (c) 2026, Richard Fogle
+   SPDX-License-Identifier: BSD-3-Clause
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions are met:
+
+   1. Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+   2. Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+   3. Neither the name of the copyright holder nor the names of its
+      contributors may be used to endorse or promote products derived from
+      this software without specific prior written permission.
+
+   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+   AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+   IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+   ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+   LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+   SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+   CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+   ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+   POSSIBILITY OF SUCH DAMAGE.
+
+   Clean-Room Sources Cited:
+     [R4400UM] MIPS R4000 Microprocessor User's Manual, 2nd Ed. (Heinrich, 1994):
+               - Ch. 2-3: 64-bit integer ISA, 32-bit sign-extension, delay slots,
+                 branch-likely nullification, LWL/LWR/SWL/SWR, LDL/LDR, LL/SC
+               - Ch. 4-5: CP0 Count/Compare, Random/Wired, exception vectors, ERET
+*/
+
+#include "mips_defs.h"
+#include "mips_machines.h"
+
+MIPS_CPU mips_cpu[MIPS_MAX_CPUS];
+uint32 mips_ncpus = 1;
+uint32 mips_cur_cpu = 0;
+
+static t_stat cpu_ex(t_value *vptr, t_addr ea, UNIT *uptr, int32 sw);
+static t_stat cpu_dep(t_value val, t_addr ea, UNIT *uptr, int32 sw);
+static t_stat cpu_reset(DEVICE *dptr);
+static t_stat cpu_set_size(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
+
+UNIT cpu_unit = { UDATA(NULL, UNIT_FIX + UNIT_BINK + UNIT_IDLE, MIPS_MACH_INITMEM) };
+
+REG cpu_reg[] = {
+    { HRDATAD(PC,       mips_cpu[0].pc,            64, "Program Counter") },
+    { HRDATAD(R1,       mips_cpu[0].gpr[1],        64, "at") },
+    { HRDATAD(R2,       mips_cpu[0].gpr[2],        64, "v0") },
+    { HRDATAD(R3,       mips_cpu[0].gpr[3],        64, "v1") },
+    { HRDATAD(R4,       mips_cpu[0].gpr[4],        64, "a0") },
+    { HRDATAD(R5,       mips_cpu[0].gpr[5],        64, "a1") },
+    { HRDATAD(R6,       mips_cpu[0].gpr[6],        64, "a2") },
+    { HRDATAD(R7,       mips_cpu[0].gpr[7],        64, "a3") },
+    { HRDATAD(R8,       mips_cpu[0].gpr[8],        64, "t0") },
+    { HRDATAD(R9,       mips_cpu[0].gpr[9],        64, "t1") },
+    { HRDATAD(R10,      mips_cpu[0].gpr[10],       64, "t2") },
+    { HRDATAD(R11,      mips_cpu[0].gpr[11],       64, "t3") },
+    { HRDATAD(R12,      mips_cpu[0].gpr[12],       64, "t4") },
+    { HRDATAD(R13,      mips_cpu[0].gpr[13],       64, "t5") },
+    { HRDATAD(R14,      mips_cpu[0].gpr[14],       64, "t6") },
+    { HRDATAD(R15,      mips_cpu[0].gpr[15],       64, "t7") },
+    { HRDATAD(R16,      mips_cpu[0].gpr[16],       64, "s0") },
+    { HRDATAD(R17,      mips_cpu[0].gpr[17],       64, "s1") },
+    { HRDATAD(R18,      mips_cpu[0].gpr[18],       64, "s2") },
+    { HRDATAD(R19,      mips_cpu[0].gpr[19],       64, "s3") },
+    { HRDATAD(R20,      mips_cpu[0].gpr[20],       64, "s4") },
+    { HRDATAD(R21,      mips_cpu[0].gpr[21],       64, "s5") },
+    { HRDATAD(R22,      mips_cpu[0].gpr[22],       64, "s6") },
+    { HRDATAD(R23,      mips_cpu[0].gpr[23],       64, "s7") },
+    { HRDATAD(R24,      mips_cpu[0].gpr[24],       64, "t8") },
+    { HRDATAD(R25,      mips_cpu[0].gpr[25],       64, "t9") },
+    { HRDATAD(R26,      mips_cpu[0].gpr[26],       64, "k0") },
+    { HRDATAD(R27,      mips_cpu[0].gpr[27],       64, "k1") },
+    { HRDATAD(R28,      mips_cpu[0].gpr[28],       64, "gp") },
+    { HRDATAD(R29,      mips_cpu[0].gpr[29],       64, "sp") },
+    { HRDATAD(R30,      mips_cpu[0].gpr[30],       64, "fp") },
+    { HRDATAD(R31,      mips_cpu[0].gpr[31],       64, "ra") },
+    { HRDATAD(HI,       mips_cpu[0].hi,            64, "Multiply/Divide High") },
+    { HRDATAD(LO,       mips_cpu[0].lo,            64, "Multiply/Divide Low") },
+    { HRDATAD(STATUS,   mips_cpu[0].cp0[CP0_STATUS],   64, "CP0 Status") },
+    { HRDATAD(CAUSE,    mips_cpu[0].cp0[CP0_CAUSE],    64, "CP0 Cause") },
+    { HRDATAD(EPC,      mips_cpu[0].cp0[CP0_EPC],      64, "CP0 EPC") },
+    { HRDATAD(BADVADDR, mips_cpu[0].cp0[CP0_BADVADDR], 64, "CP0 BadVAddr") },
+    { HRDATAD(COUNT,    mips_cpu[0].cp0[CP0_COUNT],    64, "CP0 Count") },
+    { HRDATAD(COMPARE,  mips_cpu[0].cp0[CP0_COMPARE],  64, "CP0 Compare") },
+    { HRDATAD(INDEX,    mips_cpu[0].cp0[CP0_INDEX],    64, "CP0 Index") },
+    { HRDATAD(RANDOM,   mips_cpu[0].cp0[CP0_RANDOM],   64, "CP0 Random") },
+    { HRDATAD(ENTRYHI,  mips_cpu[0].cp0[CP0_ENTRYHI],  64, "CP0 EntryHi") },
+    { HRDATAD(ENTRYLO0, mips_cpu[0].cp0[CP0_ENTRYLO0], 64, "CP0 EntryLo0") },
+    { HRDATAD(ENTRYLO1, mips_cpu[0].cp0[CP0_ENTRYLO1], 64, "CP0 EntryLo1") },
+    { HRDATAD(PAGEMASK, mips_cpu[0].cp0[CP0_PAGEMASK], 64, "CP0 PageMask") },
+    { HRDATAD(WIRED,    mips_cpu[0].cp0[CP0_WIRED],    64, "CP0 Wired") },
+    { HRDATAD(CONFIG,   mips_cpu[0].cp0[CP0_CONFIG],   64, "CP0 Config") },
+    { HRDATAD(PRID,     mips_cpu[0].cp0[CP0_PRID],     64, "CP0 PRId") },
+    { HRDATAD(ERROREPC, mips_cpu[0].cp0[CP0_ERROREPC], 64, "CP0 ErrorEPC") },
+    { HRDATAD(FCSR,     mips_cpu[0].fcsr,          32, "FPU Control/Status") },
+    { DRDATAD(NCPUS,    mips_ncpus,                32, "Number of CPUs") },
+    { NULL }
+};
+
+static t_stat cpu_set_ncpus(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    (void)uptr; (void)cptr; (void)desc;
+    if (val >= 1 && val <= MIPS_MAX_CPUS)
+        mips_ncpus = (uint32)val;
+    return SCPE_OK;
+}
+
+static t_stat cpu_show_cfg(FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+    (void)uptr; (void)val; (void)desc;
+    fprintf(st, "ncpus=%u, %uMB RAM", mips_ncpus, (uint32)(cpu_unit.capac >> 20));
+    return SCPE_OK;
+}
+
+static const char *cpu_description(DEVICE *dptr)
+{
+    (void)dptr;
+    return MIPS_MACH_CPU_DESC;
+}
+
+static MTAB cpu_mod[] = {
+    { MTAB_XTD|MTAB_VDV, 0, MIPS_MACH_BANNER, NULL, NULL, NULL, NULL, "Display system model" },
+    { MTAB_XTD|MTAB_VDV, 0, MIPS_MACH_CPU_BANNER, NULL, NULL, NULL, NULL, "Display CPU/FPU model" },
+    { MTAB_XTD|MTAB_VDV, 0, "CFG", NULL, NULL, &cpu_show_cfg, NULL, "Display CPU count and RAM size" },
+    { MTAB_XTD|MTAB_VDV, 1, NULL, "1CPU", &cpu_set_ncpus, NULL, NULL, "Configure 1 CPU" },
+    { MTAB_XTD|MTAB_VDV, 2, NULL, "2CPU", &cpu_set_ncpus, NULL, NULL, "Configure 2 CPUs" },
+    { MTAB_XTD|MTAB_VDV, 3, NULL, "3CPU", &cpu_set_ncpus, NULL, NULL, "Configure 3 CPUs" },
+    { MTAB_XTD|MTAB_VDV, 4, NULL, "4CPU", &cpu_set_ncpus, NULL, NULL, "Configure 4 CPUs" },
+    { MTAB_XTD|MTAB_VDV, 0, "IDLE", "IDLE", &sim_set_idle, &sim_show_idle },
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "NOIDLE", &sim_clr_idle, NULL },
+    { MTAB_XTD|MTAB_VDV, 16u*1024u*1024u,  NULL, "16M",  &cpu_set_size, NULL },
+    { MTAB_XTD|MTAB_VDV, 24u*1024u*1024u,  NULL, "24M",  &cpu_set_size, NULL },
+    { MTAB_XTD|MTAB_VDV, 32u*1024u*1024u,  NULL, "32M",  &cpu_set_size, NULL },
+    { MTAB_XTD|MTAB_VDV, 40u*1024u*1024u,  NULL, "40M",  &cpu_set_size, NULL },
+    { MTAB_XTD|MTAB_VDV, 64u*1024u*1024u,  NULL, "64M",  &cpu_set_size, NULL },
+    { MTAB_XTD|MTAB_VDV, 128u*1024u*1024u, NULL, "128M", &cpu_set_size, NULL },
+    { MTAB_XTD|MTAB_VDV, 256u*1024u*1024u, NULL, "256M", &cpu_set_size, NULL },
+    { MTAB_XTD|MTAB_VDV, 384u*1024u*1024u, NULL, "384M", &cpu_set_size, NULL },
+    { MTAB_XTD|MTAB_VDV, 480u*1024u*1024u, NULL, "480M", &cpu_set_size, NULL },
+    { 0 }
+};
+
+static DEBTAB cpu_deb[] = {
+    { "CPU", DBG_CPU, "CPU instruction trace" },
+    { "EXC", DBG_EXC, "Exceptions and traps" },
+    { "TLB", DBG_TLB, "TLB refills and writes" },
+    { "FPU", DBG_FPU, "Floating-point operations" },
+    { "IO",  DBG_IO,  "Physical I/O accesses" },
+    { "IRQ", DBG_IRQ, "Interrupt delivery" },
+    { NULL, 0 }
+};
+
+DEVICE cpu_dev = {
+    "CPU", &cpu_unit, cpu_reg, cpu_mod,
+    1, 16, 32, 4, 16, 32,
+    &cpu_ex, &cpu_dep, &cpu_reset,
+    NULL, NULL, NULL, NULL, DEV_DEBUG, 0, cpu_deb,
+    NULL, NULL, NULL, NULL, NULL, &cpu_description
+};
+
+static t_stat cpu_set_size(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    if ((uint32)val > MIPS_MACH_MAXMEM)
+        return SCPE_ARG;
+    uptr->capac = (t_addr)val;
+    return SCPE_OK;
+}
+
+void mips_irq_set(uint32 cpu_id, uint32 ip_bit)
+{
+    if (cpu_id < MIPS_MAX_CPUS) {
+        mips_cpu[cpu_id].hw_irq |= ip_bit;
+        mips_cpu[cpu_id].cp0[CP0_CAUSE] |= (ip_bit & CAUSE_IP_MASK);
+    }
+}
+
+void mips_irq_clr(uint32 cpu_id, uint32 ip_bit)
+{
+    if (cpu_id < MIPS_MAX_CPUS) {
+        mips_cpu[cpu_id].hw_irq &= ~ip_bit;
+        mips_cpu[cpu_id].cp0[CP0_CAUSE] &= ~(ip_bit & CAUSE_IP_MASK);
+    }
+}
+
+void mips_exception(MIPS_CPU *c, uint32 exc_code, t_uint64 badva,
+                    t_bool tlb_refill, t_bool xtlb, uint32 ce)
+{
+    t_bool prev_exl = (c->cp0[CP0_STATUS] & ST_EXL) != 0;
+    t_uint64 vec_base = (c->cp0[CP0_STATUS] & ST_BEV) ?
+                        0xFFFFFFFFBFC00200ULL : 0xFFFFFFFF80000000ULL;
+    t_uint64 offset = 0x180ULL;
+
+    if (!prev_exl) {
+        if (c->in_delay_slot) {
+            c->cp0[CP0_EPC] = c->pc - 4;
+            c->cp0[CP0_CAUSE] |= CAUSE_BD;
+        } else {
+            c->cp0[CP0_EPC] = c->pc;
+            c->cp0[CP0_CAUSE] &= ~CAUSE_BD;
+        }
+    }
+
+    c->in_delay_slot = FALSE;
+    c->nullify_delay = FALSE;
+
+    c->cp0[CP0_CAUSE] = (c->cp0[CP0_CAUSE] & ~(CAUSE_EXC_MASK | CAUSE_CE_MASK)) |
+                        ((exc_code & 0x1Fu) << CAUSE_EXC_SHIFT) |
+                        ((ce & 3u) << CAUSE_CE_SHIFT);
+    c->cp0[CP0_STATUS] |= ST_EXL;
+
+    if (exc_code == EXC_MOD || exc_code == EXC_TLBL || exc_code == EXC_TLBS ||
+        exc_code == EXC_ADEL || exc_code == EXC_ADES) {
+        c->cp0[CP0_BADVADDR] = badva;
+        if (exc_code == EXC_MOD || exc_code == EXC_TLBL || exc_code == EXC_TLBS) {
+            c->cp0[CP0_ENTRYHI] = (badva & 0xC00000FFFFFFE000ULL) |
+                                  (c->cp0[CP0_ENTRYHI] & 0xFFULL);
+            c->cp0[CP0_CONTEXT] = (c->cp0[CP0_CONTEXT] & 0xFFFFFFFFFF800000ULL) |
+                                  ((badva >> 9) & 0x007FFFF0ULL);
+            c->cp0[CP0_XCONTEXT] = (c->cp0[CP0_XCONTEXT] & 0xFFFFFFFE00000000ULL) |
+                                   ((badva >> 31) & 0x180000000ULL) |
+                                   ((badva >> 9) & 0x7FFFFFF0ULL);
+        }
+    }
+
+    if (tlb_refill && !prev_exl)
+        offset = xtlb ? 0x080ULL : 0x000ULL;
+
+    c->pc = vec_base + offset;
+}
+
+static t_bool cp0_priv_ok(MIPS_CPU *c)
+{
+    uint32 st = (uint32)c->cp0[CP0_STATUS];
+    if ((st & (ST_EXL | ST_ERL)) || ((st & ST_KSU_MASK) == 0) || (st & ST_CU0))
+        return TRUE;
+    mips_exception(c, EXC_CPU, 0, FALSE, FALSE, 0);
+    return FALSE;
+}
+
+static t_bool mem_read_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 *val)
+{
+    t_uint64 pa;
+    uint32 exc;
+    t_bool refill, xtlb;
+    if (width > 1 && (va & (width - 1))) {
+        mips_exception(c, EXC_ADEL, va, FALSE, FALSE, 0);
+        return FALSE;
+    }
+    if (!mips_vtop(c, va, ACC_LOAD, &pa, &exc, &refill, &xtlb)) {
+        mips_exception(c, exc, va, refill, xtlb, 0);
+        return FALSE;
+    }
+    if (!mips_phys_read(pa, width, val)) {
+        mips_exception(c, EXC_DBE, va, FALSE, FALSE, 0);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static t_bool mem_write_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 val)
+{
+    t_uint64 pa;
+    uint32 exc;
+    t_bool refill, xtlb;
+    if (width > 1 && (va & (width - 1))) {
+        mips_exception(c, EXC_ADES, va, FALSE, FALSE, 0);
+        return FALSE;
+    }
+    if (!mips_vtop(c, va, ACC_STORE, &pa, &exc, &refill, &xtlb)) {
+        mips_exception(c, exc, va, refill, xtlb, 0);
+        return FALSE;
+    }
+    if (!mips_phys_write(pa, width, val)) {
+        mips_exception(c, EXC_DBE, va, FALSE, FALSE, 0);
+        return FALSE;
+    }
+    if (c->ll_bit && (pa & ~3ULL) == (c->ll_addr & ~3ULL))
+        c->ll_bit = FALSE;
+    return TRUE;
+}
+
+t_stat sim_instr(void)
+{
+    t_stat reason;
+    MIPS_CPU *c = CPU;
+
+    for (;;) {
+        AIO_CHECK_EVENT;
+        if (sim_interval <= 0) {
+            if ((reason = sim_process_event()) != SCPE_OK)
+                return reason;
+        }
+        if (c->halted) {
+            c->halted = FALSE;
+            return STOP_HALT;
+        }
+
+        /* Tick CP0 Random & Count */
+        {
+            uint32 wired = (uint32)(c->cp0[CP0_WIRED] & 0x3Fu);
+            uint32 rnd = (uint32)c->cp0[CP0_RANDOM];
+            if (rnd <= wired || rnd >= MIPS_TLB_ENTRIES)
+                c->cp0[CP0_RANDOM] = MIPS_TLB_ENTRIES - 1;
+            else
+                c->cp0[CP0_RANDOM] = rnd - 1;
+
+            if (++c->count_sub >= 2) {
+                c->count_sub = 0;
+                c->cp0[CP0_COUNT] = (c->cp0[CP0_COUNT] + 1) & 0xFFFFFFFFULL;
+                if ((uint32)c->cp0[CP0_COUNT] == (uint32)c->cp0[CP0_COMPARE])
+                    c->cp0[CP0_CAUSE] |= CAUSE_IP7;
+            }
+        }
+
+        /* Deliver pending interrupts if not in delay slot */
+        if (!c->in_delay_slot) {
+            uint32 st = (uint32)c->cp0[CP0_STATUS];
+            if ((st & ST_IE) && !(st & (ST_EXL | ST_ERL))) {
+                uint32 pend = (uint32)(c->cp0[CP0_CAUSE] & st) & CAUSE_IP_MASK;
+                if (pend) {
+                    mips_exception(c, EXC_INT, 0, FALSE, FALSE, 0);
+                    continue;
+                }
+            }
+        }
+
+        if (sim_brk_summ && sim_brk_test(c->pc & 0xFFFFFFFFULL, SWMASK('E')))
+            return STOP_IBKPT;
+
+        if (c->in_delay_slot && c->nullify_delay) {
+            c->pc = c->delay_pc;
+            c->in_delay_slot = FALSE;
+            c->nullify_delay = FALSE;
+            sim_interval--;
+            continue;
+        }
+
+        /* Fetch */
+        uint32 inst = 0;
+        {
+            t_uint64 pa, val64 = 0;
+            uint32 exc;
+            t_bool refill, xtlb;
+            if (c->pc & 3ULL) {
+                mips_exception(c, EXC_ADEL, c->pc, FALSE, FALSE, 0);
+                continue;
+            }
+            if (!mips_vtop(c, c->pc, ACC_IFETCH, &pa, &exc, &refill, &xtlb)) {
+                mips_exception(c, exc, c->pc, refill, xtlb, 0);
+                continue;
+            }
+            if (!mips_phys_read(pa, 4, &val64)) {
+                mips_exception(c, EXC_IBE, c->pc, FALSE, FALSE, 0);
+                continue;
+            }
+            inst = (uint32)val64;
+        }
+
+        t_bool was_delay = c->in_delay_slot;
+        t_uint64 next_pc = was_delay ? c->delay_pc : (c->pc + 4);
+        t_bool set_delay = FALSE;
+        t_bool exc_raised = FALSE;
+
+        uint32 op = MIPS_OP(inst);
+        uint32 rs = MIPS_RS(inst);
+        uint32 rt = MIPS_RT(inst);
+        uint32 rd = MIPS_RD(inst);
+        uint32 sa = MIPS_SA(inst);
+        uint32 fn = MIPS_FN(inst);
+        t_int64 simm = (t_int64)MIPS_SIMM(inst);
+        t_uint64 uimm = (t_uint64)MIPS_IMM(inst);
+
+        switch (op) {
+        case 0x00: /* SPECIAL */
+            switch (fn) {
+            case 0x00: /* SLL */
+                c->gpr[rd] = SEXT32((uint32)c->gpr[rt] << sa);
+                break;
+            case 0x02: /* SRL */
+                c->gpr[rd] = SEXT32((uint32)c->gpr[rt] >> sa);
+                break;
+            case 0x03: /* SRA */
+                c->gpr[rd] = SEXT32((int32)(uint32)c->gpr[rt] >> sa);
+                break;
+            case 0x04: /* SLLV */
+                c->gpr[rd] = SEXT32((uint32)c->gpr[rt] << (c->gpr[rs] & 31u));
+                break;
+            case 0x06: /* SRLV */
+                c->gpr[rd] = SEXT32((uint32)c->gpr[rt] >> (c->gpr[rs] & 31u));
+                break;
+            case 0x07: /* SRAV */
+                c->gpr[rd] = SEXT32((int32)(uint32)c->gpr[rt] >> (c->gpr[rs] & 31u));
+                break;
+            case 0x08: /* JR */
+                c->delay_pc = c->gpr[rs];
+                set_delay = TRUE;
+                break;
+            case 0x09: /* JALR */
+                c->gpr[rd] = c->pc + 8;
+                c->delay_pc = c->gpr[rs];
+                set_delay = TRUE;
+                break;
+            case 0x0C: /* SYSCALL */
+                mips_exception(c, EXC_SYS, 0, FALSE, FALSE, 0);
+                exc_raised = TRUE;
+                break;
+            case 0x0D: /* BREAK */
+                if (((inst >> 6) & 0xFFFFFu) == 0xFFFFFu) {
+                    c->pc = next_pc;
+                    c->in_delay_slot = FALSE;
+                    return STOP_HALT;
+                }
+                mips_exception(c, EXC_BP, 0, FALSE, FALSE, 0);
+                exc_raised = TRUE;
+                break;
+            case 0x0F: /* SYNC */
+                break;
+            case 0x10: /* MFHI */
+                c->gpr[rd] = c->hi;
+                break;
+            case 0x11: /* MTHI */
+                c->hi = c->gpr[rs];
+                break;
+            case 0x12: /* MFLO */
+                c->gpr[rd] = c->lo;
+                break;
+            case 0x13: /* MTLO */
+                c->lo = c->gpr[rs];
+                break;
+            case 0x14: /* DSLLV */
+                c->gpr[rd] = c->gpr[rt] << (c->gpr[rs] & 63u);
+                break;
+            case 0x16: /* DSRLV */
+                c->gpr[rd] = c->gpr[rt] >> (c->gpr[rs] & 63u);
+                break;
+            case 0x17: /* DSRAV */
+                c->gpr[rd] = (t_uint64)((t_int64)c->gpr[rt] >> (c->gpr[rs] & 63u));
+                break;
+            case 0x18: { /* MULT */
+                t_int64 prod = (t_int64)(int32)(uint32)c->gpr[rs] *
+                               (t_int64)(int32)(uint32)c->gpr[rt];
+                c->lo = SEXT32((uint32)prod);
+                c->hi = SEXT32((uint32)((t_uint64)prod >> 32));
+                break;
+            }
+            case 0x19: { /* MULTU */
+                t_uint64 prod = (t_uint64)(uint32)c->gpr[rs] *
+                                (t_uint64)(uint32)c->gpr[rt];
+                c->lo = SEXT32((uint32)prod);
+                c->hi = SEXT32((uint32)(prod >> 32));
+                break;
+            }
+            case 0x1A: { /* DIV */
+                int32 a = (int32)(uint32)c->gpr[rs];
+                int32 b = (int32)(uint32)c->gpr[rt];
+                if (b != 0) {
+                    if (a == INT32_MIN && b == -1) {
+                        c->lo = SEXT32((uint32)INT32_MIN);
+                        c->hi = 0;
+                    } else {
+                        c->lo = SEXT32((uint32)(a / b));
+                        c->hi = SEXT32((uint32)(a % b));
+                    }
+                }
+                break;
+            }
+            case 0x1B: { /* DIVU */
+                uint32 a = (uint32)c->gpr[rs];
+                uint32 b = (uint32)c->gpr[rt];
+                if (b != 0) {
+                    c->lo = SEXT32(a / b);
+                    c->hi = SEXT32(a % b);
+                }
+                break;
+            }
+            case 0x1C: { /* DMULT */
+                __int128 prod = (__int128)(t_int64)c->gpr[rs] *
+                                (__int128)(t_int64)c->gpr[rt];
+                c->lo = (t_uint64)prod;
+                c->hi = (t_uint64)(prod >> 64);
+                break;
+            }
+            case 0x1D: { /* DMULTU */
+                unsigned __int128 prod = (unsigned __int128)c->gpr[rs] *
+                                         (unsigned __int128)c->gpr[rt];
+                c->lo = (t_uint64)prod;
+                c->hi = (t_uint64)(prod >> 64);
+                break;
+            }
+            case 0x1E: { /* DDIV */
+                t_int64 a = (t_int64)c->gpr[rs];
+                t_int64 b = (t_int64)c->gpr[rt];
+                if (b != 0) {
+                    if (a == INT64_MIN && b == -1) {
+                        c->lo = (t_uint64)INT64_MIN;
+                        c->hi = 0;
+                    } else {
+                        c->lo = (t_uint64)(a / b);
+                        c->hi = (t_uint64)(a % b);
+                    }
+                }
+                break;
+            }
+            case 0x1F: { /* DDIVU */
+                t_uint64 a = c->gpr[rs];
+                t_uint64 b = c->gpr[rt];
+                if (b != 0) {
+                    c->lo = a / b;
+                    c->hi = a % b;
+                }
+                break;
+            }
+            case 0x20: { /* ADD */
+                int32 a = (int32)(uint32)c->gpr[rs];
+                int32 b = (int32)(uint32)c->gpr[rt];
+                int32 res = (int32)((uint32)a + (uint32)b);
+                if (((a ^ res) & (b ^ res)) < 0) {
+                    mips_exception(c, EXC_OV, 0, FALSE, FALSE, 0);
+                    exc_raised = TRUE;
+                } else {
+                    c->gpr[rd] = SEXT32((uint32)res);
+                }
+                break;
+            }
+            case 0x21: /* ADDU */
+                c->gpr[rd] = SEXT32((uint32)c->gpr[rs] + (uint32)c->gpr[rt]);
+                break;
+            case 0x22: { /* SUB */
+                int32 a = (int32)(uint32)c->gpr[rs];
+                int32 b = (int32)(uint32)c->gpr[rt];
+                int32 res = (int32)((uint32)a - (uint32)b);
+                if (((a ^ b) & (a ^ res)) < 0) {
+                    mips_exception(c, EXC_OV, 0, FALSE, FALSE, 0);
+                    exc_raised = TRUE;
+                } else {
+                    c->gpr[rd] = SEXT32((uint32)res);
+                }
+                break;
+            }
+            case 0x23: /* SUBU */
+                c->gpr[rd] = SEXT32((uint32)c->gpr[rs] - (uint32)c->gpr[rt]);
+                break;
+            case 0x24: /* AND */
+                c->gpr[rd] = c->gpr[rs] & c->gpr[rt];
+                break;
+            case 0x25: /* OR */
+                c->gpr[rd] = c->gpr[rs] | c->gpr[rt];
+                break;
+            case 0x26: /* XOR */
+                c->gpr[rd] = c->gpr[rs] ^ c->gpr[rt];
+                break;
+            case 0x27: /* NOR */
+                c->gpr[rd] = ~(c->gpr[rs] | c->gpr[rt]);
+                break;
+            case 0x2A: /* SLT */
+                c->gpr[rd] = ((t_int64)c->gpr[rs] < (t_int64)c->gpr[rt]) ? 1ULL : 0ULL;
+                break;
+            case 0x2B: /* SLTU */
+                c->gpr[rd] = (c->gpr[rs] < c->gpr[rt]) ? 1ULL : 0ULL;
+                break;
+            case 0x2C: { /* DADD */
+                t_int64 a = (t_int64)c->gpr[rs];
+                t_int64 b = (t_int64)c->gpr[rt];
+                t_int64 res = (t_int64)((t_uint64)a + (t_uint64)b);
+                if (((a ^ res) & (b ^ res)) < 0) {
+                    mips_exception(c, EXC_OV, 0, FALSE, FALSE, 0);
+                    exc_raised = TRUE;
+                } else {
+                    c->gpr[rd] = (t_uint64)res;
+                }
+                break;
+            }
+            case 0x2D: /* DADDU */
+                c->gpr[rd] = c->gpr[rs] + c->gpr[rt];
+                break;
+            case 0x2E: { /* DSUB */
+                t_int64 a = (t_int64)c->gpr[rs];
+                t_int64 b = (t_int64)c->gpr[rt];
+                t_int64 res = (t_int64)((t_uint64)a - (t_uint64)b);
+                if (((a ^ b) & (a ^ res)) < 0) {
+                    mips_exception(c, EXC_OV, 0, FALSE, FALSE, 0);
+                    exc_raised = TRUE;
+                } else {
+                    c->gpr[rd] = (t_uint64)res;
+                }
+                break;
+            }
+            case 0x2F: /* DSUBU */
+                c->gpr[rd] = c->gpr[rs] - c->gpr[rt];
+                break;
+            case 0x30: /* TGE */
+                if ((t_int64)c->gpr[rs] >= (t_int64)c->gpr[rt]) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; }
+                break;
+            case 0x31: /* TGEU */
+                if (c->gpr[rs] >= c->gpr[rt]) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; }
+                break;
+            case 0x32: /* TLT */
+                if ((t_int64)c->gpr[rs] < (t_int64)c->gpr[rt]) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; }
+                break;
+            case 0x33: /* TLTU */
+                if (c->gpr[rs] < c->gpr[rt]) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; }
+                break;
+            case 0x34: /* TEQ */
+                if (c->gpr[rs] == c->gpr[rt]) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; }
+                break;
+            case 0x36: /* TNE */
+                if (c->gpr[rs] != c->gpr[rt]) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; }
+                break;
+            case 0x38: /* DSLL */
+                c->gpr[rd] = c->gpr[rt] << sa;
+                break;
+            case 0x3A: /* DSRL */
+                c->gpr[rd] = c->gpr[rt] >> sa;
+                break;
+            case 0x3B: /* DSRA */
+                c->gpr[rd] = (t_uint64)((t_int64)c->gpr[rt] >> sa);
+                break;
+            case 0x3C: /* DSLL32 */
+                c->gpr[rd] = c->gpr[rt] << (sa + 32u);
+                break;
+            case 0x3E: /* DSRL32 */
+                c->gpr[rd] = c->gpr[rt] >> (sa + 32u);
+                break;
+            case 0x3F: /* DSRA32 */
+                c->gpr[rd] = (t_uint64)((t_int64)c->gpr[rt] >> (sa + 32u));
+                break;
+            default:
+                mips_exception(c, EXC_RI, 0, FALSE, FALSE, 0);
+                exc_raised = TRUE;
+                break;
+            }
+            break;
+
+        case 0x01: { /* REGIMM */
+            t_uint64 target = c->pc + 4 + (simm << 2);
+            t_int64 s = (t_int64)c->gpr[rs];
+            switch (rt) {
+            case 0x00: /* BLTZ */ if (s < 0) { c->delay_pc = target; set_delay = TRUE; } break;
+            case 0x01: /* BGEZ */ if (s >= 0) { c->delay_pc = target; set_delay = TRUE; } break;
+            case 0x02: /* BLTZL */
+                set_delay = TRUE;
+                if (s < 0) { c->delay_pc = target; c->nullify_delay = FALSE; }
+                else       { c->delay_pc = c->pc + 8; c->nullify_delay = TRUE; }
+                break;
+            case 0x03: /* BGEZL */
+                set_delay = TRUE;
+                if (s >= 0) { c->delay_pc = target; c->nullify_delay = FALSE; }
+                else        { c->delay_pc = c->pc + 8; c->nullify_delay = TRUE; }
+                break;
+            case 0x08: /* TGEI */  if (s >= simm) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; } break;
+            case 0x09: /* TGEIU */ if (c->gpr[rs] >= (t_uint64)simm) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; } break;
+            case 0x0A: /* TLTI */  if (s < simm) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; } break;
+            case 0x0B: /* TLTIU */ if (c->gpr[rs] < (t_uint64)simm) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; } break;
+            case 0x0C: /* TEQI */  if (s == simm) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; } break;
+            case 0x0E: /* TNEI */  if (s != simm) { mips_exception(c, EXC_TR, 0, FALSE, FALSE, 0); exc_raised = TRUE; } break;
+            case 0x10: /* BLTZAL */
+                c->gpr[31] = c->pc + 8;
+                if (s < 0) { c->delay_pc = target; set_delay = TRUE; }
+                break;
+            case 0x11: /* BGEZAL */
+                c->gpr[31] = c->pc + 8;
+                if (s >= 0) { c->delay_pc = target; set_delay = TRUE; }
+                break;
+            case 0x12: /* BLTZALL */
+                c->gpr[31] = c->pc + 8;
+                set_delay = TRUE;
+                if (s < 0) { c->delay_pc = target; c->nullify_delay = FALSE; }
+                else       { c->delay_pc = c->pc + 8; c->nullify_delay = TRUE; }
+                break;
+            case 0x13: /* BGEZALL */
+                c->gpr[31] = c->pc + 8;
+                set_delay = TRUE;
+                if (s >= 0) { c->delay_pc = target; c->nullify_delay = FALSE; }
+                else        { c->delay_pc = c->pc + 8; c->nullify_delay = TRUE; }
+                break;
+            default:
+                mips_exception(c, EXC_RI, 0, FALSE, FALSE, 0);
+                exc_raised = TRUE;
+                break;
+            }
+            break;
+        }
+
+        case 0x02: /* J */
+            c->delay_pc = ((c->pc + 4) & 0xFFFFFFFFF0000000ULL) | ((t_uint64)MIPS_TARGET(inst) << 2);
+            set_delay = TRUE;
+            break;
+        case 0x03: /* JAL */
+            c->gpr[31] = c->pc + 8;
+            c->delay_pc = ((c->pc + 4) & 0xFFFFFFFFF0000000ULL) | ((t_uint64)MIPS_TARGET(inst) << 2);
+            set_delay = TRUE;
+            break;
+        case 0x04: /* BEQ */
+            if (c->gpr[rs] == c->gpr[rt]) { c->delay_pc = c->pc + 4 + (simm << 2); set_delay = TRUE; }
+            break;
+        case 0x05: /* BNE */
+            if (c->gpr[rs] != c->gpr[rt]) { c->delay_pc = c->pc + 4 + (simm << 2); set_delay = TRUE; }
+            break;
+        case 0x06: /* BLEZ */
+            if ((t_int64)c->gpr[rs] <= 0) { c->delay_pc = c->pc + 4 + (simm << 2); set_delay = TRUE; }
+            break;
+        case 0x07: /* BGTZ */
+            if ((t_int64)c->gpr[rs] > 0) { c->delay_pc = c->pc + 4 + (simm << 2); set_delay = TRUE; }
+            break;
+
+        case 0x08: { /* ADDI */
+            int32 a = (int32)(uint32)c->gpr[rs];
+            int32 b = (int32)simm;
+            int32 res = (int32)((uint32)a + (uint32)b);
+            if (((a ^ res) & (b ^ res)) < 0) {
+                mips_exception(c, EXC_OV, 0, FALSE, FALSE, 0);
+                exc_raised = TRUE;
+            } else {
+                c->gpr[rt] = SEXT32((uint32)res);
+            }
+            break;
+        }
+        case 0x09: /* ADDIU */
+            c->gpr[rt] = SEXT32((uint32)c->gpr[rs] + (uint32)simm);
+            break;
+        case 0x0A: /* SLTI */
+            c->gpr[rt] = ((t_int64)c->gpr[rs] < simm) ? 1ULL : 0ULL;
+            break;
+        case 0x0B: /* SLTIU */
+            c->gpr[rt] = (c->gpr[rs] < (t_uint64)simm) ? 1ULL : 0ULL;
+            break;
+        case 0x0C: /* ANDI */
+            c->gpr[rt] = c->gpr[rs] & uimm;
+            break;
+        case 0x0D: /* ORI */
+            c->gpr[rt] = c->gpr[rs] | uimm;
+            break;
+        case 0x0E: /* XORI */
+            c->gpr[rt] = c->gpr[rs] ^ uimm;
+            break;
+        case 0x0F: /* LUI */
+            c->gpr[rt] = SEXT32((uint32)(uimm << 16));
+            break;
+
+        case 0x10: /* COP0 */
+            if (!cp0_priv_ok(c)) {
+                exc_raised = TRUE;
+                break;
+            }
+            if (rs < 0x10) {
+                switch (rs) {
+                case 0x00: /* MFC0 */ c->gpr[rt] = SEXT32((uint32)c->cp0[rd]); break;
+                case 0x01: /* DMFC0 */ c->gpr[rt] = c->cp0[rd]; break;
+                case 0x04: /* MTC0 */
+                    if (rd == CP0_COMPARE) {
+                        c->cp0[CP0_COMPARE] = c->gpr[rt] & 0xFFFFFFFFULL;
+                        c->cp0[CP0_CAUSE] &= ~CAUSE_IP7;
+                    } else if (rd == CP0_CAUSE) {
+                        c->cp0[CP0_CAUSE] = (c->cp0[CP0_CAUSE] & ~(CAUSE_IP0 | CAUSE_IP1)) |
+                                            (c->gpr[rt] & (CAUSE_IP0 | CAUSE_IP1));
+                    } else if (rd == CP0_PRID || rd == CP0_RANDOM) {
+                        /* read-only */
+                    } else {
+                        c->cp0[rd] = c->gpr[rt];
+                        if (rd == CP0_WIRED)
+                            c->cp0[CP0_RANDOM] = MIPS_TLB_ENTRIES - 1;
+                    }
+                    break;
+                case 0x05: /* DMTC0 */
+                    if (rd == CP0_COMPARE) {
+                        c->cp0[CP0_COMPARE] = c->gpr[rt] & 0xFFFFFFFFULL;
+                        c->cp0[CP0_CAUSE] &= ~CAUSE_IP7;
+                    } else if (rd != CP0_PRID && rd != CP0_RANDOM) {
+                        c->cp0[rd] = c->gpr[rt];
+                    }
+                    break;
+                default:
+                    mips_exception(c, EXC_RI, 0, FALSE, FALSE, 0);
+                    exc_raised = TRUE;
+                    break;
+                }
+            } else {
+                switch (fn) {
+                case 0x01: mips_tlbr(c); break;
+                case 0x02: mips_tlbwi(c); break;
+                case 0x06: mips_tlbwr(c); break;
+                case 0x08: mips_tlbp(c); break;
+                case 0x18: /* ERET */
+                    if (c->cp0[CP0_STATUS] & ST_ERL) {
+                        c->pc = c->cp0[CP0_ERROREPC];
+                        c->cp0[CP0_STATUS] &= ~ST_ERL;
+                    } else {
+                        c->pc = c->cp0[CP0_EPC];
+                        c->cp0[CP0_STATUS] &= ~ST_EXL;
+                    }
+                    c->ll_bit = FALSE;
+                    c->in_delay_slot = FALSE;
+                    c->nullify_delay = FALSE;
+                    exc_raised = TRUE; /* skip normal PC advance */
+                    break;
+                default:
+                    mips_exception(c, EXC_RI, 0, FALSE, FALSE, 0);
+                    exc_raised = TRUE;
+                    break;
+                }
+            }
+            break;
+
+        case 0x11: /* COP1 */
+            if (!mips_fpu_exec(c, inst))
+                exc_raised = TRUE;
+            else
+                set_delay = c->in_delay_slot && !was_delay;
+            break;
+
+        case 0x14: /* BEQL */
+            set_delay = TRUE;
+            if (c->gpr[rs] == c->gpr[rt]) { c->delay_pc = c->pc + 4 + (simm << 2); c->nullify_delay = FALSE; }
+            else                          { c->delay_pc = c->pc + 8; c->nullify_delay = TRUE; }
+            break;
+        case 0x15: /* BNEL */
+            set_delay = TRUE;
+            if (c->gpr[rs] != c->gpr[rt]) { c->delay_pc = c->pc + 4 + (simm << 2); c->nullify_delay = FALSE; }
+            else                          { c->delay_pc = c->pc + 8; c->nullify_delay = TRUE; }
+            break;
+        case 0x16: /* BLEZL */
+            set_delay = TRUE;
+            if ((t_int64)c->gpr[rs] <= 0) { c->delay_pc = c->pc + 4 + (simm << 2); c->nullify_delay = FALSE; }
+            else                          { c->delay_pc = c->pc + 8; c->nullify_delay = TRUE; }
+            break;
+        case 0x17: /* BGTZL */
+            set_delay = TRUE;
+            if ((t_int64)c->gpr[rs] > 0) { c->delay_pc = c->pc + 4 + (simm << 2); c->nullify_delay = FALSE; }
+            else                         { c->delay_pc = c->pc + 8; c->nullify_delay = TRUE; }
+            break;
+
+        case 0x18: { /* DADDI */
+            t_int64 a = (t_int64)c->gpr[rs];
+            t_int64 b = simm;
+            t_int64 res = (t_int64)((t_uint64)a + (t_uint64)b);
+            if (((a ^ res) & (b ^ res)) < 0) {
+                mips_exception(c, EXC_OV, 0, FALSE, FALSE, 0);
+                exc_raised = TRUE;
+            } else {
+                c->gpr[rt] = (t_uint64)res;
+            }
+            break;
+        }
+        case 0x19: /* DADDIU */
+            c->gpr[rt] = c->gpr[rs] + (t_uint64)simm;
+            break;
+
+        case 0x1A: { /* LDL */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            t_uint64 mem = 0;
+            uint32 sh = (uint32)(va & 7u) * 8u;
+            if (!mem_read_v(c, va & ~7ULL, 8, &mem)) { exc_raised = TRUE; break; }
+            if (sh == 56) c->gpr[rt] = mem;
+            else          c->gpr[rt] = (mem << (56 - sh)) | (c->gpr[rt] & ((1ULL << (56 - sh)) - 1ULL));
+            break;
+        }
+        case 0x1B: { /* LDR */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            t_uint64 mem = 0;
+            uint32 sh = (uint32)(va & 7u) * 8u;
+            if (!mem_read_v(c, va & ~7ULL, 8, &mem)) { exc_raised = TRUE; break; }
+            if (sh == 0) c->gpr[rt] = mem;
+            else         c->gpr[rt] = (mem >> sh) | (c->gpr[rt] & (~0ULL << (64 - sh)));
+            break;
+        }
+
+        case 0x20: { /* LB */
+            t_uint64 v = 0;
+            if (!mem_read_v(c, c->gpr[rs] + (t_uint64)simm, 1, &v)) { exc_raised = TRUE; break; }
+            c->gpr[rt] = (t_uint64)(t_int64)(int8)(uint8)v;
+            break;
+        }
+        case 0x21: { /* LH */
+            t_uint64 v = 0;
+            if (!mem_read_v(c, c->gpr[rs] + (t_uint64)simm, 2, &v)) { exc_raised = TRUE; break; }
+            c->gpr[rt] = (t_uint64)(t_int64)(int16)(uint16)v;
+            break;
+        }
+        case 0x22: { /* LWL */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            t_uint64 mem64 = 0;
+            uint32 sh = (uint32)(va & 3u) * 8u;
+            uint32 cur = (uint32)c->gpr[rt];
+            uint32 res;
+            if (!mem_read_v(c, va & ~3ULL, 4, &mem64)) { exc_raised = TRUE; break; }
+            if (sh == 24) res = (uint32)mem64;
+            else          res = ((uint32)mem64 << (24 - sh)) | (cur & ((1u << (24 - sh)) - 1u));
+            c->gpr[rt] = SEXT32(res);
+            break;
+        }
+        case 0x23: { /* LW */
+            t_uint64 v = 0;
+            if (!mem_read_v(c, c->gpr[rs] + (t_uint64)simm, 4, &v)) { exc_raised = TRUE; break; }
+            c->gpr[rt] = SEXT32((uint32)v);
+            break;
+        }
+        case 0x24: { /* LBU */
+            t_uint64 v = 0;
+            if (!mem_read_v(c, c->gpr[rs] + (t_uint64)simm, 1, &v)) { exc_raised = TRUE; break; }
+            c->gpr[rt] = v & 0xFFULL;
+            break;
+        }
+        case 0x25: { /* LHU */
+            t_uint64 v = 0;
+            if (!mem_read_v(c, c->gpr[rs] + (t_uint64)simm, 2, &v)) { exc_raised = TRUE; break; }
+            c->gpr[rt] = v & 0xFFFFULL;
+            break;
+        }
+        case 0x26: { /* LWR */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            t_uint64 mem64 = 0;
+            uint32 sh = (uint32)(va & 3u) * 8u;
+            uint32 cur = (uint32)c->gpr[rt];
+            uint32 res;
+            if (!mem_read_v(c, va & ~3ULL, 4, &mem64)) { exc_raised = TRUE; break; }
+            if (sh == 0) res = (uint32)mem64;
+            else         res = ((uint32)mem64 >> sh) | (cur & (~0u << (32 - sh)));
+            c->gpr[rt] = SEXT32(res);
+            break;
+        }
+        case 0x27: { /* LWU */
+            t_uint64 v = 0;
+            if (!mem_read_v(c, c->gpr[rs] + (t_uint64)simm, 4, &v)) { exc_raised = TRUE; break; }
+            c->gpr[rt] = v & 0xFFFFFFFFULL;
+            break;
+        }
+
+        case 0x28: /* SB */
+            if (!mem_write_v(c, c->gpr[rs] + (t_uint64)simm, 1, c->gpr[rt] & 0xFFULL)) exc_raised = TRUE;
+            break;
+        case 0x29: /* SH */
+            if (!mem_write_v(c, c->gpr[rs] + (t_uint64)simm, 2, c->gpr[rt] & 0xFFFFULL)) exc_raised = TRUE;
+            break;
+        case 0x2A: { /* SWL */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            t_uint64 old64 = 0;
+            uint32 sh = (uint32)(va & 3u) * 8u;
+            uint32 mask = (sh == 24) ? 0xFFFFFFFFu : ((1u << (sh + 8u)) - 1u);
+            if (!mem_read_v(c, va & ~3ULL, 4, &old64)) { exc_raised = TRUE; break; }
+            if (!mem_write_v(c, va & ~3ULL, 4, (((uint32)old64 & ~mask) | ((uint32)c->gpr[rt] >> (24 - sh)))))
+                exc_raised = TRUE;
+            break;
+        }
+        case 0x2B: /* SW */
+            if (!mem_write_v(c, c->gpr[rs] + (t_uint64)simm, 4, c->gpr[rt] & 0xFFFFFFFFULL)) exc_raised = TRUE;
+            break;
+        case 0x2C: { /* SDL */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            t_uint64 old64 = 0;
+            uint32 sh = (uint32)(va & 7u) * 8u;
+            t_uint64 mask = (sh == 56) ? 0xFFFFFFFFFFFFFFFFULL : ((1ULL << (sh + 8u)) - 1ULL);
+            if (!mem_read_v(c, va & ~7ULL, 8, &old64)) { exc_raised = TRUE; break; }
+            if (!mem_write_v(c, va & ~7ULL, 8, (old64 & ~mask) | (c->gpr[rt] >> (56 - sh))))
+                exc_raised = TRUE;
+            break;
+        }
+        case 0x2D: { /* SDR */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            t_uint64 old64 = 0;
+            uint32 sh = (uint32)(va & 7u) * 8u;
+            t_uint64 mask = ~0ULL << sh;
+            if (!mem_read_v(c, va & ~7ULL, 8, &old64)) { exc_raised = TRUE; break; }
+            if (!mem_write_v(c, va & ~7ULL, 8, (old64 & ~mask) | (c->gpr[rt] << sh)))
+                exc_raised = TRUE;
+            break;
+        }
+        case 0x2E: { /* SWR */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            t_uint64 old64 = 0;
+            uint32 sh = (uint32)(va & 3u) * 8u;
+            uint32 mask = ~0u << sh;
+            if (!mem_read_v(c, va & ~3ULL, 4, &old64)) { exc_raised = TRUE; break; }
+            if (!mem_write_v(c, va & ~3ULL, 4, ((uint32)old64 & ~mask) | ((uint32)c->gpr[rt] << sh)))
+                exc_raised = TRUE;
+            break;
+        }
+
+        case 0x2F: /* CACHE */
+            break;
+
+        case 0x30: { /* LL */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            t_uint64 pa, v = 0;
+            uint32 exc;
+            t_bool refill, xtlb;
+            if (va & 3ULL) { mips_exception(c, EXC_ADEL, va, FALSE, FALSE, 0); exc_raised = TRUE; break; }
+            if (!mips_vtop(c, va, ACC_LOAD, &pa, &exc, &refill, &xtlb)) { mips_exception(c, exc, va, refill, xtlb, 0); exc_raised = TRUE; break; }
+            if (!mips_phys_read(pa, 4, &v)) { mips_exception(c, EXC_DBE, va, FALSE, FALSE, 0); exc_raised = TRUE; break; }
+            c->gpr[rt] = SEXT32((uint32)v);
+            c->ll_bit = TRUE;
+            c->ll_addr = pa;
+            break;
+        }
+        case 0x31: { /* LWC1 */
+            t_uint64 v = 0;
+            if (!(c->cp0[CP0_STATUS] & ST_CU1)) { mips_exception(c, EXC_CPU, 0, FALSE, FALSE, 1); exc_raised = TRUE; break; }
+            if (!mem_read_v(c, c->gpr[rs] + (t_uint64)simm, 4, &v)) { exc_raised = TRUE; break; }
+            c->fpr[rt] = (c->cp0[CP0_STATUS] & ST_FR) ? (v & 0xFFFFFFFFULL) :
+                         ((c->fpr[rt] & 0xFFFFFFFF00000000ULL) | (v & 0xFFFFFFFFULL));
+            break;
+        }
+        case 0x34: { /* LLD */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            t_uint64 pa, v = 0;
+            uint32 exc;
+            t_bool refill, xtlb;
+            if (va & 7ULL) { mips_exception(c, EXC_ADEL, va, FALSE, FALSE, 0); exc_raised = TRUE; break; }
+            if (!mips_vtop(c, va, ACC_LOAD, &pa, &exc, &refill, &xtlb)) { mips_exception(c, exc, va, refill, xtlb, 0); exc_raised = TRUE; break; }
+            if (!mips_phys_read(pa, 8, &v)) { mips_exception(c, EXC_DBE, va, FALSE, FALSE, 0); exc_raised = TRUE; break; }
+            c->gpr[rt] = v;
+            c->ll_bit = TRUE;
+            c->ll_addr = pa;
+            break;
+        }
+        case 0x35: { /* LDC1 */
+            t_uint64 v = 0;
+            if (!(c->cp0[CP0_STATUS] & ST_CU1)) { mips_exception(c, EXC_CPU, 0, FALSE, FALSE, 1); exc_raised = TRUE; break; }
+            if (!mem_read_v(c, c->gpr[rs] + (t_uint64)simm, 8, &v)) { exc_raised = TRUE; break; }
+            if (c->cp0[CP0_STATUS] & ST_FR) {
+                c->fpr[rt] = v;
+            } else {
+                uint32 r = rt & ~1u;
+                c->fpr[r] = v & 0xFFFFFFFFULL;
+                c->fpr[r + 1u] = (v >> 32) & 0xFFFFFFFFULL;
+            }
+            break;
+        }
+        case 0x37: { /* LD */
+            t_uint64 v = 0;
+            if (!mem_read_v(c, c->gpr[rs] + (t_uint64)simm, 8, &v)) { exc_raised = TRUE; break; }
+            c->gpr[rt] = v;
+            break;
+        }
+
+        case 0x38: { /* SC */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            if (c->ll_bit) {
+                if (!mem_write_v(c, va, 4, c->gpr[rt] & 0xFFFFFFFFULL)) { exc_raised = TRUE; break; }
+                c->gpr[rt] = 1ULL;
+                c->ll_bit = FALSE;
+            } else {
+                c->gpr[rt] = 0ULL;
+            }
+            break;
+        }
+        case 0x39: { /* SWC1 */
+            if (!(c->cp0[CP0_STATUS] & ST_CU1)) { mips_exception(c, EXC_CPU, 0, FALSE, FALSE, 1); exc_raised = TRUE; break; }
+            if (!mem_write_v(c, c->gpr[rs] + (t_uint64)simm, 4, c->fpr[rt] & 0xFFFFFFFFULL)) exc_raised = TRUE;
+            break;
+        }
+        case 0x3C: { /* SCD */
+            t_uint64 va = c->gpr[rs] + (t_uint64)simm;
+            if (c->ll_bit) {
+                if (!mem_write_v(c, va, 8, c->gpr[rt])) { exc_raised = TRUE; break; }
+                c->gpr[rt] = 1ULL;
+                c->ll_bit = FALSE;
+            } else {
+                c->gpr[rt] = 0ULL;
+            }
+            break;
+        }
+        case 0x3D: { /* SDC1 */
+            t_uint64 v;
+            if (!(c->cp0[CP0_STATUS] & ST_CU1)) { mips_exception(c, EXC_CPU, 0, FALSE, FALSE, 1); exc_raised = TRUE; break; }
+            if (c->cp0[CP0_STATUS] & ST_FR) {
+                v = c->fpr[rt];
+            } else {
+                uint32 r = rt & ~1u;
+                v = (c->fpr[r] & 0xFFFFFFFFULL) | ((c->fpr[r + 1u] & 0xFFFFFFFFULL) << 32);
+            }
+            if (!mem_write_v(c, c->gpr[rs] + (t_uint64)simm, 8, v)) exc_raised = TRUE;
+            break;
+        }
+        case 0x3F: /* SD */
+            if (!mem_write_v(c, c->gpr[rs] + (t_uint64)simm, 8, c->gpr[rt])) exc_raised = TRUE;
+            break;
+
+        default:
+            mips_exception(c, EXC_RI, 0, FALSE, FALSE, 0);
+            exc_raised = TRUE;
+            break;
+        }
+
+        c->gpr[0] = 0;
+
+        if (!exc_raised) {
+            if (set_delay) {
+                c->in_delay_slot = TRUE;
+                c->pc += 4;
+            } else {
+                c->in_delay_slot = FALSE;
+                c->nullify_delay = FALSE;
+                c->pc = next_pc;
+            }
+        }
+
+        sim_interval--;
+        if (sim_step != 0 && --sim_step == 0)
+            return SCPE_STEP;
+    }
+}
+
+static t_stat cpu_ex(t_value *vptr, t_addr ea, UNIT *uptr, int32 sw)
+{
+    t_uint64 pa = (t_uint64)(ea & 0x1FFFFFFFULL);
+    t_uint64 val = 0;
+    if (vptr == NULL)
+        return SCPE_ARG;
+    mips_phys_read_debug(pa, 4, &val);
+    *vptr = (t_value)(val & 0xFFFFFFFFULL);
+    return SCPE_OK;
+}
+
+static t_stat cpu_dep(t_value val, t_addr ea, UNIT *uptr, int32 sw)
+{
+    t_uint64 pa = (t_uint64)(ea & 0x1FFFFFFFULL);
+    mips_phys_write_debug(pa, 4, (t_uint64)(val & 0xFFFFFFFFULL));
+    return SCPE_OK;
+}
+
+static t_stat cpu_reset(DEVICE *dptr)
+{
+    uint32 i;
+    for (i = 0; i < MIPS_MAX_CPUS; i++) {
+        MIPS_CPU *c = &mips_cpu[i];
+        memset(c, 0, sizeof(*c));
+        c->pc = 0xFFFFFFFFBFC00000ULL;
+        c->cp0[CP0_STATUS] = ST_BEV | ST_ERL;
+        c->cp0[CP0_PRID] = MIPS_MACH_PRID;
+        c->cp0[CP0_CONFIG] = 0x00046463ULL;
+        c->cp0[CP0_RANDOM] = MIPS_TLB_ENTRIES - 1;
+        c->fir = MIPS_MACH_FIR;
+        mips_tlb_reset(c);
+    }
+    sim_brk_types = SWMASK('E');
+    sim_brk_dflt = SWMASK('E');
+    return SCPE_OK;
+}
