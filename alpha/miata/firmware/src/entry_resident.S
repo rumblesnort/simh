@@ -100,8 +100,12 @@ _resident_srom_entry:
     ; INTENTIONAL QUIRK: Leave PYXIS_INT_HILO and PYXIS_RT_COUNT unmodified; real Miata
     ; MX5 vs. MiataGL SRM V7.2-1 handoff inconsistencies caused OS kernels to preserve
     ; SRM's pre-configured polarity/routing state rather than reprogramming them.
+    ; Unmask Pyxis bit 7 (0x80, 82378ZB SIO 8259A PIC cascade) while masking all
+    ; PCI lines; individual ISA IRQs remain masked in 8259A IMR until an OS
+    ; enables them (Digital UNIX / Tru64 RMW PYXIS_INT_MASK preserving bit 7).
     LI      r8, PYXIS_INT_BASE
-    HW_ST/VQ r31, PYXIS_INT_MASK(r8)
+    MOV     0x80, r9
+    HW_ST/VQ r9, PYXIS_INT_MASK(r8)
     ; Configure disjoint Sparse Mem (0x80C) and Sparse I/O A/B (0x02000000) ([PYXIS] Ch. 3)
     LI      r8, PYXIS_CSR_BASE + 0x400
     LI      r9, 0x0000080C              ; HAE_MEM: Sparse Mem0 0..128MB, Mem1 128..192MB, Mem2 192..224MB

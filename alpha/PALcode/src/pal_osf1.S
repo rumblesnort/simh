@@ -59,6 +59,7 @@ PAL_OSF1_BASE:
 osf_iaccv:
     HW_MFPR r8, EV5_EXC_ADDR
     BIC     r8, 3, r8                   ; faulting VA
+    HW_MTPR r8, EV5_ITB_IS              ; invalidate stale ITB entry
     MOV     OSF_MMCSR_ACV, r9           ; mmcsr = 1 (ACV)
     LI      r10, -1                     ; rw = -1 (execute fault)
     BR      r31, osf_deliver_mm_va
@@ -365,6 +366,8 @@ osf_algn_handler:
 ; Source: [AARM3] Part II-B Sec. 3.3; [EV5HRM] Sec. 5.2.6
 osf_dflt_handler:
     HW_MFPR r8, EV5_VA                  ; VA
+    HW_MTPR r8, EV5_ITB_IS              ; invalidate stale ITB entry
+    HW_MTPR r8, EV5_DTB_IS              ; invalidate stale DTB entry
     HW_MFPR r11, EV5_MM_STAT
     AND     r11, 1, r10                 ; rw = 1 if Write, 0 if Read
     ; Map MM_STAT bits (<1>=ACV, <2>=FOR, <3>=FOW, <5>=BVA) -> OSF_MMCSR_*
@@ -420,6 +423,13 @@ osf_itbm_handler:
     AND     r12, 8, r9                  ; Check PTE_FOE (bit 3)
     BNE     r9, 10f
     ; Valid L3 PTE: fill ITB and return
+    ; [AARM3] Part II-B Sec. 3.1: OSF/1 has two modes (Kernel/User). Digital UNIX /
+    ; Tru64 encode user perms in ERE/EWE (bits 9/13), while Linux/BSD use URE/UWE
+    ; (bits 11/15). Mirror ERE->URE so EV5 HW_MODE_U accepts both PTE conventions.
+    LDA     r9, 0x0200(r31)
+    AND     r12, r9, r9
+    SLL     r9, 2, r9
+    BIS     r12, r9, r12
     HW_MTPR r8, EV5_ITB_TAG
     HW_MTPR r12, EV5_ITB_PTE
     HW_REI
@@ -477,6 +487,11 @@ osf_dtbm_walk_common:
     HW_LD/VQ r12, 0(r10)
     BLBC    r12, 9f
     ; Valid L3 PTE: write DTB_PTE first, then DTB_TAG!
+    ; Mirror ERE/EWE (bits 9/13, 0x2200) -> URE/UWE (bits 11/15, 0x8800) for HW_MODE_U
+    LDA     r9, 0x2200(r31)
+    AND     r12, r9, r9
+    SLL     r9, 2, r9
+    BIS     r12, r9, r12
     HW_MTPR r12, EV5_DTB_PTE
     HW_MTPR r8, EV5_DTB_TAG
     HW_REI
