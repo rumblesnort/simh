@@ -2177,7 +2177,7 @@ switch (off & 7) {
         u->thre_ip = 0;
         uart_eval_irq (idx);
         sim_cancel (&tti_units[1 + (idx & 1)]);
-        sim_activate (&tti_units[1 + (idx & 1)], 2000);
+        sim_activate (&tti_units[1 + (idx & 1)], tti_units[1 + (idx & 1)].wait);
         break;
     case 1:                                             /* IER / DLM */
         if (u->lcr & 0x80) {
@@ -4455,6 +4455,10 @@ uint8 rsp[64];
 uint32 pa;
 if (isp_rsp_len == 0 || isp_rsp_addr == 0)
     return;
+if (comp_stat == 0u && scsi_stat == 0u && residual != 0u)
+    comp_stat = 0x0015u;                                /* CS_DATA_UNDERRUN */
+if (comp_stat != 0x0001u)
+    state_flags |= 0x1100u;                             /* SF_GOT_BUS | SF_GOT_STATUS */
 memset (rsp, 0, sizeof (rsp));
 rsp[0] = 0x03;                                          /* STATUS_TYPE */
 rsp[1] = 0x01;                                          /* entry count = 1 */

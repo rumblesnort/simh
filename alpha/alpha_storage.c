@@ -62,6 +62,19 @@ extern void alpha_pci_cfg_wr_bytes (uint8 *cfg, uint32 reg, uint32 val, uint32 l
 #define KZ_REG_ODB              0x41u                   /* Outbound Doorbell */
 #define KZ_REG_IENB             0x43u                   /* Interrupt Enable */
 
+#define KZ_DBG_CFG              0x01u
+#define KZ_DBG_REG              0x02u
+#define KZ_DBG_CMD              0x04u
+
+static DEBTAB kz_debug[] = {
+    { "CFG", KZ_DBG_CFG, "PCI config reads/writes" },
+    { "REG", KZ_DBG_REG, "Register reads/writes" },
+    { "CMD", KZ_DBG_CMD, "Mailbox commands" },
+    { NULL, 0, NULL }
+    };
+
+extern DEVICE kz_dev;
+
 static uint32 kz_model = KZ_MODEL_PD;
 static uint8  kz_cfg[256];
 static uint8  kz_mbox[16];
@@ -219,6 +232,8 @@ uint8 buf[256];
 
 kz_cmd_count++;
 memset (buf, 0, sizeof (buf));
+sim_debug (KZ_DBG_CMD, &kz_dev, "cmd op=0x%02X id=0x%02X ld=%u nsec=%u dma=0x%08X\n",
+           op, cmd_id, kz_mbox[7] & 0x1Fu, kz_mbox[2], dma_pa);
 
 switch (op) {
     case 0x01u:                                         /* FLUSH */
@@ -257,8 +272,9 @@ switch (op) {
             }
         buf[0] = (uint8) nld;
         buf[36] = 250u;                                 /* Flash age */
-        buf[40] = (kz_model == KZ_MODEL_PU)? 4u: 3u;    /* Firmware major */
-        buf[41] = (kz_model == KZ_MODEL_PU)? 6u: 51u;   /* Firmware minor */
+        buf[40] = (kz_model == KZ_MODEL_PU)? 6u: 51u;   /* Firmware minor */
+        buf[41] = (kz_model == KZ_MODEL_PU)? 4u: 3u;    /* Firmware major */
+        buf[46] = 64u;                                  /* max_commands */
         if (op == 0x53u) {                              /* ENQUIRY2 extensions */
             buf[100] = KZ_NUM_CHANNELS;                 /* 3 SCSI channels */
             buf[101] = 16u;                             /* Max targets */
@@ -269,6 +285,34 @@ switch (op) {
         stat = 0x0000u;
         break;
         }
+    case 0x07u: {                                       /* READ_CONFIG */
+        uint32 i, nld = 0;
+        for (i = 0; i < KZ_MAX_LDEVS; i++) {
+            if (kz_ldev_sectors (i) > 0) nld = i + 1u;
+            }
+        buf[0] = (uint8) nld;
+        cia_dma_wr (dma_pa, buf, 256u);
+        stat = 0x0000u;
+        break;
+        }
+    case 0x19u: {                                       /* GET_LOGICAL_DRIVE_INFO */
+        uint32 i;
+        for (i = 0; i < KZ_MAX_LDEVS; i++) {
+            uint32 secs = kz_ldev_sectors (i);
+            buf[i * 8u + 0u] = (uint8) (secs & 0xFFu);
+            buf[i * 8u + 1u] = (uint8) ((secs >> 8) & 0xFFu);
+            buf[i * 8u + 2u] = (uint8) ((secs >> 16) & 0xFFu);
+            buf[i * 8u + 3u] = (uint8) ((secs >> 24) & 0xFFu);
+            buf[i * 8u + 4u] = (secs > 0)? 0x03u: 0xFFu; /* ONLINE / OFFLINE */
+            buf[i * 8u + 5u] = 0x00u;                   /* RAID-0 */
+            }
+        cia_dma_wr (dma_pa, buf, 64u);
+        stat = 0x0000u;
+        break;
+        }
+    case 0x22u:                                         /* GET_REBUILD_PROGRESS */
+        stat = 0x0105u;                                 /* No rebuild active */
+        break;
     case 0x14u:                                         /* GET_DEVICE_STATE */
         buf[0] = 0x00u;                                 /* Absent physical target unless array */
         cia_dma_wr (dma_pa, buf, 12u);
@@ -368,8 +412,8 @@ DEVICE kz_dev = {
     KZ_MAX_LDEVS, 10, 31, 1, 8, 8,
     NULL, NULL, &kz_reset,
     NULL, &kz_attach, &kz_detach,
-    NULL, DEV_DISABLE | DEV_DIS | DEV_DISK | DEV_SECTORS,
-    0, NULL, NULL, NULL, NULL, &sim_disk_attach_help, NULL, &kz_description
+    NULL, DEV_DISABLE | DEV_DIS | DEV_DISK | DEV_SECTORS | DEV_DEBUG,
+    0, kz_debug, NULL, NULL, NULL, &sim_disk_attach_help, NULL, &kz_description
     };
 
 uint32 kz_pci_cfg_rd (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 lnt, t_bool *hit)
@@ -441,7 +485,7 @@ for (i = 0; i < n; i++) {
     uint8 b = (uint8) ((val >> (i * 8u)) & 0xFFu);
     if (ro < 13u) kz_mbox[ro] = b;
     else if (ro == KZ_REG_IDB) {
-        kz_idb = b;
+        sim_debug (KZ_DBG_REG, &kz_dev, "wr IDB=0x%02X\n", b);
         if (b & 0x08u) {
             memset (kz_mbox, 0, sizeof (kz_mbox));
             kz_odb = 0;
@@ -456,6 +500,7 @@ for (i = 0; i < n; i++) {
                 kz_exec_cmd ();
                 }
             }
+        kz_idb = 0;
         }
     else if (ro == KZ_REG_ODB) {
         kz_odb &= ~b;
@@ -634,8 +679,8 @@ if (cdb[0] == 0x12u) {                                  /* INQUIRY */
         hbuf[0] = lun_ready? 0x00u: 0x7Fu;
         hbuf[1] = pg;
         if (pg == 0x00u) {
-            hbuf[3] = 2u; hbuf[4] = 0x00u; hbuf[5] = 0x80u;
-            dma_xfer (iocb, hbuf, (alen < 6u)? alen: 6u, TRUE);
+            hbuf[3] = 3u; hbuf[4] = 0x00u; hbuf[5] = 0x80u; hbuf[6] = 0x83u;
+            dma_xfer (iocb, hbuf, (alen < 7u)? alen: 7u, TRUE);
             status_cb (handle, 0, 0, 0x0E00u, 0);
             return;
             }
@@ -646,6 +691,20 @@ if (cdb[0] == 0x12u) {                                  /* INQUIRY */
             status_cb (handle, 0, 0, 0x0E00u, 0);
             return;
             }
+        if (pg == 0x83u) {
+            hbuf[3] = 20u;
+            hbuf[4] = 0x02u; hbuf[5] = 0x01u; hbuf[7] = 16u;
+            memcpy (hbuf + 8, "DEC     HSZ50-LUN", 16);
+            hbuf[23] = (uint8) ('0' + (lun & 7u));
+            dma_xfer (iocb, hbuf, (alen < 24u)? alen: 24u, TRUE);
+            status_cb (handle, 0, 0, 0x0E00u, 0);
+            return;
+            }
+        memset (sense_out, 0, 18);
+        sense_out[0] = 0x70; sense_out[2] = 0x05u; sense_out[7] = 10; sense_out[12] = 0x24u;
+        memcpy (hsz_sense, sense_out, 18);
+        status_cb (handle, 0x02u, 0, 0x0E00u, 0);
+        return;
         }
     {
         uint32 alen = (cdb[4] < 36u)? cdb[4]: 36u;
@@ -704,12 +763,25 @@ if (!lun_ready) {
 
 switch (cdb[0]) {
     case 0x00u:                                         /* TEST UNIT READY */
+    case 0x01u:                                         /* REZERO UNIT */
+    case 0x0Bu:                                         /* SEEK(6) */
+    case 0x16u:                                         /* RESERVE(6) */
+    case 0x17u:                                         /* RELEASE(6) */
     case 0x1Bu:                                         /* START STOP UNIT */
     case 0x1Eu:                                         /* PREVENT/ALLOW */
+    case 0x2Bu:                                         /* SEEK(10) */
     case 0x2Fu:                                         /* VERIFY(10) */
     case 0x35u:                                         /* SYNCHRONIZE CACHE */
         status_cb (handle, 0, 0, 0x0E00u, 0);
         break;
+    case 0x15u:                                         /* MODE SELECT(6) */
+    case 0x55u: {                                       /* MODE SELECT(10) */
+        uint32 alen = (cdb[0] == 0x15u)? cdb[4]: ((((uint32) cdb[7]) << 8) | cdb[8]);
+        if (alen > sizeof (hbuf)) alen = sizeof (hbuf);
+        if (alen > 0) dma_xfer (iocb, hbuf, alen, FALSE);
+        status_cb (handle, 0, 0, 0x0E00u, 0);
+        break;
+        }
     case 0x25u: {                                       /* READ CAPACITY(10) */
         uint32 last_lba = (u->capac > 0)? (uint32) ((u->capac > 0xFFFFFFFFULL)? 0xFFFFFFFFu: (u->capac - 1u)): 0u;
         memset (hbuf, 0, 8);
@@ -737,22 +809,70 @@ switch (cdb[0]) {
     case 0x1Au:                                         /* MODE SENSE(6) */
     case 0x5Au: {                                       /* MODE SENSE(10) */
         t_bool m10 = (cdb[0] == 0x5Au);
+        uint32 pc = (cdb[2] >> 6) & 3u;
+        uint32 page = cdb[2] & 0x3Fu;
+        uint32 dbd = cdb[1] & 0x08u;
         uint32 pos = m10? 8u: 4u;
         uint32 nsec = (u->capac > 0xFFFFFFFFULL)? 0xFFFFFFFFu: (uint32) u->capac;
         uint32 req_len = m10? ((((uint32) cdb[7]) << 8) | cdb[8]): cdb[4];
-        memset (hbuf, 0, 64);
-        if (m10) { hbuf[3] = (u->flags & UNIT_RO)? 0x80u: 0x00u; hbuf[7] = 8u; }
-        else     { hbuf[2] = (u->flags & UNIT_RO)? 0x80u: 0x00u; hbuf[3] = 8u; }
-        hbuf[pos + 0] = (uint8) ((nsec >> 24) & 0xFFu);
-        hbuf[pos + 1] = (uint8) ((nsec >> 16) & 0xFFu);
-        hbuf[pos + 2] = (uint8) ((nsec >> 8) & 0xFFu);
-        hbuf[pos + 3] = (uint8) (nsec & 0xFFu);
-        hbuf[pos + 6] = 0x02u;
-        pos += 8u;
-        if ((cdb[2] & 0x3Fu) == 0x08u || (cdb[2] & 0x3Fu) == 0x3Fu) {
-            hbuf[pos + 0] = 0x08u; hbuf[pos + 1] = 10u;
-            hbuf[pos + 2] = 0x04u;                      /* WCE=1 (StorageWorks cache enabled) */
+        t_bool valid_page = (page == 0x00u || page == 0x01u || page == 0x02u || page == 0x03u ||
+                             page == 0x04u || page == 0x08u || page == 0x0Au || page == 0x3Fu);
+        if (!valid_page) {
+            memset (sense_out, 0, 18);
+            sense_out[0] = 0x70; sense_out[2] = 0x05u; sense_out[7] = 10; sense_out[12] = 0x24u;
+            memcpy (hsz_sense, sense_out, 18);
+            status_cb (handle, 0x02u, 0, 0x0E00u, 0);
+            break;
+            }
+        memset (hbuf, 0, 256);
+        if (m10) { hbuf[3] = (u->flags & UNIT_RO)? 0x80u: 0x00u; hbuf[7] = dbd? 0u: 8u; }
+        else     { hbuf[2] = (u->flags & UNIT_RO)? 0x80u: 0x00u; hbuf[3] = dbd? 0u: 8u; }
+        if (!dbd) {
+            uint32 nblks_bd = (nsec > 0xFFFFFFu)? 0xFFFFFFu: nsec;
+            hbuf[pos + 1] = (uint8) ((nblks_bd >> 16) & 0xFFu);
+            hbuf[pos + 2] = (uint8) ((nblks_bd >> 8) & 0xFFu);
+            hbuf[pos + 3] = (uint8) (nblks_bd & 0xFFu);
+            hbuf[pos + 6] = 0x02u;
+            pos += 8u;
+            }
+        if (page == 0x01u || page == 0x3Fu) {           /* Read-Write Error Recovery */
+            hbuf[pos + 0] = 0x01u; hbuf[pos + 1] = 0x0Au;
+            if (pc != 1u) { hbuf[pos + 3] = 0x03u; hbuf[pos + 8] = 0x03u; }
             pos += 12u;
+            }
+        if (page == 0x02u || page == 0x3Fu) {           /* Disconnect-Reconnect */
+            hbuf[pos + 0] = 0x02u; hbuf[pos + 1] = 0x0Eu;
+            pos += 16u;
+            }
+        if (page == 0x03u || page == 0x3Fu) {           /* Format Device */
+            uint32 spt = 64u;
+            hbuf[pos + 0] = 0x03u; hbuf[pos + 1] = 0x16u;
+            if (pc != 1u) {
+                hbuf[pos + 10] = (uint8) (spt >> 8); hbuf[pos + 11] = (uint8) spt;
+                hbuf[pos + 12] = (uint8) (HSZ_SECTOR_SIZE >> 8); hbuf[pos + 13] = (uint8) (HSZ_SECTOR_SIZE & 0xFFu);
+                hbuf[pos + 15] = 1u; hbuf[pos + 20] = 0x40u;
+                }
+            pos += 24u;
+            }
+        if (page == 0x04u || page == 0x3Fu) {           /* Rigid Disk Geometry */
+            uint32 heads = 16u, spt = 64u;
+            uint32 ncyl = nsec / (heads * spt);
+            if (ncyl == 0u) ncyl = 1u;
+            hbuf[pos + 0] = 0x04u; hbuf[pos + 1] = 0x16u;
+            if (pc != 1u) {
+                hbuf[pos + 2] = (uint8) (ncyl >> 16); hbuf[pos + 3] = (uint8) (ncyl >> 8); hbuf[pos + 4] = (uint8) ncyl;
+                hbuf[pos + 5] = (uint8) heads; hbuf[pos + 20] = 0x15u; hbuf[pos + 21] = 0x18u;
+                }
+            pos += 24u;
+            }
+        if (page == 0x08u || page == 0x3Fu) {           /* Caching */
+            hbuf[pos + 0] = 0x08u; hbuf[pos + 1] = 0x0Au;
+            if (pc != 1u) hbuf[pos + 2] = 0x04u;        /* WCE=1 */
+            pos += 12u;
+            }
+        if (page == 0x0Au || page == 0x3Fu) {           /* Control Mode */
+            hbuf[pos + 0] = 0x0Au; hbuf[pos + 1] = 0x06u;
+            pos += 8u;
             }
         if (m10) { hbuf[0] = (uint8) (((pos - 2u) >> 8) & 0xFFu); hbuf[1] = (uint8) ((pos - 2u) & 0xFFu); }
         else     { hbuf[0] = (uint8) (pos - 1u); }

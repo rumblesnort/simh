@@ -362,7 +362,7 @@ switch (cdb[0]) {
                 uint32 bl = (((uint32) tbuf[hdr + 5]) << 16) |
                             (((uint32) tbuf[hdr + 6]) << 8) |
                             tbuf[hdr + 7];
-                if (bl != 0 && bl <= 262144u) tz_fixed_blk = bl;
+                if (bl <= 262144u) tz_fixed_blk = bl;
                 }
             if (m->compression && alen >= (hdr + bd_len + 4u) && (tbuf[hdr + bd_len] & 0x3Fu) == 0x0Fu)
                 tz_compress_en = (tbuf[hdr + bd_len + 2] & 0x80u) != 0;
@@ -404,25 +404,70 @@ switch (cdb[0]) {
         }
     case 0x08: {                                        /* READ(6) */
         t_bool fixed = (cdb[1] & 1u) != 0;
+        t_bool sili = (cdb[1] & 2u) != 0;
         uint32 len = (((uint32) cdb[2]) << 16) | (((uint32) cdb[3]) << 8) | cdb[4];
-        uint32 req_bytes = fixed? (len * tz_fixed_blk): len;
+        uint32 bsz = (tz_fixed_blk != 0u) ? tz_fixed_blk : 512u;
+        uint32 req_bytes = fixed ? (len * bsz) : len;
         t_mtrlnt bc = 0;
         t_stat st;
         if (req_bytes > sizeof (tbuf)) req_bytes = sizeof (tbuf);
-        st = sim_tape_rdrecf (u, tbuf, &bc, req_bytes);
+        st = sim_tape_rdrecf (u, tbuf, &bc, sizeof (tbuf));
         if (st == MTSE_OK) {
-            uint32 xfer = (bc < req_bytes)? bc: req_bytes;
+            uint32 xfer = (bc < req_bytes) ? bc : req_bytes;
             dma_xfer (iocb, tbuf, xfer, TRUE);
-            status_cb (handle, 0, 0, 0x0E00u, req_bytes - xfer);
+            if (bc == req_bytes) {
+                status_cb (handle, 0, 0, 0x0E00u, 0);
+                }
+            else if (bc < req_bytes) {
+                uint32 resid = req_bytes - bc;
+                if (sili) {
+                    status_cb (handle, 0, 0x0015u, 0x0E00u, resid); /* CS_DATA_UNDERRUN */
+                    }
+                else {
+                    uint32 info = fixed ? (resid / bsz) : resid;
+                    memset (sense_buf, 0, 18);
+                    sense_buf[0] = 0xF0; sense_buf[2] = 0x20; /* ILI, NO SENSE */
+                    sense_buf[3] = (uint8) ((info >> 24) & 0xFFu);
+                    sense_buf[4] = (uint8) ((info >> 16) & 0xFFu);
+                    sense_buf[5] = (uint8) ((info >> 8) & 0xFFu);
+                    sense_buf[6] = (uint8) (info & 0xFFu);
+                    sense_buf[7] = 10;
+                    status_cb (handle, 0x02u, 0, 0x0E00u, resid);
+                    }
+                }
+            else {                                      /* bc > req_bytes: overlength */
+                int32 diff = fixed ? -((int32) ((bc - req_bytes) / bsz)) : -((int32) (bc - req_bytes));
+                uint32 info = (uint32) diff;
+                memset (sense_buf, 0, 18);
+                sense_buf[0] = 0xF0; sense_buf[2] = 0x20; /* ILI, NO SENSE */
+                sense_buf[3] = (uint8) ((info >> 24) & 0xFFu);
+                sense_buf[4] = (uint8) ((info >> 16) & 0xFFu);
+                sense_buf[5] = (uint8) ((info >> 8) & 0xFFu);
+                sense_buf[6] = (uint8) (info & 0xFFu);
+                sense_buf[7] = 10;
+                status_cb (handle, 0x02u, 0, 0x0E00u, 0);
+                }
             }
         else if (st == MTSE_TMK) {
+            uint32 info = fixed ? len : req_bytes;
             memset (sense_buf, 0, 18);
-            sense_buf[0] = 0xF0; sense_buf[2] = 0x80; sense_buf[7] = 10; /* Filemark */
+            sense_buf[0] = 0xF0; sense_buf[2] = 0x80;   /* Filemark */
+            sense_buf[3] = (uint8) ((info >> 24) & 0xFFu);
+            sense_buf[4] = (uint8) ((info >> 16) & 0xFFu);
+            sense_buf[5] = (uint8) ((info >> 8) & 0xFFu);
+            sense_buf[6] = (uint8) (info & 0xFFu);
+            sense_buf[7] = 10;
             status_cb (handle, 0x02u, 0, 0x0E00u, req_bytes);
             }
         else {
+            uint32 info = fixed ? len : req_bytes;
             memset (sense_buf, 0, 18);
-            sense_buf[0] = 0xF0; sense_buf[2] = 0x08; sense_buf[7] = 10; /* Blank Check / EOM */
+            sense_buf[0] = 0xF0; sense_buf[2] = 0x08;   /* Blank Check / EOM */
+            sense_buf[3] = (uint8) ((info >> 24) & 0xFFu);
+            sense_buf[4] = (uint8) ((info >> 16) & 0xFFu);
+            sense_buf[5] = (uint8) ((info >> 8) & 0xFFu);
+            sense_buf[6] = (uint8) (info & 0xFFu);
+            sense_buf[7] = 10;
             status_cb (handle, 0x02u, 0, 0x0E00u, req_bytes);
             }
         break;
@@ -430,7 +475,8 @@ switch (cdb[0]) {
     case 0x0A: {                                        /* WRITE(6) */
         t_bool fixed = (cdb[1] & 1u) != 0;
         uint32 len = (((uint32) cdb[2]) << 16) | (((uint32) cdb[3]) << 8) | cdb[4];
-        uint32 req_bytes = fixed? (len * tz_fixed_blk): len;
+        uint32 bsz = (tz_fixed_blk != 0u) ? tz_fixed_blk : 512u;
+        uint32 req_bytes = fixed ? (len * bsz) : len;
         if (sim_tape_wrp (u)) {
             memset (sense_buf, 0, 18);
             sense_buf[0] = 0x70; sense_buf[2] = 0x07; sense_buf[7] = 10; sense_buf[12] = 0x27;
@@ -581,8 +627,24 @@ static struct {
     uint8 res_pos;
     uint8 cyl;
     uint8 st0;
+    uint8 specify[2];
+    uint8 config[2];
+    uint8 perp;
+    uint8 locked;
+    uint8 dsr;
+    uint8 ccr;
+    uint8 reset_irqs;
     t_bool irq;
     } fdc;
+
+#define FD_DBG_IO   0x01u
+#define FD_DBG_CMD  0x02u
+
+static DEBTAB fd_debug[] = {
+    { "IO",  FD_DBG_IO,  "FDC register reads/writes" },
+    { "CMD", FD_DBG_CMD, "FDC commands" },
+    { NULL, 0, NULL }
+    };
 
 static UNIT fd_units[1] = {
     { UDATA (NULL, UNIT_FIX + UNIT_ATTABLE + UNIT_ROABLE, 1474560) }
@@ -594,6 +656,8 @@ static t_stat fd_reset (DEVICE *dptr)
 memset (&fdc, 0, sizeof (fdc));
 fdc.msr = 0x80u;                                        /* RQM = 1 */
 fdc.dor = 0x0Cu;
+fdc.specify[0] = 0xAFu;
+fdc.specify[1] = 0x02u;
 isa_set_irq_ext (6u, FALSE);
 return SCPE_OK;
 }
@@ -641,8 +705,8 @@ DEVICE fd_dev = {
     1, 16, 24, 1, 16, 8,
     NULL, NULL, &fd_reset,
     NULL, &fd_attach, &fd_detach,
-    NULL, DEV_DISABLE | DEV_DISK | DEV_DIS,             /* Disabled until SET FD ENABLE or ATTACH FD0 */
-    0, NULL, NULL, NULL, NULL, &sim_disk_attach_help, NULL, &fd_description
+    NULL, DEV_DISABLE | DEV_DISK | DEV_DIS | DEV_DEBUG, /* Disabled until SET FD ENABLE or ATTACH FD0 */
+    0, fd_debug, NULL, NULL, NULL, &sim_disk_attach_help, NULL, &fd_description
     };
 
 static void fdc_exec (void)
@@ -654,12 +718,22 @@ fdc.res_pos = 0;
 
 switch (op) {
     case 0x03u:                                         /* SPECIFY */
+        fdc.specify[0] = fdc.cmd[1];
+        fdc.specify[1] = fdc.cmd[2];
+        fdc.msr = 0x80u;
+        return;
     case 0x12u:                                         /* PERPENDICULAR MODE */
+        fdc.perp = fdc.cmd[1] & 0x7Fu;
+        fdc.msr = 0x80u;
+        return;
     case 0x13u:                                         /* CONFIGURE */
+        fdc.config[0] = fdc.cmd[2];
+        fdc.config[1] = fdc.cmd[3];
         fdc.msr = 0x80u;
         return;
     case 0x14u:                                         /* LOCK / UNLOCK */
-        fdc.res[0] = (fdc.cmd[0] & 0x80u)? 0x10u: 0x00u;
+        fdc.locked = (fdc.cmd[0] & 0x80u)? 1u: 0u;
+        fdc.res[0] = fdc.locked? 0x10u: 0x00u;
         fdc.res_len = 1u;
         fdc.msr = 0xD0u;
         return;
@@ -678,15 +752,36 @@ switch (op) {
         if (fdc.dor & 0x08u) { fdc.irq = TRUE; isa_set_irq_ext (6u, TRUE); }
         return;
     case 0x08u:                                         /* SENSE INTERRUPT */
-        fdc.res[0] = fdc.st0;
-        fdc.res[1] = fdc.cyl;
-        fdc.res_len = 2u;
+        if (fdc.reset_irqs > 0u) {
+            fdc.res[0] = (uint8) (0xC0u | (4u - fdc.reset_irqs));
+            fdc.reset_irqs--;
+            fdc.res[1] = fdc.cyl;
+            fdc.res_len = 2u;
+            }
+        else if (fdc.st0 != 0u) {
+            fdc.res[0] = fdc.st0;
+            fdc.res[1] = fdc.cyl;
+            fdc.res_len = 2u;
+            fdc.st0 = 0u;
+            }
+        else {
+            fdc.res[0] = 0x80u;
+            fdc.res_len = 1u;
+            }
         fdc.msr = 0xD0u;
         fdc.irq = FALSE;
         isa_set_irq_ext (6u, FALSE);
         return;
-    case 0x0Fu:                                         /* SEEK */
-        fdc.cyl = fdc.cmd[2];
+    case 0x0Fu:                                         /* SEEK / RELATIVE SEEK */
+        if (fdc.cmd[0] & 0x80u) {
+            int32 nc = (int32) fdc.cyl + ((fdc.cmd[0] & 0x40u)? (int32) fdc.cmd[2]: -((int32) fdc.cmd[2]));
+            if (nc < 0) nc = 0;
+            if (nc > 79) nc = 79;
+            fdc.cyl = (uint8) nc;
+            }
+        else {
+            fdc.cyl = fdc.cmd[2];
+            }
         fdc.st0 = ((fdc.cmd[1] & 3u) != 0 || !(u->flags & UNIT_ATT))
                   ? (0x48u | (fdc.cmd[1] & 3u)) : (0x20u | (fdc.cmd[1] & 3u));
         fdc.msr = 0x80u;
@@ -708,11 +803,26 @@ switch (op) {
     case 0x06u:                                         /* READ DATA */
     case 0x05u: {                                       /* WRITE DATA */
         uint8 c = fdc.cmd[2], h = fdc.cmd[3], r = fdc.cmd[4];
+        uint8 eot = (fdc.cmd[6] > 0u) ? fdc.cmd[6] : 18u;
         uint32 lba = ((uint32) c * 2u + h) * 18u + (r > 0? (r - 1u): 0u);
         uint32 len = (uint32) (dma8237.count[2] + 1u);
         uint32 pa = dma8237_ch_addr (2u);
-        uint8 sec[8192];
+        uint8 sec[18432];
+        uint32 nsec = (len + 511u) / 512u;
+        uint32 end_r = (uint32) r + nsec;
+        uint8 end_h = h, end_c = c;
         if (len > sizeof (sec)) len = sizeof (sec);
+        while (end_r > eot) {
+            end_r -= eot;
+            if (fdc.cmd[0] & 0x80u) {
+                end_h ^= 1u;
+                if (end_h == 0u)
+                    end_c++;
+                }
+            else {
+                end_c++;
+                }
+            }
         if ((fdc.cmd[1] & 3u) == 0 && (u->flags & UNIT_ATT)) {
             if (op == 0x06u) {
                 uint32 rd = 0;
@@ -740,15 +850,22 @@ switch (op) {
             fdc.res[1] = 0x05u;                         /* No Data + Missing Address Mark */
             }
         fdc.res[0] = fdc.st0; fdc.res[2] = 0;
-        fdc.res[3] = c; fdc.res[4] = h; fdc.res[5] = (uint8) (r + 1u); fdc.res[6] = 2;
+        fdc.res[3] = end_c; fdc.res[4] = end_h; fdc.res[5] = (uint8) end_r; fdc.res[6] = 2;
         fdc.res_len = 7u;
         fdc.msr = 0xD0u;
         if (fdc.dor & 0x08u) { fdc.irq = TRUE; isa_set_irq_ext (6u, TRUE); }
         return;
         }
-    case 0x0Eu:                                         /* DUMPREG */
-        fdc.res[0] = 0x80u;
-        fdc.res_len = 1u;
+    case 0x0Eu:                                         /* DUMPREG (10 bytes) */
+        fdc.res[0] = fdc.cyl;
+        fdc.res[1] = 0u; fdc.res[2] = 0u; fdc.res[3] = 0u;
+        fdc.res[4] = fdc.specify[0];
+        fdc.res[5] = fdc.specify[1];
+        fdc.res[6] = 18u;
+        fdc.res[7] = (uint8) ((fdc.locked << 7) | (fdc.perp & 0x3Fu));
+        fdc.res[8] = fdc.config[0];
+        fdc.res[9] = fdc.config[1];
+        fdc.res_len = 10u;
         fdc.msr = 0xD0u;
         return;
     case 0x10u:                                         /* VERSION */
@@ -774,12 +891,16 @@ if (p < 0x3F0u || p > 0x3F7u || p == 0x3F6u)
 if ((fd_dev.flags & DEV_DIS) || (fd_units[0].flags & UNIT_DIS))
     return 0xFFFFFFFFu;
 *hit = TRUE;
-if (p == 0x3F0u) return fdc.irq? 0x80u: 0x00u;           /* SRA: bit 7 = INT_PENDING */
+if (p == 0x3F0u) return (fdc.irq? 0x80u: 0x00u) | ((fdc.cyl == 0u)? 0x10u: 0x00u); /* SRA */
 if (p == 0x3F1u) return 0x00u;                          /* SRB */
 if (p == 0x3F2u) return fdc.dor;
 if (p == 0x3F4u) return fdc.msr;
 if (p == 0x3F5u) {
     uint8 v = (fdc.res_pos < fdc.res_len)? fdc.res[fdc.res_pos++]: 0x00u;
+    if (fdc.irq) {
+        fdc.irq = FALSE;
+        isa_set_irq_ext (6u, FALSE);
+        }
     if (fdc.res_pos >= fdc.res_len)
         fdc.msr = 0x80u;
     return v;
@@ -802,11 +923,44 @@ if ((fd_dev.flags & DEV_DIS) || (fd_units[0].flags & UNIT_DIS))
 if (p == 0x3F2u) {
     uint8 prev = fdc.dor;
     fdc.dor = b;
+    if ((b & 4u) == 0u) {
+        fdc.cmd_len = 0;
+        fdc.res_len = 0;
+        fdc.res_pos = 0;
+        fdc.msr = 0x00u;
+        fdc.irq = FALSE;
+        isa_set_irq_ext (6u, FALSE);
+        return;
+        }
+    if ((b & 8u) == 0u) {
+        isa_set_irq_ext (6u, FALSE);
+        }
     if (!(prev & 4u) && (b & 4u)) {
+        fdc.cmd_len = 0;
+        fdc.res_len = 0;
+        fdc.res_pos = 0;
         fdc.msr = 0x80u;
         fdc.st0 = 0xC0u;
+        fdc.reset_irqs = 4u;
         if (b & 8u) { fdc.irq = TRUE; isa_set_irq_ext (6u, TRUE); }
         }
+    return;
+    }
+if (p == 0x3F4u) {                                      /* DSR */
+    fdc.dsr = b & 0x7Fu;
+    if (b & 0x80u) {                                    /* DSR_SW_RESET */
+        fdc.cmd_len = 0;
+        fdc.res_len = 0;
+        fdc.res_pos = 0;
+        fdc.msr = 0x80u;
+        fdc.st0 = 0xC0u;
+        fdc.reset_irqs = 4u;
+        if (fdc.dor & 8u) { fdc.irq = TRUE; isa_set_irq_ext (6u, TRUE); }
+        }
+    return;
+    }
+if (p == 0x3F7u) {                                      /* CCR */
+    fdc.ccr = b & 0x03u;
     return;
     }
 if (p == 0x3F5u) {
@@ -822,7 +976,12 @@ if (p == 0x3F5u) {
         fdc.cmd[fdc.cmd_len++] = b;
     if (fdc.cmd_len >= fdc.cmd_need) {
         fdc.cmd_len = 0;
+        sim_debug (FD_DBG_CMD, &fd_dev, "cmd op=0x%02X c=%u h=%u r=%u\n",
+                   fdc.cmd[0], fdc.cmd[2], fdc.cmd[3], fdc.cmd[4]);
         fdc_exec ();
+        }
+    else {
+        fdc.msr = 0x90u;                                /* MSR_RQM | MSR_CMD_BSY */
         }
     }
 }

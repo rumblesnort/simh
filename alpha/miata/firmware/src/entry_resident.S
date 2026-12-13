@@ -229,11 +229,19 @@ srm_pci_init:
     LDL     r2, 0x00(r1)
     ADDL    r2, 1, r3                   ; Check if populated (!= 0xFFFFFFFF)
     BEQ     r3, 25f
-    LI      r2, 0x8E01                  ; BAR4 = Bus Master I/O 0x8E00
+    LI      r2, 0x8E11                  ; BAR0 = Primary CMD I/O 0x8E10 (8B)
+    STL     r2, 0x10(r1)
+    LI      r2, 0x8E21                  ; BAR1 = Primary CTL I/O 0x8E20 (4B)
+    STL     r2, 0x14(r1)
+    LI      r2, 0x8E31                  ; BAR2 = Secondary CMD I/O 0x8E30 (8B)
+    STL     r2, 0x18(r1)
+    LI      r2, 0x8E41                  ; BAR3 = Secondary CTL I/O 0x8E40 (4B)
+    STL     r2, 0x1C(r1)
+    LI      r2, 0x8E01                  ; BAR4 = Bus Master I/O 0x8E00 (16B)
     STL     r2, 0x20(r1)
     MOV     0x05, r2                    ; Command: IO + BusMaster
     STW     r2, 0x04(r1)
-    MOV     15, r2                      ; Pyxis IRQ bit 23 -> SRM dec 550 irq 15
+    MOV     6, r2                       ; Pyxis IRQ bit 14 (and 15 for ch1) -> SRM irq 6 (14 - 8)
     STB     r2, 0x3C(r1)
 25:
     ; 5. Optional PCI Graphics Adapter (Bus 1, Slot 12, Func 0, if enabled)
@@ -474,7 +482,9 @@ srm_build_hwrpb:
 
     ; --- CTB at 0x2480 (Format 4 WorkStation/Serial CTB; [AARM3] Ch. 26, Sec. 26.1.3) ---
     ; +0x00 ctb_type=4, +0x08 ctb_unit=0, +0x10 rsvd=0, +0x18 dd_len=224,
-    ; +0x20..+0x30 csr/tvec/rvec=0, +0x38 ctb_term_type=2 (CTB_PRINTERPORT COM1),
+    ; +0x20 ctb_ipl=21 (0x15, Pyxis IRQ_H<1> for COM1 IRQ 4),
+    ; +0x28 ctb_tintr_vec=0x840, +0x30 ctb_rintr_vec=0x840,
+    ; +0x38 ctb_term_type=2 (CTB_PRINTERPORT COM1),
     ; +0x40 ctb_turboslot=0, +0x48 ctb_lines=24, +0x50 ctb_cols=80
     LI      r3, HWRPB_PA + 0x0480
     MOV     4, r2
@@ -483,9 +493,11 @@ srm_build_hwrpb:
     HW_ST/VQ r31, 0x010(r3)             ; ctb_reserved = 0
     LI      r2, 224
     HW_ST/VQ r2, 0x018(r3)              ; ctb_len = 224 (256 - 32)
-    HW_ST/VQ r31, 0x020(r3)             ; ctb_csr = 0
-    HW_ST/VQ r31, 0x028(r3)             ; ctb_tvec = 0
-    HW_ST/VQ r31, 0x030(r3)             ; ctb_rvec = 0
+    LI      r2, 21                      ; Pyxis IRQ_H<1> device IPL (0x15)
+    HW_ST/VQ r2, 0x020(r3)              ; ctb_ipl = 21
+    LI      r2, 0x840
+    HW_ST/VQ r2, 0x028(r3)              ; ctb_tintr_vec = 0x840
+    HW_ST/VQ r2, 0x030(r3)              ; ctb_rintr_vec = 0x840
     MOV     2, r2
     HW_ST/VQ r2, 0x038(r3)              ; ctb_term_type = 2 (CTB_PRINTERPORT serial)
     HW_ST/VQ r31, 0x040(r3)             ; ctb_turboslot = 0 (ISA COM1)
@@ -599,18 +611,18 @@ srm_build_hwrpb:
     BNE     r6, 6b
 
     ; --- ISACFG Table at 0x2A00 (HWRPB_CONFIG_OFF = HWRPB_PA + 0x0A00 = 0x2A00) ---
-    ; Header (0x20 bytes): +0x10 = num_entries (3)
+    ; Header (0x20 bytes): +0x10 = num_entries (4)
     ; Each entry is 0xC8 bytes: +0x00=entry_type(1), +0x08=slot, +0x10=dev(0),
     ; +0x20..0x48=iobase[0..5], +0x50..0x88=mem/rom, +0x90=enable(1),
     ; +0x98..0xA4=dmachan[0..3], +0xA8..0xB4=irq[0..3], +0xB8=handle
     LI      r3, HWRPB_PA + 0x0A00
     MOV     3, r2
-    HW_ST/V r2, 0x010(r3)              ; num_entries = 3
+    HW_ST/V r2, 0x010(r3)              ; num_entries = 3 (4 if FDC present)
     LI      r5, 0x8000000000000000      ; ISA_NOT_USED (64-bit)
     LI      r6, 0x80000000              ; ISA_NOT_USED (32-bit)
     ADDQ    r3, 0x020, r4
-    ; Pre-fill all 3 entries' unused resource slots (+0x28..+0x88 = r5, +0x98..+0xB4 = r6)
-    MOV     3, r7
+    ; Pre-fill all 4 entries' unused resource slots (+0x28..+0x88 = r5, +0x98..+0xB4 = r6)
+    MOV     4, r7
 7:
     MOV     13, r8
     ADDQ    r4, 0x028, r9
@@ -667,6 +679,29 @@ srm_build_hwrpb:
     HW_ST/V r2, 0x0A8(r4)
     LI      r2, 0x000000003154504C      ; "LPT1\0"
     HW_ST/VQ r2, 0x0B8(r4)
+    ; Entry 3: FLOPPY (slot 3, iobase[0]=0x3F0, dmachan[0]=2, irq[0]=6) — only if FDC MSR != 0xFF
+    LI      r8, 0xFFFFFC0000000000 | PYXIS_BWX_IO_BASE + 0x3F4
+    LDBU    r9, 0(r8)
+    CMPEQ   r9, 0xFF, r9
+    BNE     r9, _isacfg_no_fd
+    MOV     4, r2
+    HW_ST/V r2, 0x010(r3)              ; num_entries = 4
+    ADDQ    r4, 0x0C8, r4
+    MOV     1, r2
+    HW_ST/V r2, 0x000(r4)
+    MOV     3, r2
+    HW_ST/V r2, 0x008(r4)
+    MOV     1, r2
+    HW_ST/V r2, 0x090(r4)
+    LI      r2, 0x3F0
+    HW_ST/VQ r2, 0x020(r4)
+    MOV     2, r2
+    HW_ST/V r2, 0x098(r4)
+    MOV     6, r2
+    HW_ST/V r2, 0x0A8(r4)
+    LI      r2, 0x00005950504F4C46      ; "FLOPPY\0\0"
+    HW_ST/VQ r2, 0x0B8(r4)
+_isacfg_no_fd:
 
     ; --- HWRPB Header Checksum ---
     MOV     r1, r4
