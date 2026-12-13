@@ -107,7 +107,9 @@ kz_cfg[0x06] = 0x00u; kz_cfg[0x07] = 0x02u;
 kz_cfg[0x08] = 0x02u;                                   /* Revision */
 kz_cfg[0x09] = 0x00u; kz_cfg[0x0A] = 0x04u; kz_cfg[0x0B] = 0x01u; /* Class 010400 RAID */
 kz_cfg[0x0C] = 0x08u; kz_cfg[0x0D] = 0x20u;
-kz_cfg[0x14] = 0x01u;                                   /* BAR1 I/O indicator */
+/* OS QUIRK (Linux myrb / NetBSD mlx): real DAC960PD/KZPAC-CB uses BAR0=I/O and BAR1=MMIO; both drivers fail probe if BAR0 is Memory. */
+kz_cfg[0x10] = 0x01u;                                   /* BAR0 I/O indicator */
+kz_cfg[0x14] = 0x00u;                                   /* BAR1 MMIO indicator */
 kz_cfg[0x2C] = 0x11u; kz_cfg[0x2D] = 0x10u;             /* DEC KZPAC subsystem vendor */
 kz_cfg[0x2E] = 0x15u; kz_cfg[0x2F] = 0x00u;             /* KZPAC-CB */
 kz_cfg[0x3D] = 0x01u;                                   /* INTA# */
@@ -259,6 +261,47 @@ switch (op) {
     case 0x04u:                                         /* DCDB pass-through */
         stat = 0x000Eu;                                 /* Selection timeout on unused targets */
         break;
+    /* OS QUIRK (Linux myrb / NetBSD mlx): v3+ drivers issue Type 5 32-bit LBA R/W (0x36/0xB6/0x37/0xB7), ENQUIRY2 (0x1C), GET_DEVICE_STATE (0x50), and READ_CONFIG2 (0x3D). */
+    case 0x36u:                                         /* READ (Type 5, 32-bit LBA) */
+    case 0xB6u:                                         /* READ_SG (Type 5, 32-bit LBA) */
+    case 0x37u:                                         /* WRITE (Type 5, 32-bit LBA) */
+    case 0xB7u: {                                       /* WRITE_SG (Type 5, 32-bit LBA) */
+        t_bool is_wr = (op == 0x37u || op == 0xB7u);
+        uint32 sg_cnt = (op == 0xB6u || op == 0xB7u)? kz_mbox[12]: 0u;
+        uint16 w23 = ((uint16) kz_mbox[2]) | (((uint16) kz_mbox[3]) << 8);
+        uint32 nsec = (uint32) (w23 & 0x07FFu);
+        uint32 ld = (uint32) ((w23 >> 11) & 0x1Fu);
+        uint32 lba = ((uint32) kz_mbox[4]) | (((uint32) kz_mbox[5]) << 8) |
+                     (((uint32) kz_mbox[6]) << 16) | (((uint32) kz_mbox[7]) << 24);
+        if (nsec == 0) nsec = 0x0800u;
+        stat = kz_do_rw (ld, lba, nsec, dma_pa, sg_cnt, is_wr);
+        break;
+        }
+    case 0x1Cu: {                                       /* MYRB_CMD_ENQUIRY2 */
+        uint32 dram_sz = 8u * 1024u * 1024u;
+        buf[0] = (kz_model == KZ_MODEL_PU)? 0x02u: 0x01u; /* hw_id */
+        buf[4] = (kz_model == KZ_MODEL_PU)? 4u: 3u;     /* fw_id major */
+        buf[5] = (kz_model == KZ_MODEL_PU)? 6u: 51u;    /* fw_id minor */
+        buf[6] = 0u; buf[7] = 'A';
+        buf[24] = (uint8) (dram_sz & 0xFFu);
+        buf[25] = (uint8) ((dram_sz >> 8) & 0xFFu);
+        buf[26] = (uint8) ((dram_sz >> 16) & 0xFFu);
+        buf[27] = (uint8) ((dram_sz >> 24) & 0xFFu);
+        buf[56] = KZ_NUM_CHANNELS;
+        buf[57] = 16u;                                  /* max_targets */
+        buf[58] = 64u;                                  /* max_tags */
+        buf[59] = KZ_MAX_LDEVS;
+        buf[60] = 8u;                                   /* max_arms */
+        buf[61] = 4u;                                   /* max_spans */
+        buf[62] = 33u; buf[63] = 0u;                    /* max_sge */
+        buf[64] = 64u; buf[65] = 0u;                    /* max_drv_cmds */
+        buf[66] = 64u; buf[67] = 0u;                    /* max_io_desc */
+        buf[68] = 0x00u; buf[69] = 0x01u;               /* max_sectors = 256 (128KB) */
+        buf[116] = 0x00u; buf[117] = 0x02u;             /* block_size = 512 */
+        cia_dma_wr (dma_pa, buf, 128u);
+        stat = 0x0000u;
+        break;
+        }
     case 0x05u:                                         /* ENQUIRY */
     case 0x53u: {                                       /* ENQUIRY2 */
         uint32 i, nld = 0;
@@ -275,12 +318,6 @@ switch (op) {
         buf[40] = (kz_model == KZ_MODEL_PU)? 6u: 51u;   /* Firmware minor */
         buf[41] = (kz_model == KZ_MODEL_PU)? 4u: 3u;    /* Firmware major */
         buf[46] = 64u;                                  /* max_commands */
-        if (op == 0x53u) {                              /* ENQUIRY2 extensions */
-            buf[100] = KZ_NUM_CHANNELS;                 /* 3 SCSI channels */
-            buf[101] = 16u;                             /* Max targets */
-            buf[102] = 64u;                             /* Max tags */
-            buf[108] = 0x00u; buf[109] = 0x80u;         /* 8MB controller DRAM */
-            }
         cia_dma_wr (dma_pa, buf, (op == 0x53u)? 132u: 100u);
         stat = 0x0000u;
         break;
@@ -314,11 +351,13 @@ switch (op) {
         stat = 0x0105u;                                 /* No rebuild active */
         break;
     case 0x14u:                                         /* GET_DEVICE_STATE */
+    case 0x50u:                                         /* GET_DEVICE_STATE (new) */
         buf[0] = 0x00u;                                 /* Absent physical target unless array */
         cia_dma_wr (dma_pa, buf, 12u);
         stat = 0x0000u;
         break;
     case 0x3Cu:                                         /* CONFIG2 */
+    case 0x3Du:                                         /* READ_CONFIG2 */
         buf[0] = 0x01u;
         buf[1] = KZ_NUM_CHANNELS;
         cia_dma_wr (dma_pa, buf, 64u);
@@ -443,12 +482,12 @@ if (!kz_is_enabled () || bus != 1 || slot != 9 || func != 0)
 {
     uint32 r = reg & 0xFFu;
     if (r == 0x10u && lnt == L_LONG) {
-        uint32 b = (val == 0xFFFFFFFFu)? 0xFFFFF000u: (val & ~0xFFFu);
+        uint32 b = (val == 0xFFFFFFFFu || val == 0xFFFFFFFEu)? 0xFFFFFF81u: ((val & ~0x7Fu) | 1u);
         kz_write_bar (0x10u, b);
         return;
         }
     if (r == 0x14u && lnt == L_LONG) {
-        uint32 b = (val == 0xFFFFFFFFu || val == 0xFFFFFFFEu)? 0xFFFFFF81u: ((val & ~0x7Fu) | 1u);
+        uint32 b = (val == 0xFFFFFFFFu)? 0xFFFFF000u: (val & ~0xFFFu);
         kz_write_bar (0x14u, b);
         return;
         }
@@ -515,11 +554,11 @@ for (i = 0; i < n; i++) {
 
 uint32 kz_pci_io_rd (uint32 port, uint32 lnt, t_bool *hit)
 {
-uint32 bar1 = kz_read_bar (0x14u) & 0xFF80u;
+uint32 bar0 = kz_read_bar (0x10u) & 0xFF80u;
 *hit = FALSE;
-if (!kz_is_enabled () || !(kz_cfg[0x04] & 1u) || bar1 == 0)
+if (!kz_is_enabled () || !(kz_cfg[0x04] & 1u) || bar0 == 0)
     return 0xFFFFFFFFu;
-if ((port & 0xFF80u) != bar1)
+if ((port & 0xFF80u) != bar0)
     return 0xFFFFFFFFu;
 *hit = TRUE;
 return kz_reg_rd (port & 0x7Fu, lnt);
@@ -527,11 +566,11 @@ return kz_reg_rd (port & 0x7Fu, lnt);
 
 void kz_pci_io_wr (uint32 port, uint32 val, uint32 lnt, t_bool *hit)
 {
-uint32 bar1 = kz_read_bar (0x14u) & 0xFF80u;
+uint32 bar0 = kz_read_bar (0x10u) & 0xFF80u;
 *hit = FALSE;
-if (!kz_is_enabled () || !(kz_cfg[0x04] & 1u) || bar1 == 0)
+if (!kz_is_enabled () || !(kz_cfg[0x04] & 1u) || bar0 == 0)
     return;
-if ((port & 0xFF80u) != bar1)
+if ((port & 0xFF80u) != bar0)
     return;
 *hit = TRUE;
 kz_reg_wr (port & 0x7Fu, val, lnt);
@@ -539,11 +578,11 @@ kz_reg_wr (port & 0x7Fu, val, lnt);
 
 uint32 kz_pci_mem_rd (uint32 addr, uint32 lnt, t_bool *hit)
 {
-uint32 bar0 = kz_read_bar (0x10u) & ~0xFFFu;
+uint32 bar1 = kz_read_bar (0x14u) & ~0xFFFu;
 *hit = FALSE;
-if (!kz_is_enabled () || !(kz_cfg[0x04] & 2u) || bar0 == 0)
+if (!kz_is_enabled () || !(kz_cfg[0x04] & 2u) || bar1 == 0)
     return 0xFFFFFFFFu;
-if ((addr & ~0xFFFu) != bar0)
+if ((addr & ~0xFFFu) != bar1)
     return 0xFFFFFFFFu;
 *hit = TRUE;
 return kz_reg_rd (addr & 0x7Fu, lnt);
@@ -551,11 +590,11 @@ return kz_reg_rd (addr & 0x7Fu, lnt);
 
 void kz_pci_mem_wr (uint32 addr, uint32 val, uint32 lnt, t_bool *hit)
 {
-uint32 bar0 = kz_read_bar (0x10u) & ~0xFFFu;
+uint32 bar1 = kz_read_bar (0x14u) & ~0xFFFu;
 *hit = FALSE;
-if (!kz_is_enabled () || !(kz_cfg[0x04] & 2u) || bar0 == 0)
+if (!kz_is_enabled () || !(kz_cfg[0x04] & 2u) || bar1 == 0)
     return;
-if ((addr & ~0xFFFu) != bar0)
+if ((addr & ~0xFFFu) != bar1)
     return;
 *hit = TRUE;
 kz_reg_wr (addr & 0x7Fu, val, lnt);

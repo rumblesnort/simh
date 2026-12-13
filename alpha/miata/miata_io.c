@@ -705,6 +705,7 @@ static uint8 uart_rd (uint32 idx, uint32 off);
 static void uart_wr (uint32 idx, uint32 off, uint8 val);
 static uint32 isp_reg_rd (uint32 off, uint32 lnt);
 static void isp_reg_wr (uint32 off, uint32 val, uint32 lnt);
+static void isp_eval_irq (void);
 
 static uint32 isp_bar0 (void)
 {
@@ -843,6 +844,8 @@ if ((bus == 1) && (slot == 8) && (func == 0)) {
         return;
         }
     alpha_pci_cfg_wr_bytes (isp_cfg, r, val, lnt, 0x30u, 0x33u);
+    /* OS QUIRK (Linux miata_fixup): overwrites PCI Interrupt Line (0x3C) during enumeration; re-evaluate IRQ routing immediately. */
+    if (r == 0x3Cu) isp_eval_irq ();
     return;
     }
 
@@ -4506,7 +4509,8 @@ static uint32 isp_dma_xfer (const uint8 *iocb, uint8 *buf, uint32 len, t_bool to
 uint32 seg_cnt = ((uint32) iocb[18]) | (((uint32) iocb[19]) << 8);
 uint32 pos = 0, s = 0, seg_done = 0;
 t_bool is_a64 = (iocb[0] == 0x09);
-uint32 seg_off = 32u;
+/* OS QUIRK (Linux qla1280): 64-bit Alpha uses COMMAND_A64_TYPE (0x09) IOCBs whose 12-byte 64-bit data segments start at offset 40 (vs 32). */
+uint32 seg_off = is_a64? 40u: 32u;
 uint32 seg_sz  = is_a64? 12u: 8u;
 uint8 cur[64];
 
@@ -5020,12 +5024,14 @@ switch (cmd) {
         isp_mbox[1] = 2;                                /* Ready */
         break;
     case 0x0010:                                        /* INIT_REQUEST_QUEUE */
+    case 0x0052:                                        /* INIT_REQUEST_QUEUE_A64 (Linux qla1280 64-bit Alpha) */
         isp_req_len = isp_mbox[1];
         isp_req_addr = (((uint32) isp_mbox[2]) << 16) | isp_mbox[3];
         isp_req_in = isp_req_out = isp_mbox[4];
         isp_mbox[0] = 0x4000u;
         break;
     case 0x0011:                                        /* INIT_RESPONSE_QUEUE */
+    case 0x0053:                                        /* INIT_RESPONSE_QUEUE_A64 (Linux qla1280 64-bit Alpha) */
         isp_rsp_len = isp_mbox[1];
         isp_rsp_addr = (((uint32) isp_mbox[2]) << 16) | isp_mbox[3];
         isp_rsp_in = isp_rsp_out = isp_mbox[5];

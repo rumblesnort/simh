@@ -144,7 +144,9 @@ static TU_NIC tu_nics[TU_MAX_NICS];
 
 static const uint32 tu_pci_slot_map[TU_MAX_NICS][3] = {
     /* { bus, slot, default_pyxis_irq_bit } */
-    { 1u,  7u, 24u },                                   /* TU0: PCI1 slot 7 (behind 21152 bridge) */
+    /* OS QUIRK (Linux miata_map_irq / sys_miata.c): TU0 moved from PCI1 slot 7 (IRQ 24) to PCI0 slot 3 (IRQ 8 / SRM irq 0).
+       Linux hardcodes the onboard 21143 at 00:03.0 (IdSel 14) and misroutes PCI1 slot 7; DU, VMS, NetBSD, OpenBSD also expect 00:03.0. */
+    { 0u,  3u,  8u },                                   /* TU0: PCI0 slot 3 (real Miata onboard 21143, IdSel 14, Pyxis IRQ bit 8) */
     { 1u,  9u, 25u },                                   /* TU1: PCI1 slot 9 */
     { 1u, 10u, 26u },                                   /* TU2: PCI1 slot 10 */
     { 1u, 11u, 27u },                                   /* TU3: PCI1 slot 11 */
@@ -705,6 +707,8 @@ for (i = 0; i < TU_MAX_NICS; i++) {
             return;
             }
         alpha_pci_cfg_wr_bytes (nic->cfg, r, val, lnt, 0x30u, 0x33u);
+        /* OS QUIRK (Linux miata_fixup): overwrites PCI Interrupt Line (0x3C) during enumeration; re-evaluate IRQ routing immediately. */
+        if (r == 0x3Cu) tu_eval_irq (nic);
         return;
         }
     }

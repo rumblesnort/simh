@@ -11,7 +11,7 @@ FW_ELF    := $(BUILD_DIR)/miata_fw.elf
 FW_LST    := $(BUILD_DIR)/miata_fw.lst
 FW_MAP    := $(BUILD_DIR)/miata_fw.map
 
-.PHONY: all clean test
+.PHONY: all clean test test-vga test-regress
 
 all: $(FW_BIN) $(FW_ELF)
 
@@ -26,6 +26,14 @@ $(FW_ELF): $(RES_BIN) src/miata_fw.S src/entry_srom.S include/*.inc $(PALCODE_DI
 
 test: all
 	$(PYTHON) tests/run_pal_tests.py --simh $(SIMH) --fw-bin $(FW_BIN) --fw-elf $(FW_ELF)
+	$(PYTHON) tests/test_miata_vga.py --simh $(SIMH) --fw-bin $(FW_BIN) --no-os
+
+test-vga: all
+	$(PYTHON) tests/test_miata_vga.py --simh $(SIMH) --fw-bin $(FW_BIN)
+
+test-regress: all
+	$(PYTHON) tests/run_pal_tests.py --simh $(SIMH) --fw-bin $(FW_BIN) --fw-elf $(FW_ELF)
+	$(PYTHON) tests/test_miata_vga.py --simh $(SIMH) --fw-bin $(FW_BIN)
 
 clean:
 	rm -rf $(BUILD_DIR) tests/build

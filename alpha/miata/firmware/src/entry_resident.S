@@ -196,28 +196,30 @@ srm_pci_init:
     MOV     12, r2                      ; INTENTIONAL QUIRK: Miata SRM shifted PCI IRQ (bit 20 - 8 = 12) for OSes
     STB     r2, 0x3C(r1)
 
-    ; 3. DEC 21143 Tulip NICs on Bus 1 (Slot 7 = TU0, plus optional Slots 9..11)
-    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_CFG1_BASE + (1 << 16) + (7 << 11)
+    ; 3. DEC 21143 Tulip NIC (TU0 on Bus 0, Slot 3 = real Miata onboard 21143, IdSel 14)
+    ; OS QUIRK (Linux miata_map_irq): moved from PCI1 slot 7 to 00:03.0 (Pyxis bit 8, outside 21152 bridge windows).
+    LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_CFG0_BASE + (3 << 11)
     LDL     r2, 0x00(r1)
     ADDL    r2, 1, r3                   ; Check if populated (!= 0xFFFFFFFF)
     BEQ     r3, 1f
-    LI      r2, 0x8001                  ; BAR0 = I/O 0x8000
+    LI      r2, 0x1001                  ; BAR0 = I/O 0x1000 (Bus 0, outside 21152 bridge window)
     STL     r2, 0x10(r1)
-    LI      r2, 0x04000000              ; BAR1 = Mem 0x04000000 (Sparse Mem0)
+    LI      r2, 0x01000000              ; BAR1 = Mem 0x01000000 (Sparse Mem0)
     STL     r2, 0x14(r1)
     MOV     0x07, r2
     STW     r2, 0x04(r1)
-    MOV     16, r2                      ; Pyxis IRQ bit 24 -> SRM dec 550 irq 16 (24 - 8)
+    MOV     0, r2                       ; Pyxis IRQ bit 8 -> SRM dec 550 irq 0 (8 - 8)
     STB     r2, 0x3C(r1)
 1:
     ; 4. Mylex DAC960 / DEC KZPAC-CB (Bus 1, Slot 9, Func 0, if enabled & not Tulip)
+    ; OS QUIRK (Linux myrb / NetBSD mlx): BAR0=I/O (0x8800), BAR1=Mem (0x04200000); swapped from Mem/IO so probe succeeds.
     LI      r1, 0xFFFFFC0000000000 | PYXIS_BWX_CFG1_BASE + (1 << 16) + (9 << 11)
     LDL     r2, 0x00(r1)
     ADDL    r2, 1, r3                   ; Check if populated (!= 0xFFFFFFFF)
     BEQ     r3, 2f
-    LI      r2, 0x04200000              ; BAR0 = Mem 0x04200000 (KZPAC doorbells, Sparse Mem0)
+    LI      r2, 0x8801                  ; BAR0 = I/O 0x8800 (DAC960PD/PU I/O space)
     STL     r2, 0x10(r1)
-    LI      r2, 0x8801                  ; BAR1 = I/O 0x8800
+    LI      r2, 0x04200000              ; BAR1 = Mem 0x04200000 (KZPAC doorbells, Sparse Mem0)
     STL     r2, 0x14(r1)
     MOV     0x07, r2
     STW     r2, 0x04(r1)
@@ -255,12 +257,13 @@ srm_pci_init:
     BIS     r5, 0x08, r5                ; Bridge Control bit 3 = VGA Enable
     STW     r5, 0x3E(r4)
     ; Probe BAR0 and BAR1 types (bit 0 = 1 -> I/O, 0 -> Memory)
-    LI      r2, 0x05000000              ; BAR0 = Mem 0x05000000 (Sparse Mem0)
+    ; OS QUIRK (OpenBSD 8.0 tga0): moved BAR0 to 0x06000000 (32MB-aligned); 0x05000000 masked down to 0x04000000..0x05FFFFFF and collided with ISP/KZ.
+    LI      r2, 0x06000000              ; BAR0 = Mem 0x06000000 (32MB-aligned, Sparse Mem0)
     STL     r2, 0x10(r1)
     LDL     r2, 0x14(r1)                ; Read BAR1 to check I/O vs Mem
     AND     r2, 1, r3
     BNE     r3, 31f
-    LI      r2, 0x06000000              ; BAR1 = Mem 0x06000000 (Millennium/4D40T, Sparse Mem0)
+    LI      r2, 0x05000000              ; BAR1 = Mem 0x05000000 (Millennium/4D40T, Sparse Mem0)
     BR      r31, 32f
 31:
     LI      r2, 0x8C01                  ; BAR1 = I/O 0x8C00 (Mach64 I/O)

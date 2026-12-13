@@ -374,7 +374,7 @@
 000000000001E368  _boot_parse_ws
 000000000001E448  _boot_skip_tok
 000000000001E4CC  _boot_try_cd
-000000000001DD00  _isacfg_no_fd
+000000000001DCF8  _isacfg_no_fd
 000000000001D328  _resident_srom_entry
 000000000001E61C  _srm_check_bb
 000000000001E758  _srm_console_trap_halt
@@ -459,8 +459,8 @@
 000000000001F510  srm_boot_blksz
 000000000001F518  srm_boot_flags
 000000000001F508  srm_boot_tgt
-000000000001D6CC  srm_build_boot_pt
-000000000001D828  srm_build_hwrpb
+000000000001D6C4  srm_build_boot_pt
+000000000001D820  srm_build_hwrpb
 0000000000027528  srm_cmd_buf
 000000000001E1AC  srm_console_main
 000000000001EDD8  srm_dec_divs
@@ -485,7 +485,7 @@
 000000000001F3F3  str_booting_cd
 000000000001F2F6  str_bs
 000000000001F2FA  str_crlf
-000000000001DD30  str_dsrdb_sysname
+000000000001DD28  str_dsrdb_sysname
 000000000001F39F  str_halted
 000000000001F31C  str_help
 000000000001F387  str_hwrpb_base
