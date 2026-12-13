@@ -53,6 +53,20 @@ static t_uint64 kn05_monotonic_ns(void)
 #endif
 }
 
+#if defined(MIPS_MACH_MAXINE)
+extern DEVICE xcfb_dev;
+extern uint32 maxine_xcfb_vram_read(uint32 off, uint32 width);
+extern void maxine_xcfb_vram_write(uint32 off, uint32 width, uint32 data);
+extern uint32 maxine_ims332_read(uint32 off);
+extern void maxine_ims332_write(uint32 off, uint32 data);
+extern uint32 maxine_dtop_read(uint32 off);
+extern void maxine_dtop_write(uint32 off, uint32 data);
+extern uint32 maxine_bba_read(uint32 off);
+extern void maxine_bba_write(uint32 off, uint32 data);
+extern uint32 maxine_fdc_read(uint32 off);
+extern void maxine_fdc_write(uint32 off, uint32 data);
+#endif
+
 extern UNIT cpu_unit;
 
 static uint8 *kn05_ram = NULL;
@@ -177,6 +191,18 @@ void ioasic_irq_clr(uint32 bit)
 {
     ioasic_intr &= ~bit;
     ioasic_update_irq();
+}
+
+void mips_tc_irq_set(uint32 slot)
+{
+    if (slot < 3u)
+        ioasic_irq_set(1u << (10u + slot));
+}
+
+void mips_tc_irq_clr(uint32 slot)
+{
+    if (slot < 3u)
+        ioasic_irq_clr(1u << (10u + slot));
 }
 
 static t_stat ioasic_reset(DEVICE *dptr)
@@ -466,6 +492,7 @@ static uint32 esar_read(uint32 offset)
 t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
 {
     ensure_ram();
+    pa &= 0x1FFFFFFFULL;
     if (pa < kn05_ram_size) {
         t_uint64 v = 0;
         memcpy(&v, kn05_ram + pa, width);
@@ -473,6 +500,12 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
         return TRUE;
     }
     if (pa < KN05_PHYS_TC0) {
+#if defined(MIPS_MACH_MAXINE)
+        if (pa >= 0x0A000000ULL && pa < 0x0A100000ULL && !(xcfb_dev.flags & DEV_DIS)) {
+            *val = maxine_xcfb_vram_read((uint32)(pa - 0x0A000000ULL), width);
+            return TRUE;
+        }
+#endif
 #if defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
         if (pa >= 0x0C000000ULL && pa < 0x10000000ULL) {
 #if defined(MIPS_MACH_MAXINE)
@@ -499,7 +532,7 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
 
     if (pa >= KN05_PHYS_TC0 && pa < KN05_PHYS_TC1) {
         uint32 v = 0;
-        if (mips_tc_read(0, (uint32)(pa - KN05_PHYS_TC0), &v)) {
+        if (mips_tc_read(0, (uint32)(pa - KN05_PHYS_TC0), width, &v)) {
             *val = v;
             return TRUE;
         }
@@ -507,7 +540,7 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
     }
     if (pa >= KN05_PHYS_TC1 && pa < KN05_PHYS_TC2) {
         uint32 v = 0;
-        if (mips_tc_read(1, (uint32)(pa - KN05_PHYS_TC1), &v)) {
+        if (mips_tc_read(1, (uint32)(pa - KN05_PHYS_TC1), width, &v)) {
             *val = v;
             return TRUE;
         }
@@ -515,7 +548,7 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
     }
     if (pa >= KN05_PHYS_TC2 && pa < KN05_PHYS_IOASIC) {
         uint32 v = 0;
-        if (mips_tc_read(2, (uint32)(pa - KN05_PHYS_TC2), &v)) {
+        if (mips_tc_read(2, (uint32)(pa - KN05_PHYS_TC2), width, &v)) {
             *val = v;
             return TRUE;
         }
@@ -546,8 +579,20 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
         return TRUE;
     }
 #if defined(MIPS_MACH_MAXINE)
-    if (pa >= KN05_PHYS_DTOP && pa < KN05_PHYS_SCSI) {
-        *val = 0;
+    if (pa >= 0x1C140000ULL && pa < 0x1C180000ULL && !(xcfb_dev.flags & DEV_DIS)) {
+        *val = maxine_ims332_read((uint32)(pa - 0x1C140000ULL));
+        return TRUE;
+    }
+    if (pa >= KN05_PHYS_ISDN && pa < KN05_PHYS_DTOP) {
+        *val = maxine_bba_read((uint32)(pa - KN05_PHYS_ISDN));
+        return TRUE;
+    }
+    if (pa >= KN05_PHYS_DTOP && pa < KN05_PHYS_FLOPPY) {
+        *val = maxine_dtop_read((uint32)(pa - KN05_PHYS_DTOP));
+        return TRUE;
+    }
+    if (pa >= KN05_PHYS_FLOPPY && pa < KN05_PHYS_SCSI) {
+        *val = maxine_fdc_read((uint32)(pa - KN05_PHYS_FLOPPY));
         return TRUE;
     }
 #endif
@@ -582,6 +627,7 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
 t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
 {
     ensure_ram();
+    pa &= 0x1FFFFFFFULL;
     if (pa < kn05_ram_size) {
         memcpy(kn05_ram + pa, &val, width);
         return TRUE;
@@ -593,16 +639,22 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
                 kn05_mcr = (uint32)val;
             return TRUE;
         }
+#if defined(MIPS_MACH_MAXINE)
+        if (pa >= 0x0A000000ULL && pa < 0x0A100000ULL && !(xcfb_dev.flags & DEV_DIS)) {
+            maxine_xcfb_vram_write((uint32)(pa - 0x0A000000ULL), width, (uint32)val);
+            return TRUE;
+        }
+#endif
 #endif
         return FALSE;
     }
 
     if (pa >= KN05_PHYS_TC0 && pa < KN05_PHYS_TC1)
-        return mips_tc_write(0, (uint32)(pa - KN05_PHYS_TC0), (uint32)val);
+        return mips_tc_write(0, (uint32)(pa - KN05_PHYS_TC0), width, (uint32)val);
     if (pa >= KN05_PHYS_TC1 && pa < KN05_PHYS_TC2)
-        return mips_tc_write(1, (uint32)(pa - KN05_PHYS_TC1), (uint32)val);
+        return mips_tc_write(1, (uint32)(pa - KN05_PHYS_TC1), width, (uint32)val);
     if (pa >= KN05_PHYS_TC2 && pa < KN05_PHYS_IOASIC)
-        return mips_tc_write(2, (uint32)(pa - KN05_PHYS_TC2), (uint32)val);
+        return mips_tc_write(2, (uint32)(pa - KN05_PHYS_TC2), width, (uint32)val);
     if (pa >= KN05_PHYS_IOASIC && pa < KN05_PHYS_ESAR) {
         ioasic_write((uint32)(pa - KN05_PHYS_IOASIC), (uint32)val);
         return TRUE;
@@ -624,7 +676,20 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
         return TRUE;
     }
 #if defined(MIPS_MACH_MAXINE)
-    if (pa >= KN05_PHYS_DTOP && pa < KN05_PHYS_SCSI) {
+    if (pa >= 0x1C140000ULL && pa < 0x1C180000ULL && !(xcfb_dev.flags & DEV_DIS)) {
+        maxine_ims332_write((uint32)(pa - 0x1C140000ULL), (uint32)val);
+        return TRUE;
+    }
+    if (pa >= KN05_PHYS_ISDN && pa < KN05_PHYS_DTOP) {
+        maxine_bba_write((uint32)(pa - KN05_PHYS_ISDN), (uint32)val);
+        return TRUE;
+    }
+    if (pa >= KN05_PHYS_DTOP && pa < KN05_PHYS_FLOPPY) {
+        maxine_dtop_write((uint32)(pa - KN05_PHYS_DTOP), (uint32)val);
+        return TRUE;
+    }
+    if (pa >= KN05_PHYS_FLOPPY && pa < KN05_PHYS_SCSI) {
+        maxine_fdc_write((uint32)(pa - KN05_PHYS_FLOPPY), (uint32)val);
         return TRUE;
     }
 #endif
@@ -667,6 +732,7 @@ void mips_phys_read_debug(t_uint64 pa, uint32 width, t_uint64 *val)
 void mips_phys_write_debug(t_uint64 pa, uint32 width, t_uint64 val)
 {
     ensure_ram();
+    pa &= 0x1FFFFFFFULL;
     if ((pa >= KN05_PHYS_ROM0 && pa < KN05_PHYS_ROM0 + KN05_ROM_SIZE) ||
         (pa >= KN05_PHYS_ROM1 && pa < KN05_PHYS_ROM1 + KN05_ROM_SIZE)) {
         uint32 off = (uint32)(pa & (KN05_ROM_SIZE - 1u));

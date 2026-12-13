@@ -172,6 +172,7 @@ def run_netbsd_boot():
             f"SET CPU 64M\n"
             f"SET RZ6 RRD42\n"
             "SET RZ4 DISABLE\n"
+            "ATTACH SN NAT:\n"
             f"ATTACH -R RZ6 {NETBSD_ISO}\n"
             f"LOAD -R {ROM_BIN}\n"
             f"LOAD {tmp_elf}\n"
@@ -193,6 +194,8 @@ def run_netbsd_boot():
             "spifi0 at ap0",
             "scsibus0 at spifi0",
             "cd0 at scsibus0 target 6 lun 0",
+            "sn0 at ap0",
+            "Ethernet address 08:00:46:50:00:01",
         ):
             if expected not in out:
                 raise AssertionError(f"[news5000-netbsd-11.1] Missing {expected!r} in boot output:\n{out[-1800:]}")
@@ -218,7 +221,14 @@ def run_netbsd_boot():
             raise AssertionError(
                 f"[news5000-netbsd-11.1] Timed out waiting for cd0 mount/ls:\n{buf[mark:].decode('latin1', 'replace')[-800:]}"
             )
-        print("[news5000-netbsd-11.1] NetBSD 11.1/newsmips boot + cd0 mount PASSED!")
+        mark = len(buf)
+        time.sleep(0.1)
+        os.write(master, b"ifconfig sn0 10.0.2.15 netmask 255.255.255.0 up && ping -c 1 10.0.2.2\r")
+        if not read_until(b"1 packets received", 12.0, mark):
+            raise AssertionError(
+                f"[news5000-netbsd-11.1] Timed out waiting for sn0 ping:\n{buf[mark:].decode('latin1', 'replace')[-800:]}"
+            )
+        print("[news5000-netbsd-11.1] NetBSD 11.1/newsmips boot + cd0 mount + sn0 ping PASSED!")
     finally:
         close_proc(proc, master)
         if os.path.exists(tmp_elf):

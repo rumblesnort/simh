@@ -40,6 +40,9 @@
 #define TC_OPT_PMAZC    2   /* PMAZC-AA dual-channel Fast SCSI */
 #define TC_OPT_PMAD_BA  3   /* PMAD-BA / LoFi DECaudio */
 #define TC_OPT_EXTENDER 4   /* TURBOchannel Extender */
+#define TC_OPT_PMAD_AA  5   /* PMAD-AA TURBOchannel Ethernet */
+#define TC_OPT_PMAZ_AA  6   /* PMAZ-AA TURBOchannel SCSI-2 */
+#define TC_OPT_PMAG_DV  7   /* PMAG-DV MAXINE on-board xcfb0 */
 
 #define TC_NUM_SLOTS    3
 
@@ -47,9 +50,18 @@ static uint32 tc_slot_opt[TC_NUM_SLOTS] = { TC_OPT_NONE, TC_OPT_NONE, TC_OPT_NON
 static uint32 tc_pmazc_csr[TC_NUM_SLOTS] = { 0, 0, 0 };
 static uint32 tc_audio_reg[TC_NUM_SLOTS][8];
 
-extern uint32 mips_tc_fb_read(uint32 slot_off);
-extern void mips_tc_fb_write(uint32 slot_off, uint32 data);
+extern uint32 mips_tc_fb_read(uint32 slot_off, uint32 width);
+extern void mips_tc_fb_write(uint32 slot_off, uint32 width, uint32 data);
+extern uint32 mips_tc_lance_read(uint32 slot, uint32 off, uint32 width);
+extern void mips_tc_lance_write(uint32 slot, uint32 off, uint32 width, uint32 data);
+extern uint32 mips_tc_asc_read(uint32 slot, uint32 off, uint32 width);
+extern void mips_tc_asc_write(uint32 slot, uint32 off, uint32 width, uint32 data);
 extern DEVICE fb_dev;
+extern DEVICE ln1_dev;
+extern DEVICE rzb_dev;
+#if defined(MIPS_MACH_MAXINE)
+extern DEVICE xcfb_dev;
+#endif
 
 static t_stat tc_reset(DEVICE *dptr);
 static t_stat tc_set_opt(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
@@ -64,15 +76,25 @@ static UNIT tc_unit[TC_NUM_SLOTS] = {
 static const char *tc_description(DEVICE *dptr)
 {
     (void)dptr;
-    return "TURBOchannel Bus & Extender, 25 MHz, Slots 0-2, PA 0x1E000000-0x1F7FFFFF";
+#if defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+    return "DEC TURBOchannel Bus (12.5 MHz), Slots 0-2, PA 0x10000000-0x1BFFFFFF";
+#else
+    return "DEC TURBOchannel Bus & Extender (25 MHz), Slots 0-2, PA 0x1E000000-0x1F7FFFFF";
+#endif
 }
 
 static MTAB tc_mod[] = {
-    { MTAB_XTD | MTAB_VDV, 0, "TURBOchannel Bus & Extender, 25 MHz, Slots 0-2, PA 0x1E000000-0x1F7FFFFF", NULL, NULL, NULL, NULL, "Display TURBOchannel bus" },
+#if defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+    { MTAB_XTD | MTAB_VDV, 0, "DEC TURBOchannel Bus (12.5 MHz), Slots 0-2, PA 0x10000000-0x1BFFFFFF", NULL, NULL, NULL, NULL, "Display TURBOchannel bus" },
+#else
+    { MTAB_XTD | MTAB_VDV, 0, "DEC TURBOchannel Bus & Extender (25 MHz), Slots 0-2, PA 0x1E000000-0x1F7FFFFF", NULL, NULL, NULL, NULL, "Display TURBOchannel bus" },
+#endif
     { MTAB_XTD | MTAB_VUN, TC_OPT_NONE,     NULL, "NONE",     &tc_set_opt, NULL, NULL },
     { MTAB_XTD | MTAB_VUN, TC_OPT_FB,       NULL, "FB",       &tc_set_opt, NULL, NULL },
     { MTAB_XTD | MTAB_VUN, TC_OPT_PMAZC,    NULL, "PMAZC-AA", &tc_set_opt, NULL, NULL },
     { MTAB_XTD | MTAB_VUN, TC_OPT_PMAD_BA,  NULL, "PMAD-BA",  &tc_set_opt, NULL, NULL },
+    { MTAB_XTD | MTAB_VUN, TC_OPT_PMAD_AA,  NULL, "PMAD-AA",  &tc_set_opt, NULL, NULL },
+    { MTAB_XTD | MTAB_VUN, TC_OPT_PMAZ_AA,  NULL, "PMAZ-AA",  &tc_set_opt, NULL, NULL },
     { MTAB_XTD | MTAB_VUN, TC_OPT_EXTENDER, NULL, "EXTENDER", &tc_set_opt, NULL, NULL },
     { MTAB_XTD | MTAB_VUN, 0, "OPTION", NULL, NULL, &tc_show_opt, NULL },
     { 0 }
@@ -115,7 +137,7 @@ static uint32 tc_rom_read(const char *name, uint32 off)
     return 0;
 }
 
-t_bool mips_tc_read(uint32 slot, uint32 off, uint32 *val)
+t_bool mips_tc_read(uint32 slot, uint32 off, uint32 width, uint32 *val)
 {
     uint32 opt;
     if (slot >= TC_NUM_SLOTS)
@@ -123,10 +145,18 @@ t_bool mips_tc_read(uint32 slot, uint32 off, uint32 *val)
     opt = tc_slot_opt[slot];
     if (opt == TC_OPT_NONE && slot == 0 && !(fb_dev.flags & DEV_DIS))
         opt = TC_OPT_FB;
+    if (opt == TC_OPT_NONE && slot == 1 && !(ln1_dev.flags & DEV_DIS))
+        opt = TC_OPT_PMAD_AA;
+    if (opt == TC_OPT_NONE && slot == 2 && !(rzb_dev.flags & DEV_DIS))
+        opt = TC_OPT_PMAZ_AA;
+#if defined(MIPS_MACH_MAXINE)
+    if (opt == TC_OPT_NONE && slot == 2 && !(xcfb_dev.flags & DEV_DIS))
+        opt = TC_OPT_PMAG_DV;
+#endif
 
     switch (opt) {
     case TC_OPT_FB:
-        *val = mips_tc_fb_read(off);
+        *val = mips_tc_fb_read(off, width);
         return TRUE;
     case TC_OPT_PMAZC:
         if (off < 0x040000u || (off >= 0x3C0000u && off < 0x400000u))
@@ -150,12 +180,24 @@ t_bool mips_tc_read(uint32 slot, uint32 off, uint32 *val)
         else
             *val = 0;
         return TRUE;
+    case TC_OPT_PMAD_AA:
+        *val = mips_tc_lance_read(slot, off, width);
+        return TRUE;
+    case TC_OPT_PMAZ_AA:
+        *val = mips_tc_asc_read(slot, off, width);
+        return TRUE;
+    case TC_OPT_PMAG_DV:
+        if (off < 0x040000u || (off >= 0x3C0000u && off < 0x400000u))
+            *val = tc_rom_read("PMAG-DV ", off);
+        else
+            *val = 0;
+        return TRUE;
     default:
         return FALSE;
     }
 }
 
-t_bool mips_tc_write(uint32 slot, uint32 off, uint32 data)
+t_bool mips_tc_write(uint32 slot, uint32 off, uint32 width, uint32 data)
 {
     uint32 opt;
     if (slot >= TC_NUM_SLOTS)
@@ -163,10 +205,18 @@ t_bool mips_tc_write(uint32 slot, uint32 off, uint32 data)
     opt = tc_slot_opt[slot];
     if (opt == TC_OPT_NONE && slot == 0 && !(fb_dev.flags & DEV_DIS))
         opt = TC_OPT_FB;
+    if (opt == TC_OPT_NONE && slot == 1 && !(ln1_dev.flags & DEV_DIS))
+        opt = TC_OPT_PMAD_AA;
+    if (opt == TC_OPT_NONE && slot == 2 && !(rzb_dev.flags & DEV_DIS))
+        opt = TC_OPT_PMAZ_AA;
+#if defined(MIPS_MACH_MAXINE)
+    if (opt == TC_OPT_NONE && slot == 2 && !(xcfb_dev.flags & DEV_DIS))
+        opt = TC_OPT_PMAG_DV;
+#endif
 
     switch (opt) {
     case TC_OPT_FB:
-        mips_tc_fb_write(off, data);
+        mips_tc_fb_write(off, width, data);
         return TRUE;
     case TC_OPT_PMAZC:
         if (off >= 0x100000u && off < 0x100010u)
@@ -177,6 +227,14 @@ t_bool mips_tc_write(uint32 slot, uint32 off, uint32 data)
             tc_audio_reg[slot][(off >> 2) & 0x7u] = data;
         return TRUE;
     case TC_OPT_EXTENDER:
+        return TRUE;
+    case TC_OPT_PMAD_AA:
+        mips_tc_lance_write(slot, off, width, data);
+        return TRUE;
+    case TC_OPT_PMAZ_AA:
+        mips_tc_asc_write(slot, off, width, data);
+        return TRUE;
+    case TC_OPT_PMAG_DV:
         return TRUE;
     default:
         return FALSE;
@@ -206,9 +264,9 @@ static t_stat tc_set_opt(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
 static t_stat tc_show_opt(FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 {
     uint32 slot = (uint32)(uptr - tc_unit);
-    const char *names[] = { "NONE", "FB", "PMAZC-AA", "PMAD-BA", "EXTENDER" };
+    const char *names[] = { "NONE", "FB", "PMAZC-AA", "PMAD-BA", "EXTENDER", "PMAD-AA", "PMAZ-AA" };
     (void)val; (void)desc;
-    if (slot < TC_NUM_SLOTS && tc_slot_opt[slot] < 5)
+    if (slot < TC_NUM_SLOTS && tc_slot_opt[slot] < 7)
         fprintf(st, "%s", names[tc_slot_opt[slot]]);
     return SCPE_OK;
 }

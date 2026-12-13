@@ -14,7 +14,7 @@ KN210_BIN  := $(BUILD_DIR)/kn210_rex.bin
 KN5800_BIN := $(BUILD_DIR)/kn5800_rex.bin
 NEWS5000_BIN := $(BUILD_DIR)/news5000_rom.bin
 
-.PHONY: all clean test
+.PHONY: all clean test test-fb test-regress
 
 all: $(REX_BIN) $(KMIN_BIN) $(XINE_BIN) $(KN02_BIN) $(KN01_BIN) $(KN230_BIN) $(KN210_BIN) $(KN5800_BIN) $(NEWS5000_BIN)
 
@@ -70,6 +70,21 @@ $(NEWS5000_BIN): ../../news/firmware/news5000_rom.S tools/mips_asm.py Makefile
 
 test: all
 	$(PYTHON) tests/run_mips_tests.py --simh $(SIMH) --rex-bin $(REX_BIN)
+
+test-fb: $(REX_BIN) $(KN02_BIN) $(KN01_BIN) $(XINE_BIN)
+	$(PYTHON) tests/test_mips_fb.py
+
+test-regress: all
+	$(PYTHON) tests/run_mips_tests.py --simh $(SIMH) --rex-bin $(REX_BIN)
+	$(PYTHON) tests/test_mips_fb.py
+	$(PYTHON) tests/test_netbsd_boot.py
+	$(PYTHON) tests/test_ultrix_boot.py
+	$(PYTHON) tests/test_3max_boot.py
+	$(PYTHON) tests/test_ioasic_family.py
+	$(PYTHON) tests/test_pmax_mipsmate_boot.py
+	$(PYTHON) tests/test_mipsfair_boot.py
+	$(PYTHON) tests/test_isis_boot.py
+	$(PYTHON) tests/test_news5000_boot.py
 
 clean:
 	rm -rf $(BUILD_DIR)

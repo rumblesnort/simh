@@ -190,9 +190,9 @@ ifneq (,$(findstring pdp8,${MAKECMDGOALS}))
   VIDEO_USEFUL = true
 endif
 # building miata (DEC 21143 Tulip NIC + PCI VGA), pdp11, any pdp10, any 3b2, or any vax simulator could use networking support
-ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
+ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
   NETWORK_USEFUL = true
-  ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS}))
+  ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS}))
     VIDEO_USEFUL = true
   endif
   ifneq (,$(findstring all,${MAKECMDGOALS}))
@@ -2262,14 +2262,17 @@ MIATA_OPT = -I ${MIATAD} -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${
 MIPSD = ${SIMHD}/MIPS
 MIPS_CPU_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
     ${MIPSD}/mips_sys.c ${MIPSD}/mips_rtc.c ${MIPSD}/mips_asc.c \
-    ${MIPSD}/mips_lance.c ${MIPSD}/mips_tc.c ${MIPSD}/mips_tc_fb.c ${MIPSD}/mips_periph.c ${SCSI}
+    ${MIPSD}/mips_lance.c ${MIPSD}/mips_tc.c ${MIPSD}/mips_tc_fb.c \
+    ${MIPSD}/mips_tc_lance.c ${MIPSD}/mips_tc_asc.c ${MIPSD}/mips_lk201.c \
+    ${MIPSD}/mips_periph.c ${SCSI}
 MIPS_CORE = ${MIPS_CPU_CORE} ${MIPSD}/mips_scc.c
 MIPS_KN02_CORE = ${MIPS_CPU_CORE} ${MIPSD}/mips_dz.c
 MIPS_KN01_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
     ${MIPSD}/mips_sys.c ${MIPSD}/mips_rtc.c ${MIPSD}/mips_dz.c \
-    ${MIPSD}/mips_sii.c ${MIPSD}/mips_lance.c ${MIPSD}/mips_periph.c ${SCSI}
+    ${MIPSD}/mips_sii.c ${MIPSD}/mips_lance.c ${MIPSD}/mips_lk201.c ${MIPSD}/mips_periph.c ${SCSI}
 MIPS_KN210_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
     ${MIPSD}/mips_sys.c ${MIPSD}/mips_ssc.c ${PDP11D}/pdp11_rq.c \
+    ${PDP11D}/pdp11_tq.c ${PDP11D}/pdp11_xq.c ${PDP11D}/pdp11_vh.c \
     ${MIPSD}/mips_lance.c ${MIPSD}/mips_periph.c
 KN05D = ${MIPSD}/kn05
 KN02D = ${MIPSD}/kn02
@@ -2287,9 +2290,9 @@ KN5800 = ${KN05D}/kn05_syslist.c ${KN5800D}/kn5800_io.c ${MIPS_KN5800_CORE}
 NEWSD = ${MIPSD}/news
 MIPS_NEWS5000_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
 	${MIPSD}/mips_sys.c ${MIPSD}/mips_scc.c ${MIPSD}/mips_periph.c
-NEWS5000 = ${KN05D}/kn05_syslist.c ${NEWSD}/news5000_io.c ${NEWSD}/news_spifi.c ${SIMHD}/sim_scsi.c ${MIPS_NEWS5000_CORE}
+NEWS5000 = ${KN05D}/kn05_syslist.c ${NEWSD}/news5000_io.c ${NEWSD}/news_spifi.c ${NEWSD}/news_sonic.c ${SIMHD}/sim_scsi.c ${MIPS_NEWS5000_CORE}
 DS5900_OPT = -I ${KN05D} -I ${MIPSD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
-KN210_OPT = ${DS5900_OPT} -I ${PDP11D} -DVM_MIPS
+KN210_OPT = ${DS5900_OPT} -I ${KN210D} -I ${PDP11D} -DVM_VAX
 
 SAGED = ${SIMHD}/SAGE
 SAGE = ${SAGED}/sage_cpu.c ${SAGED}/sage_sys.c ${SAGED}/sage_stddev.c \
@@ -2970,16 +2973,16 @@ endif
 # PMAX (KN01): DECstation 3100 (16.67 MHz R2000) & DECstation 2100 (12.5 MHz R2000)
 pmax : ${BIN}pmax${EXE}
 
-${BIN}pmax${EXE} : ${KN01} ${SIM}
+${BIN}pmax${EXE} : ${KN01} ${KN01D}/kn01_fb.c ${SIM}
 	${MKDIRBIN}
-	${CC} ${KN01} ${SIM} ${DS5900_OPT} -DMIPS_MACH_PMAX ${CC_OUTSPEC} ${LDFLAGS}
+	${CC} ${KN01} ${KN01D}/kn01_fb.c ${SIM} ${DS5900_OPT} -DMIPS_MACH_PMAX ${CC_OUTSPEC} ${LDFLAGS}
 
 # MAXINE (KN02-CA / KN04-CA): Personal DECstation 5000/20, 5000/25, 5000/33 (R3000) & 5000/50 (R4000)
 maxine : ${BIN}maxine${EXE}
 
-${BIN}maxine${EXE} : ${DS5900} ${SIM}
+${BIN}maxine${EXE} : ${DS5900} ${KN05D}/maxine_io.c ${SIM}
 	${MKDIRBIN}
-	${CC} ${DS5900} ${SIM} ${DS5900_OPT} -DMIPS_MACH_MAXINE ${CC_OUTSPEC} ${LDFLAGS}
+	${CC} ${DS5900} ${KN05D}/maxine_io.c ${SIM} ${DS5900_OPT} -DMIPS_MACH_MAXINE ${CC_OUTSPEC} ${LDFLAGS}
 
 # 3MIN (KN02-BA / KN04-BA): DECstation 5000/120, 5000/125, 5000/133 (R3000) & 5000/150 (R4000)
 3min : ${BIN}3min${EXE}
@@ -3028,7 +3031,7 @@ news5000 : ${BIN}news5000${EXE}
 
 ${BIN}news5000${EXE} : ${NEWS5000} ${SIM}
 	${MKDIRBIN}
-	${CC} ${NEWS5000} ${SIM} -I ./MIPS/kn05 -I ./MIPS -DUSE_ADDR64 -DUSE_INT64 -DMIPS_MACH_NEWS5000 -DMIPS_BIG_ENDIAN ${CC_OUTSPEC} ${LDFLAGS}
+	${CC} ${NEWS5000} ${SIM} ${DS5900_OPT} -DMIPS_MACH_NEWS5000 -DMIPS_BIG_ENDIAN ${CC_OUTSPEC} ${LDFLAGS}
 
 mips : ds5900 pmax maxine 3min 3max 3maxplus mipsmate mipsfair isis news5000
 

@@ -119,6 +119,46 @@ t_stat sim_load(FILE *fileref, CONST char *cptr, CONST char *fnam, int flag)
         return SCPE_OK;
     }
 
+    /* Big-endian ECOFF MIPS (0x0160 / 0x0163) */
+    {
+        uint16 ecoff_magic = (uint16)(((uint16)hdr[0] << 8) | hdr[1]);
+        uint16 nscns = (uint16)(((uint16)hdr[2] << 8) | hdr[3]);
+        uint16 opthdr = (uint16)(((uint16)hdr[16] << 8) | hdr[17]);
+        if ((ecoff_magic == 0x0160u || ecoff_magic == 0x0163u) && opthdr >= 56u && n >= 56u) {
+            uint32 entry = ((uint32)hdr[36] << 24) | ((uint32)hdr[37] << 16) |
+                           ((uint32)hdr[38] << 8) | hdr[39];
+            uint16 i;
+            for (i = 0; i < nscns; i++) {
+                uint8 sh[40];
+                fseek(fileref, (long)(20u + opthdr + (uint32)i * 40u), SEEK_SET);
+                if (fread(sh, 1, 40, fileref) != 40)
+                    return SCPE_IOERR;
+                uint32 s_vaddr = ((uint32)sh[12] << 24) | ((uint32)sh[13] << 16) |
+                                 ((uint32)sh[14] << 8) | sh[15];
+                uint32 s_size = ((uint32)sh[16] << 24) | ((uint32)sh[17] << 16) |
+                                ((uint32)sh[18] << 8) | sh[19];
+                uint32 s_scnptr = ((uint32)sh[20] << 24) | ((uint32)sh[21] << 16) |
+                                  ((uint32)sh[22] << 8) | sh[23];
+                if (s_size == 0u)
+                    continue;
+                t_uint64 pa = va_to_pa_load(s_vaddr);
+                if (s_scnptr != 0u) {
+                    fseek(fileref, (long)s_scnptr, SEEK_SET);
+                    for (uint32 j = 0; j < s_size; j++) {
+                        int ch = fgetc(fileref);
+                        if (ch == EOF) return SCPE_IOERR;
+                        mips_phys_write_debug(pa + j, 1, (uint8)ch);
+                    }
+                } else {
+                    for (uint32 j = 0; j < s_size; j++)
+                        mips_phys_write_debug(pa + j, 1, 0);
+                }
+            }
+            mips_cpu[0].pc = SEXT32(entry);
+            return SCPE_OK;
+        }
+    }
+
     /* Raw binary: -R loads to PROM (0x1FC00000), -O <hex> loads to origin */
     {
         t_uint64 origin = 0;

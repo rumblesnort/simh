@@ -1,0 +1,444 @@
+/* maxine_io.c: Personal DECstation 5000/xx (KN02-CA/KN04-CA / MAXINE)
+                on-board devices: xcfb0 (IMS G332), dtop0, fdc0 (82077AA), bba0
+
+   Copyright (c) 2026, Richard Fogle
+   SPDX-License-Identifier: BSD-3-Clause
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions are met:
+
+   1. Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+   2. Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+   3. Neither the name of the copyright holder nor the names of its
+      contributors may be used to endorse or promote products derived from
+      this software without specific prior written permission.
+
+   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+   AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+   IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+   ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+   LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+   SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+   CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+   ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+   POSSIBILITY OF SUCH DAMAGE.
+
+   Clean-Room Sources Cited:
+     [KN02CASYS] Personal DECstation 5000/20, /25, /33, /50 (MAXINE) System Manual
+                 (PA 0x0A000000 XCFB VRAM, 0x1C140000 IMS G332, 0x1C240000 DTOP,
+                  0x1C280000 Am79C30A BBA, 0x1C2C0000 Intel 82077AA FDC)
+     [IMSG332]   INMOS IMS G332 Colour Video Controller Data Sheet
+     [I82077AA]  Intel 82077AA CHMOS Single-Chip Floppy Disk Controller Data Sheet
+     [AM79C30]   AMD Am79C30A Digital Subscriber Controller Data Sheet
+     [NETBSD]    NetBSD 11.x sys/arch/pmax/pmax/maxine.h, sys/dev/tc/xcfb.c,
+                 sys/arch/pmax/ibus/dtop.c (cross-check only)
+*/
+
+#include "kn05_defs.h"
+#ifdef USE_SIM_VIDEO
+#include "sim_video.h"
+#endif
+
+#define XCFB_W          1024u
+#define XCFB_H          768u
+#define XCFB_VRAM_SIZE  (1024u * 1024u)
+
+/* ============================================================================
+ * XCFB: On-board 1024x768x8 Color Framebuffer + INMOS IMS G332 VDAC
+ * ============================================================================ */
+
+static uint8 *xcfb_vram = NULL;
+static uint32 ims_cmap[256];
+static uint32 ims_csr = 0;
+static t_bool xcfb_window_en = FALSE;
+static t_bool xcfb_capture_en = FALSE;
+static t_bool xcfb_vid_open = FALSE;
+static uint32 xcfb_vram_writes = 0;
+static t_bool xcfb_dirty[XCFB_H];
+static t_bool xcfb_cmap_dirty = TRUE;
+#ifdef USE_SIM_VIDEO
+static uint32 xcfb_scan_buf[XCFB_W * XCFB_H];
+#endif
+
+static t_stat xcfb_reset(DEVICE *dptr);
+static t_stat xcfb_svc(UNIT *uptr);
+static t_stat xcfb_set_display(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
+static t_stat xcfb_show_display(FILE *st, UNIT *uptr, int32 val, CONST void *desc);
+static t_stat xcfb_set_capture(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
+
+static UNIT xcfb_unit = { UDATA(&xcfb_svc, 0, 0), 16667 };
+
+static REG xcfb_reg[] = {
+    { FLDATA(WINDOW, xcfb_window_en, 0) },
+    { FLDATA(CAPTURE, xcfb_capture_en, 0) },
+    { DRDATA(VRAM_WRITES, xcfb_vram_writes, 32) },
+    { NULL }
+};
+
+static const char *xcfb_description(DEVICE *dptr)
+{
+    (void)dptr;
+    return "DEC PMAG-DV / KN02-CA (54-20922-01) On-Board xcfb0 1024x768x8 FB (PA 0x0A000000, IMS G332 at 0x1C140000, S/N AB24011902)";
+}
+
+static MTAB xcfb_mod[] = {
+    { MTAB_XTD | MTAB_VDV, 0, "DEC PMAG-DV / KN02-CA (54-20922-01) On-Board xcfb0 1024x768x8 FB (S/N AB24011902)", NULL, NULL, NULL, NULL, "Display xcfb0 framebuffer" },
+    { MTAB_XTD | MTAB_VDV, 0, "DISPLAY", NULL, NULL, &xcfb_show_display, NULL, "Show video window status" },
+    { MTAB_XTD | MTAB_VDV, 1, NULL, "WINDOW",   &xcfb_set_display, NULL, NULL, "Enable SDL2 display window" },
+    { MTAB_XTD | MTAB_VDV, 0, NULL, "HEADLESS", &xcfb_set_display, NULL, NULL, "Use headless framebuffer" },
+    { MTAB_XTD | MTAB_VDV, 1, NULL, "CAPTURE",  &xcfb_set_capture, NULL, NULL, "Capture mouse/keyboard in SDL2 window" },
+    { MTAB_XTD | MTAB_VDV, 0, NULL, "NOCAPTURE",&xcfb_set_capture, NULL, NULL, "Do not capture mouse/keyboard" },
+    { 0 }
+};
+
+DEVICE xcfb_dev = {
+    "XCFB", &xcfb_unit, xcfb_reg, xcfb_mod,
+    1, 16, 24, 1, 16, 8,
+    NULL, NULL, &xcfb_reset,
+    NULL, NULL, NULL,
+    NULL, DEV_DISABLE | DEV_DIS | DEV_DISPLAY | DEV_DEBUG, 0, NULL,
+    NULL, NULL, NULL, NULL, NULL, &xcfb_description
+};
+
+uint32 maxine_xcfb_vram_read(uint32 off, uint32 width)
+{
+    uint32 v = 0;
+    if (xcfb_vram != NULL && off + width <= XCFB_VRAM_SIZE)
+        memcpy(&v, xcfb_vram + off, width);
+    return v;
+}
+
+void maxine_xcfb_vram_write(uint32 off, uint32 width, uint32 data)
+{
+    if (xcfb_vram != NULL && off + width <= XCFB_VRAM_SIZE) {
+        uint32 y = off >> 10;
+        memcpy(xcfb_vram + off, &data, width);
+        xcfb_vram_writes++;
+        if (y < XCFB_H)
+            xcfb_dirty[y] = TRUE;
+    }
+}
+
+uint32 maxine_ims332_read(uint32 off)
+{
+    uint32 reg = (off >> 2) & 0x3FFu;
+    if (reg == 0x060u)
+        return ims_csr;
+    if (reg >= 0x100u && reg < 0x200u)
+        return ims_cmap[reg - 0x100u];
+    return 0;
+}
+
+void maxine_ims332_write(uint32 off, uint32 data)
+{
+    uint32 reg = (off >> 2) & 0x3FFu;
+    if (reg == 0x060u) {
+        ims_csr = data;
+    } else if (reg >= 0x100u && reg < 0x200u) {
+        ims_cmap[reg - 0x100u] = data & 0xFFFFFFu;
+        xcfb_cmap_dirty = TRUE;
+    }
+}
+
+/* ============================================================================
+ * DTOP: ACCESS.bus Desktop Bus Keyboard & Mouse (PA 0x1C240000)
+ * ============================================================================ */
+
+static uint8 dtop_rx_buf[64];
+static uint32 dtop_rx_head = 0, dtop_rx_tail = 0;
+
+static t_stat dtop_reset(DEVICE *dptr)
+{
+    (void)dptr;
+    dtop_rx_head = dtop_rx_tail = 0;
+    return SCPE_OK;
+}
+
+static const char *dtop_description(DEVICE *dptr)
+{
+    (void)dptr;
+    return "DEC KN02-CA (54-20922-01) ACCESS.bus Desktop Bus Controller (dt0/dtop0, PA 0x1C280000, S/N AB24011902)";
+}
+
+static MTAB dtop_mod[] = {
+    { MTAB_XTD | MTAB_VDV, 0, "DEC KN02-CA (54-20922-01) ACCESS.bus Desktop Bus Controller (dt0/dtop0, PA 0x1C280000, S/N AB24011902)", NULL, NULL, NULL, NULL, "Display DTOP controller" },
+    { 0 }
+};
+
+static UNIT dtop_unit = { UDATA(NULL, 0, 0) };
+
+DEVICE dtop_dev = {
+    "DTOP", &dtop_unit, NULL, dtop_mod,
+    1, 16, 16, 4, 16, 32,
+    NULL, NULL, &dtop_reset,
+    NULL, NULL, NULL,
+    NULL, DEV_DISABLE, 0, NULL,
+    NULL, NULL, NULL, NULL, NULL, &dtop_description
+};
+
+static void maxine_dtop_poll_video(void)
+{
+#ifdef USE_SIM_VIDEO
+    SIM_KEY_EVENT kev;
+    SIM_MOUSE_EVENT mev;
+    while (vid_poll_kb(&kev) == SCPE_OK) {
+        uint32 next = (dtop_rx_head + 1u) & 63u;
+        if (next != dtop_rx_tail) {
+            dtop_rx_buf[dtop_rx_head] = (uint8)(kev.key & 0xFFu);
+            dtop_rx_head = next;
+        }
+    }
+    while (vid_poll_mouse(&mev) == SCPE_OK) {
+        (void)mev;
+    }
+#endif
+}
+
+uint32 maxine_dtop_read(uint32 off)
+{
+    (void)off;
+    if (dtop_rx_head != dtop_rx_tail) {
+        uint8 b = dtop_rx_buf[dtop_rx_tail];
+        dtop_rx_tail = (dtop_rx_tail + 1u) & 63u;
+        return (uint32)b;
+    }
+    return 0;
+}
+
+void maxine_dtop_write(uint32 off, uint32 data)
+{
+    (void)off;
+    (void)data;
+}
+
+/* ============================================================================
+ * BBA: AMD Am79C30A ISDN / Audio Controller (PA 0x1C280000)
+ * ============================================================================ */
+
+static uint32 bba_regs[16];
+
+static t_stat bba_reset(DEVICE *dptr)
+{
+    (void)dptr;
+    memset(bba_regs, 0, sizeof(bba_regs));
+    return SCPE_OK;
+}
+
+static const char *bba_description(DEVICE *dptr)
+{
+    (void)dptr;
+    return "DEC KN02-CA (54-20922-01) AMD Am79C30A ISDN/Audio Codec (bba0/audio0, PA 0x1C240000, S/N AB24011902)";
+}
+
+static MTAB bba_mod[] = {
+    { MTAB_XTD | MTAB_VDV, 0, "DEC KN02-CA (54-20922-01) AMD Am79C30A ISDN/Audio Codec (bba0/audio0, PA 0x1C240000, S/N AB24011902)", NULL, NULL, NULL, NULL, "Display BBA codec" },
+    { 0 }
+};
+
+static UNIT bba_unit = { UDATA(NULL, 0, 0) };
+
+DEVICE bba_dev = {
+    "BBA", &bba_unit, NULL, bba_mod,
+    1, 16, 16, 4, 16, 32,
+    NULL, NULL, &bba_reset,
+    NULL, NULL, NULL,
+    NULL, DEV_DISABLE, 0, NULL,
+    NULL, NULL, NULL, NULL, NULL, &bba_description
+};
+
+uint32 maxine_bba_read(uint32 off)
+{
+    return bba_regs[(off >> 2) & 0xFu];
+}
+
+void maxine_bba_write(uint32 off, uint32 data)
+{
+    bba_regs[(off >> 2) & 0xFu] = data & 0xFFu;
+}
+
+/* ============================================================================
+ * FD: Intel 82077AA Floppy Disk Controller (PA 0x1C2C0000)
+ * ============================================================================ */
+
+static uint8 fdc_dor = 0;
+static uint8 fdc_msr = 0x80u; /* RQM */
+static uint8 fdc_fifo[16];
+static uint32 fdc_fifo_idx = 0, fdc_fifo_len = 0;
+
+static t_stat fd_reset(DEVICE *dptr)
+{
+    (void)dptr;
+    fdc_dor = 0;
+    fdc_msr = 0x80u;
+    fdc_fifo_idx = fdc_fifo_len = 0;
+    return SCPE_OK;
+}
+
+static const char *fd_description(DEVICE *dptr)
+{
+    (void)dptr;
+    return "DEC RX26 / Intel 82077AA (54-20922-01) 3.5\" Floppy Controller (fdc0, PA 0x1C2C0000, 1.44MB/2.88MB, S/N AB24011902)";
+}
+
+static MTAB fd_mod[] = {
+    { MTAB_XTD | MTAB_VDV, 0, "DEC RX26 / Intel 82077AA (54-20922-01) 3.5\" Floppy Controller (fdc0, PA 0x1C2C0000, S/N AB24011902)", NULL, NULL, NULL, NULL, "Display floppy controller" },
+    { 0 }
+};
+
+static UNIT fd_unit = { UDATA(NULL, UNIT_FIX | UNIT_ATTABLE | UNIT_ROABLE | UNIT_DISABLE, 1474560u) };
+
+DEVICE fd_dev = {
+    "FD", &fd_unit, NULL, fd_mod,
+    1, 16, 20, 1, 16, 8,
+    NULL, NULL, &fd_reset,
+    NULL, NULL, NULL,
+    NULL, DEV_DISABLE | DEV_DIS, 0, NULL,
+    NULL, NULL, NULL, NULL, NULL, &fd_description
+};
+
+uint32 maxine_fdc_read(uint32 off)
+{
+    uint32 reg = (off >> 2) & 7u;
+    switch (reg) {
+    case 2: return fdc_dor;
+    case 4: return fdc_msr;
+    case 5:
+        if (fdc_fifo_idx < fdc_fifo_len) {
+            uint8 v = fdc_fifo[fdc_fifo_idx++];
+            if (fdc_fifo_idx >= fdc_fifo_len)
+                fdc_msr = 0x80u;
+            return v;
+        }
+        return 0;
+    case 7: return 0x00u; /* DIR */
+    default: return 0;
+    }
+}
+
+void maxine_fdc_write(uint32 off, uint32 data)
+{
+    uint32 reg = (off >> 2) & 7u;
+    uint8 b = (uint8)(data & 0xFFu);
+    if (reg == 2u) {
+        fdc_dor = b;
+        if (!(b & 0x04u)) {
+            fdc_msr = 0x80u;
+            fdc_fifo_idx = fdc_fifo_len = 0;
+        }
+    } else if (reg == 5u) {
+        if (b == 0x10u) { /* VERSION */
+            fdc_fifo[0] = 0x90u; /* 82077AA */
+            fdc_fifo_idx = 0;
+            fdc_fifo_len = 1;
+            fdc_msr = 0xD0u; /* RQM | DIO | CB */
+        } else if (b == 0x08u) { /* SENSE INTERRUPT */
+            fdc_fifo[0] = 0x80u;
+            fdc_fifo[1] = 0x00u;
+            fdc_fifo_idx = 0;
+            fdc_fifo_len = 2;
+            fdc_msr = 0xD0u;
+        }
+    }
+}
+
+static t_stat xcfb_svc(UNIT *uptr)
+{
+    if (!(xcfb_dev.flags & DEV_DIS)) {
+        maxine_dtop_poll_video();
+#ifdef USE_SIM_VIDEO
+        if (xcfb_vid_open && xcfb_vram != NULL) {
+            uint32 y, span = 0;
+            t_bool any = FALSE;
+            for (y = 0; y < XCFB_H; y++) {
+                if (xcfb_dirty[y] || xcfb_cmap_dirty) {
+                    uint32 x;
+                    uint32 *dst = &xcfb_scan_buf[y * XCFB_W];
+                    const uint8 *src = &xcfb_vram[y * XCFB_W];
+                    for (x = 0; x < XCFB_W; x++) {
+                        uint32 rgb = ims_cmap[src[x]];
+                        dst[x] = vid_map_rgb((uint8)(rgb >> 16), (uint8)(rgb >> 8), (uint8)rgb);
+                    }
+                    xcfb_dirty[y] = FALSE;
+                    span++;
+                    any = TRUE;
+                } else if (span > 0u) {
+                    vid_draw(0, (int32)(y - span), XCFB_W, (int32)span, &xcfb_scan_buf[(y - span) * XCFB_W]);
+                    span = 0;
+                }
+            }
+            if (span > 0u)
+                vid_draw(0, (int32)(XCFB_H - span), XCFB_W, (int32)span, &xcfb_scan_buf[(XCFB_H - span) * XCFB_W]);
+            xcfb_cmap_dirty = FALSE;
+            if (any)
+                vid_refresh();
+        }
+#endif
+        sim_activate_after(uptr, uptr->wait);
+    }
+    return SCPE_OK;
+}
+
+static t_stat xcfb_reset(DEVICE *dptr)
+{
+    uint32 i;
+    (void)dptr;
+    if (xcfb_vram == NULL)
+        xcfb_vram = (uint8 *)calloc(1, XCFB_VRAM_SIZE);
+    for (i = 0; i < 256u; i++)
+        ims_cmap[i] = (i << 16) | (i << 8) | i;
+    ims_csr = 0;
+    xcfb_vram_writes = 0;
+    memset(xcfb_dirty, 1, sizeof(xcfb_dirty));
+    xcfb_cmap_dirty = TRUE;
+
+#ifdef USE_SIM_VIDEO
+    if (!(xcfb_dev.flags & DEV_DIS) && xcfb_window_en && !xcfb_vid_open) {
+        int flags = xcfb_capture_en ? SIM_VID_INPUTCAPTURED : 0;
+        if (vid_open(&xcfb_dev, "Personal DECstation xcfb0", XCFB_W, XCFB_H, flags) == SCPE_OK)
+            xcfb_vid_open = TRUE;
+    }
+    if (((xcfb_dev.flags & DEV_DIS) || !xcfb_window_en) && xcfb_vid_open) {
+        vid_close();
+        xcfb_vid_open = FALSE;
+    }
+#endif
+    if (xcfb_dev.flags & DEV_DIS)
+        sim_cancel(&xcfb_unit);
+    else
+        sim_activate_after(&xcfb_unit, xcfb_unit.wait);
+    return SCPE_OK;
+}
+
+static t_stat xcfb_set_display(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    (void)uptr; (void)cptr; (void)desc;
+    xcfb_window_en = (val != 0);
+    return xcfb_reset(&xcfb_dev);
+}
+
+static t_stat xcfb_set_capture(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    (void)uptr; (void)cptr; (void)desc;
+    xcfb_capture_en = (val != 0);
+    return xcfb_reset(&xcfb_dev);
+}
+
+static t_stat xcfb_show_display(FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+    (void)uptr; (void)val; (void)desc;
+#ifdef USE_SIM_VIDEO
+    fprintf(st, "%s 1024x768 %s (SDL2 available, %u VRAM writes)",
+            xcfb_window_en ? "WINDOW" : "HEADLESS",
+            xcfb_capture_en ? "CAPTURE" : "NOCAPTURE",
+            xcfb_vram_writes);
+#else
+    fprintf(st, "HEADLESS 1024x768 (compiled without USE_SIM_VIDEO, %u VRAM writes)",
+            xcfb_vram_writes);
+#endif
+    return SCPE_OK;
+}

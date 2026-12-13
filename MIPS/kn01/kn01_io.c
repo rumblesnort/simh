@@ -46,6 +46,18 @@ extern uint32 mips_dz_read(uint32 offset);
 extern void mips_dz_write(uint32 offset, uint32 data);
 extern uint32 mips_sii_read(uint32 offset);
 extern void mips_sii_write(uint32 offset, uint32 data);
+#if defined(MIPS_MACH_PMAX)
+extern DEVICE fb_dev;
+extern t_bool kn01_fb_is_mono(void);
+extern uint32 kn01_fb_vram_read(uint32 off, uint32 width);
+extern void kn01_fb_vram_write(uint32 off, uint32 width, uint32 data);
+extern uint32 kn01_pcc_read(uint32 off);
+extern void kn01_pcc_write(uint32 off, uint32 data);
+extern uint32 kn01_vdac_read(uint32 off);
+extern void kn01_vdac_write(uint32 off, uint32 data);
+extern uint32 kn01_colmask_read(void);
+extern void kn01_colmask_write(uint32 data);
+#endif
 
 #define KN01_ROM_SIZE      (256u * 1024u)
 #define KN01_SRAM_SIZE     (128u * 1024u)
@@ -306,8 +318,29 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
         *val = v;
         return TRUE;
     }
-    if (pa < 0x18000000ULL)
+    if (pa < 0x18000000ULL) {
+#if defined(MIPS_MACH_PMAX)
+        if (!(fb_dev.flags & DEV_DIS)) {
+            if (pa >= 0x0FC00000ULL && pa < 0x10000000ULL) {
+                *val = kn01_fb_vram_read((uint32)(pa - 0x0FC00000ULL), width);
+                return TRUE;
+            }
+            if (pa >= 0x10000000ULL && pa < 0x10001000ULL) {
+                *val = kn01_colmask_read();
+                return TRUE;
+            }
+            if (pa >= 0x11000000ULL && pa < 0x11001000ULL) {
+                *val = kn01_pcc_read((uint32)(pa - 0x11000000ULL));
+                return TRUE;
+            }
+            if (pa >= 0x12000000ULL && pa < 0x12001000ULL) {
+                *val = kn01_vdac_read((uint32)(pa - 0x12000000ULL));
+                return TRUE;
+            }
+        }
+#endif
         return FALSE;
+    }
 
     if (pa >= 0x18000000ULL && pa < 0x19000000ULL) {
         *val = mips_lance_read((uint32)(pa - 0x18000000ULL));
@@ -347,7 +380,7 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
 #if defined(MIPS_MACH_MIPSMATE)
         *val = kn230_csr;
 #else
-        *val = kn01_csr;
+        *val = (kn01_csr & ~0x0400u) | (kn01_fb_is_mono() ? 0x0400u : 0u);
 #endif
         return TRUE;
     }
@@ -372,8 +405,29 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
         memcpy(kn01_ram + pa, &val, width);
         return TRUE;
     }
-    if (pa < 0x18000000ULL)
+    if (pa < 0x18000000ULL) {
+#if defined(MIPS_MACH_PMAX)
+        if (!(fb_dev.flags & DEV_DIS)) {
+            if (pa >= 0x0FC00000ULL && pa < 0x10000000ULL) {
+                kn01_fb_vram_write((uint32)(pa - 0x0FC00000ULL), width, (uint32)val);
+                return TRUE;
+            }
+            if (pa >= 0x10000000ULL && pa < 0x10001000ULL) {
+                kn01_colmask_write((uint32)val);
+                return TRUE;
+            }
+            if (pa >= 0x11000000ULL && pa < 0x11001000ULL) {
+                kn01_pcc_write((uint32)(pa - 0x11000000ULL), (uint32)val);
+                return TRUE;
+            }
+            if (pa >= 0x12000000ULL && pa < 0x12001000ULL) {
+                kn01_vdac_write((uint32)(pa - 0x12000000ULL), (uint32)val);
+                return TRUE;
+            }
+        }
+#endif
         return FALSE;
+    }
 
     if (pa >= 0x18000000ULL && pa < 0x19000000ULL) {
         mips_lance_write((uint32)(pa - 0x18000000ULL), (uint32)val);

@@ -56,8 +56,8 @@
 #define KN05_PHYS_SCC0  0x1C100000ULL
 #define KN05_PHYS_SCC1  0x1C180000ULL
 #define KN05_PHYS_RTC   0x1C200000ULL
-#define KN05_PHYS_DTOP  0x1C240000ULL
-#define KN05_PHYS_ISDN  0x1C280000ULL
+#define KN05_PHYS_ISDN  0x1C240000ULL
+#define KN05_PHYS_DTOP  0x1C280000ULL
 #define KN05_PHYS_FLOPPY 0x1C2C0000ULL
 #define KN05_PHYS_SCSI  0x1C300000ULL
 #define KN05_PHYS_ROM1  0x1FC00000ULL
@@ -140,7 +140,7 @@ void kn05_ram_read_bytes(t_uint64 pa, uint8 *buf, uint32 len);
 void kn05_ram_write_bytes(t_uint64 pa, const uint8 *buf, uint32 len);
 uint32 mips_lance_read(uint32 offset);
 void mips_lance_write(uint32 offset, uint32 data);
-t_bool mips_tc_read(uint32 slot, uint32 off, uint32 *val);
-t_bool mips_tc_write(uint32 slot, uint32 off, uint32 data);
+t_bool mips_tc_read(uint32 slot, uint32 off, uint32 width, uint32 *val);
+t_bool mips_tc_write(uint32 slot, uint32 off, uint32 width, uint32 data);
 
 #endif /* _KN05_DEFS_H_ */

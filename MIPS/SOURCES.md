@@ -50,7 +50,7 @@ All source files, definitions, REX PROM firmware, assembler tooling, and tests u
 ## Upstream SIMH Base Code (MIT-style License)
 
 - **Open SIMH V4.1-0** (`VAX/vax4xx_rz94.c`, `VAX/vax_rzdev.h`, `sim_scsi.c`, `sim_scsi.h`; Copyright (c) 2019, Matt Burke) — adaptation base for `MIPS/mips_asc.c` and `MIPS/mips_rzdev.h`.
-- **Open SIMH V4.1-0** (`PDP11/pdp11_rq.c`, `PDP11/pdp11_uqssp.h`, `PDP11/pdp11_mscp.h`; Copyright (c) 2002-2013, Robert M Supnik) — Q-bus UQSSP/MSCP disk controller reused directly by `mipsfair` (`KN210`/`KN220`) via `MIPS/kn210/kn210_qbus_defs.h`.
+- **Open SIMH V4.1-0** (`PDP11/pdp11_rq.c`, `PDP11/pdp11_tq.c`, `PDP11/pdp11_xq.c`, `PDP11/pdp11_vh.c`, `PDP11/pdp11_uqssp.h`, `PDP11/pdp11_mscp.h`; Copyright (c) 2002-2022, Robert M Supnik, David T. Hittner, John A. Dundas III) — Q-bus UQSSP/MSCP, TMSCP (`TQ`), DELQA (`XQ`), and DHQ11 (`VH`) controllers reused unmodified on `mipsfair` (`KN210`/`KN220`) via `MIPS/kn210/vax_defs.h` and `MIPS/kn210/kn210_qbus_defs.h`.
 - **Open SIMH V4.1-0** (`stub/`; Copyright (c) 2020, Lars Brinkhoff) — initial simulator skeleton structure.
 
 ## Open-Source OS Hardware Cross-References (Factual Register/Bitmask Verification Only — No Code Copied)
@@ -77,6 +77,10 @@ All source files, definitions, REX PROM firmware, assembler tooling, and tests u
 - **[VAXBI]**: Digital Equipment Corporation, *VAXBI System Architecture Reference Manual*.
 - **[KDM70]**: Digital Equipment Corporation, *KDM70 XMI Storage Controller User's Guide*.
 - **[BT459]**: Brooktree *Bt459 135 MHz Monolithic CMOS 256x24 Color Palette RAMDAC* Data Sheet.
+- **[BT455]**: Brooktree *Bt455 16-Color Palette RAMDAC* Data Sheet.
+- **[BT431]**: Brooktree *Bt431 Monolithic 64x64 Cursor Generator* Data Sheet.
+- **[LK201]**: Digital Equipment Corporation, *LK201 Keyboard Programmer's Reference Manual* (EK-LK201-PM-001).
+- **[VSXXX]**: Digital Equipment Corporation, *VSXXX-AA / VSXXX-GA Mouse Technical Specification*.
 - **[PMAG]**: Digital Equipment Corporation, *PMAG-AA/BA/B-BA/JA Framebuffer Functional Specifications*.
 - **[AM79C30]**: AMD *Am79C30A Digital Subscriber Controller (DECaudio)* Data Sheet.
 - **[R3000UM]**: Gerry Kane & Joe Heinrich, *MIPS RISC Architecture* (Prentice Hall, 1992) — R2000/R3000 MIPS-I CP0/TLB reference.
@@ -84,12 +88,17 @@ All source files, definitions, REX PROM firmware, assembler tooling, and tests u
 - **[KN02SYS]**: Digital Equipment Corporation, *DECstation 5000/200 & DECsystem 5200 (KN02 / 3MAX) System Manual*.
 - **[KN02BASYS]**: Digital Equipment Corporation, *DECstation 5000/120, /125, /133, /150 (KN02-BA/KN04-BA / 3MIN) System Manual*.
 - **[KN02CASYS]**: Digital Equipment Corporation, *Personal DECstation 5000/20, /25, /33, /50 (KN02-CA/KN04-CA / MAXINE) System Manual*.
+- **[PMADAA]** / **[PMAAZ]**: Digital Equipment Corporation, *PMAD-AA TURBOchannel Ethernet* and *PMAZ-AA TURBOchannel SCSI-2* Module Functional Specifications.
+- **[DC503]** / **[BT478]**: Digital Equipment Corporation *DC503 Programmable Cursor Chip* and Brooktree *Bt478 RAMDAC* Data Sheets (`KN01` `pm0`).
+- **[IMSG332]** / **[I82077AA]**: INMOS *IMS G332 Colour Video Controller* and Intel *82077AA Floppy Controller* Data Sheets (`MAXINE`).
+- **[TMSCP]** / **[DELQA]** / **[DHQ11]**: Digital Equipment Corporation *UQSSP/TMSCP Tape (`TQ`)*, *DELQA (`XQ`)*, and *DHQ11 (`VH`)* Q-bus Technical Manuals (`KN210`).
 - **[KN210SYS]**: Digital Equipment Corporation, *DECsystem 5400 (KN210 / MIPSfair) Q-bus System Manual*.
 - **[KN220SYS]**: Digital Equipment Corporation, *DECsystem 5500 (KN220 / MIPSfair-2) Q-bus System Manual*.
 - **[KN230SYS]**: Digital Equipment Corporation, *DECsystem 5100 (KN230 / MIPSmate) System Manual*.
 - **[KN5800SYS]**: Digital Equipment Corporation, *DECsystem 5800 Series (KN5800 / Isis) XMI/VAXBI SMP System Manual*.
 - **[NEWS5000]**: Sony Corporation, *NEWS NWS-5000 Series Hardware Architecture* (R4400 Big-Endian, APbus, Z85230 ESCC, MK48T02 RTC/NVRAM, IDROM).
 - **[SPIFI3]**: Hewlett-Packard, *SPIFI3-SE (1TV3-0302) SCSI-2 Protocol Controller* & Sony *CXD8403Q DMAC3* Architecture.
-- **[NETBSD-NEWS]**: NetBSD 11.1 `newsmips` (`news5000.c`, `apbus.c`, `zsc_ap.c`, `mkclock_ap.c`, `dmac3.c`, `spifi.c`) — factual register and `bootinfo` cross-reference.
+- **[DP83932]**: National Semiconductor, *DP83932B SONIC (Systems-Oriented Network Interface Controller)* Data Sheet.
+- **[NETBSD-NEWS]**: NetBSD 11.1 `newsmips` (`news5000.c`, `apbus.c`, `zsc_ap.c`, `mkclock_ap.c`, `dmac3.c`, `spifi.c`, `if_sn_ap.c`, `if_sn.c`) — factual register and `bootinfo` cross-reference.
 - **[NEWSOS421]**: Sony *NEWS-OS 4.2.1R* (`vmunix_50`, `scsi_spifi.c`) — factual cross-reference.
 - **[BRICEONK-NEWS]**: Brice Onken, *Sony NEWS / NEWS-OS preservation & setup documentation* (`https://github.com/briceonk/news-os/`) — NWS-3400/5000 hardware, ROM monitor `bo scsi(,60)` boot conventions, and NEWS-OS 4.2.1RD / 6.x release lineage.

@@ -51,10 +51,17 @@ extern uint32 news5000_dmac3_map_read(uint32 off);
 extern void news5000_dmac3_map_write(uint32 off, uint32 val);
 extern uint32 news5000_spifi_read(uint32 off);
 extern void news5000_spifi_write(uint32 off, uint32 val);
+extern uint32 news5000_sonic_csr_read(uint32 off);
+extern void news5000_sonic_csr_write(uint32 off, uint32 val);
+extern uint32 news5000_sonic_reg_read(uint32 off);
+extern void news5000_sonic_reg_write(uint32 off, uint32 val);
+extern uint32 news5000_sonic_sram_read(uint32 off, uint32 width);
+extern void news5000_sonic_sram_write(uint32 off, uint32 width, uint32 val);
 
 #define NEWS5000_ROM_SIZE   (256u * 1024u)
 #define NEWS5000_SCC0_IRQ   (1u << 6)
 #define NEWS5000_INT0_SPIFI 0x0001u
+#define NEWS5000_INT0_SONIC 0x0002u
 #define NEWS5000_INT1_SCC   0x0002u
 
 static uint8 *news5000_ram = NULL;
@@ -162,6 +169,7 @@ static void news5000_build_tables(void)
     memcpy(news5000_rom + 0x20420u, "scsi(0,0,0)", 12);
     memcpy(news5000_rom + 0x20430u, "dmac3", 6);
     memcpy(news5000_rom + 0x20440u, "spifi", 6);
+    memcpy(news5000_rom + 0x20450u, "sonic", 6);
 
     /* apdev[0]: esccf -> apctl[0] (0xBE900000) */
     rom_be_store32(0x20100u, 0xBFC20400u);
@@ -193,11 +201,20 @@ static void news5000_build_tables(void)
     /* apdev[3]: spifi -> apctl[3] (0xBE800000) */
     rom_be_store32(0x20600u, 0xBFC20440u);
     rom_be_store32(0x20654u, 0xBFC20680u);
-    rom_be_store32(0x20658u, 0u);
+    rom_be_store32(0x20658u, 0xBFC20700u);
     rom_be_store32(0x20680u + 0x00u, 0u);
     rom_be_store32(0x20680u + 0x14u, 0xBE800000u);
     rom_be_store32(0x20680u + 0x24u, 0u);
     rom_be_store32(0x20680u + 0x68u, 0u);
+
+    /* apdev[4]: sonic -> apctl[4] (0xBE000000) */
+    rom_be_store32(0x20700u, 0xBFC20450u);
+    rom_be_store32(0x20754u, 0xBFC20780u);
+    rom_be_store32(0x20758u, 0u);
+    rom_be_store32(0x20780u + 0x00u, 0u);
+    rom_be_store32(0x20780u + 0x14u, 0xBE000000u);
+    rom_be_store32(0x20780u + 0x24u, 0u);
+    rom_be_store32(0x20780u + 0x68u, 0u);
 
     /* NetBSD/newsmips bootinfo at PA 0x00000200 */
     ram_be_store32(0x200u, 12u);         /* BTINFO_MAGIC len */
@@ -304,6 +321,18 @@ void news5000_spifi_irq_clr(void)
     news5000_update_irqs();
 }
 
+void news5000_sonic_irq_set(void)
+{
+    news5000_intst[0] |= NEWS5000_INT0_SONIC;
+    news5000_update_irqs();
+}
+
+void news5000_sonic_irq_clr(void)
+{
+    news5000_intst[0] &= ~NEWS5000_INT0_SONIC;
+    news5000_update_irqs();
+}
+
 void ioasic_irq_set(uint32 bit)
 {
     if (bit & NEWS5000_SCC0_IRQ)
@@ -377,6 +406,26 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
         return TRUE;
     }
 
+    if (pa >= 0x1E000000ULL && pa < 0x1E010000ULL) {
+        *val = news5000_sonic_csr_read((uint32)(pa - 0x1E000000ULL));
+        return TRUE;
+    }
+
+    if (pa >= 0x1E010000ULL && pa < 0x1E020000ULL) {
+        *val = news5000_sonic_reg_read((uint32)(pa - 0x1E010000ULL));
+        return TRUE;
+    }
+
+    if (pa >= 0x1E020000ULL && pa < 0x1E040000ULL) {
+        *val = news5000_sonic_sram_read((uint32)(pa - 0x1E020000ULL), width);
+        return TRUE;
+    }
+
+    if (pa >= 0x1E100000ULL && pa < 0x1E100010ULL) {
+        *val = 0;
+        return TRUE;
+    }
+
     if (pa >= 0x1E400000ULL && pa < 0x1E400100ULL) {
         *val = news5000_dmac3_read((uint32)(pa - 0x1E400000ULL));
         return TRUE;
@@ -424,6 +473,11 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
     }
 
     if (pa >= 0x1F520000ULL && pa < 0x1F520010ULL) {
+        *val = 0;
+        return TRUE;
+    }
+
+    if (pa >= 0x1F700000ULL && pa < 0x1F700010ULL) {
         *val = 0;
         return TRUE;
     }
@@ -493,6 +547,24 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
         return TRUE;
     }
 
+    if (pa >= 0x1E000000ULL && pa < 0x1E010000ULL) {
+        news5000_sonic_csr_write((uint32)(pa - 0x1E000000ULL), (uint32)val);
+        return TRUE;
+    }
+
+    if (pa >= 0x1E010000ULL && pa < 0x1E020000ULL) {
+        news5000_sonic_reg_write((uint32)(pa - 0x1E010000ULL), (uint32)val);
+        return TRUE;
+    }
+
+    if (pa >= 0x1E020000ULL && pa < 0x1E040000ULL) {
+        news5000_sonic_sram_write((uint32)(pa - 0x1E020000ULL), width, (uint32)val);
+        return TRUE;
+    }
+
+    if (pa >= 0x1E100000ULL && pa < 0x1E100010ULL)
+        return TRUE;
+
     if (pa >= 0x1E400000ULL && pa < 0x1E400100ULL) {
         news5000_dmac3_write((uint32)(pa - 0x1E400000ULL), (uint32)val);
         return TRUE;
@@ -524,6 +596,9 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
     }
 
     if (pa >= 0x1F520000ULL && pa < 0x1F520010ULL)
+        return TRUE;
+
+    if (pa >= 0x1F700000ULL && pa < 0x1F700010ULL)
         return TRUE;
 
     if (pa >= 0x1F800000ULL && pa < 0x1F800010ULL) {

@@ -39,9 +39,6 @@
 
 #include "sim_defs.h"
 
-#define RQ_QTIME        100
-#define RQ_XTIME        200
-#define OLDPC           kn210_oldpc()
 #define UNIBUS          0
 #define DEV_RDX         16
 
@@ -53,16 +50,46 @@
 #define DEV_MBUS        (1u << DEV_V_MBUS)
 
 #define IOBA_AUTO       0x10001468u     /* Standard Q-bus CSR 0172150 */
-#define IVCL(dv)        0
 
 #define READ            0
 #define WRITE           1
 #define WRITEB          2
 #define STOP_RQ         SCPE_IERR
+#define STOP_SANITY     SCPE_IERR
 
 #define VEC_Q           0x0000
-#define SET_INT(dv)     kn210_rq_set_int()
-#define CLR_INT(dv)     kn210_rq_clr_int()
+#define VEC_QBUS        1
+#define VEC_FLOAT       0
+
+#define VA_N_OFF        9
+#define VA_M_OFF        ((1u << VA_N_OFF) - 1u)
+#define VA_GETVPN(x)    (((x) >> VA_N_OFF) & 0x3FFFFFu)
+#define PTE_V           0x80000000u
+#define VAX_IDLE_ULT1X  0x04u
+
+static inline uint32 ReadL(uint32 pa)
+{
+    (void)pa;
+    return 0;
+}
+#define MT_MAXFR        (1 << 16)
+
+#define INT_V_RQ        0
+#define INT_V_TQ        1
+#define INT_V_XQ        2
+#define INT_V_VHRX      3
+#define INT_V_VHTX      4
+
+#define INT_RQ          (1u << INT_V_RQ)
+#define INT_TQ          (1u << INT_V_TQ)
+#define INT_XQ          (1u << INT_V_XQ)
+#define INT_VHRX        (1u << INT_V_VHRX)
+#define INT_VHTX        (1u << INT_V_VHTX)
+
+#define IVCL(dv)        INT_V_##dv
+#define IREQ(dv)        kn210_qbus_int_req
+#define SET_INT(dv)     kn210_qbus_set_int(INT_##dv)
+#define CLR_INT(dv)     kn210_qbus_clr_int(INT_##dv)
 
 typedef struct {
     uint32 ba;
@@ -72,13 +99,16 @@ typedef struct {
     int32 vnum;
     int32 vloc;
     int32 vec;
-    int32 (*ack[1])(void);
+    int32 (*ack[2])(void);
     uint32 ulnt;
 } DIB;
 
 extern uint32 kn210_oldpc(void);
-extern void kn210_rq_set_int(void);
-extern void kn210_rq_clr_int(void);
+extern int32 fault_PC;
+extern uint32 cpu_idle_mask;
+extern uint32 kn210_qbus_int_req;
+extern void kn210_qbus_set_int(uint32 mask);
+extern void kn210_qbus_clr_int(uint32 mask);
 extern int32 Map_ReadB(uint32 ba, int32 bc, uint8 *buf);
 extern int32 Map_ReadW(uint32 ba, int32 bc, uint16 *buf);
 extern int32 Map_WriteB(uint32 ba, int32 bc, const uint8 *buf);
@@ -87,11 +117,7 @@ extern t_stat set_addr(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 extern t_stat show_addr(FILE *st, UNIT *uptr, int32 val, CONST void *desc);
 extern t_stat set_addr_flt(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 extern t_stat show_vec(FILE *st, UNIT *uptr, int32 val, CONST void *desc);
-static inline t_stat auto_config(const char *name, int32 num)
-{
-    (void)name;
-    (void)num;
-    return SCPE_OK;
-}
+extern t_stat set_vec(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
+extern t_stat auto_config(const char *name, int32 num);
 
 #endif /* _KN210_QBUS_DEFS_H_ */

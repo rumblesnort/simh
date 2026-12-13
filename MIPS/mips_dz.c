@@ -42,6 +42,13 @@
 extern void mips_dz_irq_set(void);
 extern void mips_dz_irq_clr(void);
 extern void mips_lp_putchar(uint8 ch);
+#if !defined(MIPS_MACH_MIPSMATE)
+extern void mips_lk201_reset(void);
+extern void mips_lk201_kbd_tx(uint8 byte);
+extern void mips_lk201_mouse_tx(uint8 byte);
+extern t_bool mips_lk201_kbd_pop(uint8 *out);
+extern t_bool mips_lk201_mouse_pop(uint8 *out);
+#endif
 
 #if defined(MIPS_MACH_MIPSMATE)
 #define DZ_CONS_LINE    0u
@@ -155,6 +162,9 @@ static t_stat dz_reset(DEVICE *dptr)
 {
     (void)dptr;
     dz_clear_state();
+#if !defined(MIPS_MACH_MIPSMATE)
+    mips_lk201_reset();
+#endif
     sim_activate(&dz_unit[0], dz_unit[0].wait);
     return SCPE_OK;
 }
@@ -171,6 +181,25 @@ static t_stat dz_rx_svc(UNIT *uptr)
             dz_update_irq();
         }
     }
+#if !defined(MIPS_MACH_MIPSMATE)
+    {
+        uint8 b;
+        while (mips_lk201_kbd_pop(&b) && dz_rx_count < DZ_RX_FIFO_SIZE) {
+            dz_rx_fifo[dz_rx_tail] = (uint16)(0x8000u | (0u << 8) | b);
+            dz_rx_tail = (dz_rx_tail + 1u) % DZ_RX_FIFO_SIZE;
+            dz_rx_count++;
+            dz_csr |= DZ_CSR_RDONE;
+            dz_update_irq();
+        }
+        while (mips_lk201_mouse_pop(&b) && dz_rx_count < DZ_RX_FIFO_SIZE) {
+            dz_rx_fifo[dz_rx_tail] = (uint16)(0x8000u | (1u << 8) | b);
+            dz_rx_tail = (dz_rx_tail + 1u) % DZ_RX_FIFO_SIZE;
+            dz_rx_count++;
+            dz_csr |= DZ_CSR_RDONE;
+            dz_update_irq();
+        }
+    }
+#endif
     sim_activate(uptr, uptr->wait);
     return SCPE_OK;
 }
@@ -240,6 +269,29 @@ void mips_dz_write(uint32 offset, uint32 data)
             sim_putchar(c);
         else if (tline == 2u)
             mips_lp_putchar(c);
+#if !defined(MIPS_MACH_MIPSMATE)
+        else if (tline == 0u) {
+            uint8 b;
+            mips_lk201_kbd_tx(c);
+            while (mips_lk201_kbd_pop(&b) && dz_rx_count < DZ_RX_FIFO_SIZE) {
+                dz_rx_fifo[dz_rx_tail] = (uint16)(0x8000u | (0u << 8) | b);
+                dz_rx_tail = (dz_rx_tail + 1u) % DZ_RX_FIFO_SIZE;
+                dz_rx_count++;
+                dz_csr |= DZ_CSR_RDONE;
+                dz_update_irq();
+            }
+        } else if (tline == 1u) {
+            uint8 b;
+            mips_lk201_mouse_tx(c);
+            while (mips_lk201_mouse_pop(&b) && dz_rx_count < DZ_RX_FIFO_SIZE) {
+                dz_rx_fifo[dz_rx_tail] = (uint16)(0x8000u | (1u << 8) | b);
+                dz_rx_tail = (dz_rx_tail + 1u) % DZ_RX_FIFO_SIZE;
+                dz_rx_count++;
+                dz_csr |= DZ_CSR_RDONE;
+                dz_update_irq();
+            }
+        }
+#endif
         dz_tx_ready[tline] = FALSE;
         dz_update_scanner();
         sim_activate(&dz_unit[1], 100);

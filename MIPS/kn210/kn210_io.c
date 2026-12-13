@@ -49,6 +49,30 @@ extern t_stat rq_rd(int32 *data, int32 PA, int32 access);
 extern t_stat rq_wr(int32 data, int32 PA, int32 access);
 extern int32 rq_inta(void);
 extern DIB rq_dib;
+extern DEVICE rq_dev;
+
+extern t_stat tq_rd(int32 *data, int32 PA, int32 access);
+extern t_stat tq_wr(int32 data, int32 PA, int32 access);
+extern int32 tq_inta(void);
+extern DIB tq_dib;
+extern DEVICE tq_dev;
+
+extern t_stat xq_rd(int32 *data, int32 PA, int32 access);
+extern t_stat xq_wr(int32 data, int32 PA, int32 access);
+extern int32 xq_int(void);
+extern DIB xqa_dib;
+extern DIB xqb_dib;
+extern DEVICE xq_dev;
+extern DEVICE xqb_dev;
+
+extern DEVICE vh_dev;
+
+int32 tmxr_poll = 16000;
+int32 tmr_poll = 10000;
+int32 clk_tps = 100;
+int32 fault_PC = 0;
+uint32 cpu_idle_mask = 0;
+uint32 kn210_qbus_int_req = 0;
 
 #define KN210_ROM_SIZE      (256u * 1024u)
 #define KN210_LANCE_SIZE    (128u * 1024u)
@@ -72,7 +96,6 @@ static uint16 cqbic_ipcr = 0;
 
 /* Interrupt state */
 static uint32 kn210_ipl16_pending = 0;
-static t_bool kn210_rq_pending = FALSE;
 static t_bool kn210_ln_pending = FALSE;
 
 static const uint8 esar_mac[6] = { 0x08, 0x00, 0x2B, 0x54, 0x00, 0x01 };
@@ -139,12 +162,12 @@ static t_stat rom_reset(DEVICE *dptr)
 
 static void kn210_update_irqs(void)
 {
-    if (kn210_ln_pending)
+    if (kn210_ln_pending || (kn210_qbus_int_req & (INT_XQ | INT_VHRX | INT_VHTX)))
         mips_irq_set(0, CAUSE_IP2);
     else
         mips_irq_clr(0, CAUSE_IP2);
 
-    if (kn210_rq_pending)
+    if (kn210_qbus_int_req & (INT_RQ | INT_TQ))
         mips_irq_set(0, CAUSE_IP3);
     else
         mips_irq_clr(0, CAUSE_IP3);
@@ -153,6 +176,30 @@ static void kn210_update_irqs(void)
         mips_irq_set(0, CAUSE_IP4);
     else
         mips_irq_clr(0, CAUSE_IP4);
+}
+
+static void kn210_assign_qbus_dibs(void)
+{
+    rq_dib.ba = 0x10001468u;    /* Q-bus 0172150 */
+    tq_dib.ba = 0x10001940u;    /* Q-bus 0174500 */
+    xqa_dib.ba = 0x10001920u;   /* Q-bus 0174440 */
+    xqb_dib.ba = 0x10001930u;   /* Q-bus 0174460 */
+    {
+        DIB *vhd = (DIB *)vh_dev.ctxt;
+        if (vhd != NULL) {
+            vhd->ba = 0x10000120u;    /* Q-bus 0160440 */
+            if (vhd->vec == 0)
+                vhd->vec = 0300;
+        }
+    }
+}
+
+t_stat auto_config(const char *name, int32 num)
+{
+    (void)name;
+    (void)num;
+    kn210_assign_qbus_dibs();
+    return SCPE_OK;
 }
 
 static t_stat kn210_reset(DEVICE *dptr)
@@ -165,8 +212,9 @@ static t_stat kn210_reset(DEVICE *dptr)
     cqbic_mbr = 0;
     cqbic_ipcr = 0;
     kn210_ipl16_pending = 0;
-    kn210_rq_pending = FALSE;
+    kn210_qbus_int_req = 0;
     kn210_ln_pending = FALSE;
+    kn210_assign_qbus_dibs();
     kn210_update_irqs();
     return SCPE_OK;
 }
@@ -188,15 +236,15 @@ void kn210_ipl16_clr(uint32 bit)
     kn210_update_irqs();
 }
 
-void kn210_rq_set_int(void)
+void kn210_qbus_set_int(uint32 mask)
 {
-    kn210_rq_pending = TRUE;
+    kn210_qbus_int_req |= mask;
     kn210_update_irqs();
 }
 
-void kn210_rq_clr_int(void)
+void kn210_qbus_clr_int(uint32 mask)
 {
-    kn210_rq_pending = FALSE;
+    kn210_qbus_int_req &= ~mask;
     kn210_update_irqs();
 }
 
@@ -304,8 +352,23 @@ t_stat set_addr(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
 
 t_stat show_addr(FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 {
-    (void)uptr; (void)val; (void)desc;
-    fprintf(st, "address=10001468-1000146B (Q-bus 172150)");
+    const DIB *dptr = (const DIB *)desc;
+    (void)val;
+    if (dptr == NULL && uptr != NULL) {
+        DEVICE *dev = find_dev_from_unit(uptr);
+        if (dev != NULL)
+            dptr = (const DIB *)dev->ctxt;
+    }
+    if (dptr != NULL) {
+        uint32 qoff = dptr->ba & 0x1FFFu;
+        const char *tag = (qoff == 0x1468u) ? "M7555 RQDX3 S/N AB19021104" :
+                          (qoff == 0x1940u) ? "M7546 TQK50 S/N AB19024812" :
+                          (qoff == 0x1920u || qoff == 0x1930u) ? "M7516 DELQA S/N AB19030519" :
+                          (qoff == 0x0120u) ? "M3104 DHQ11 S/N AB19037701" : "Q-bus";
+        fprintf(st, "address=%08X-%08X (Q-bus %06o, %s)",
+                dptr->ba, dptr->ba + dptr->lnt - 1u,
+                (unsigned)(0160000u + qoff), tag);
+    }
     return SCPE_OK;
 }
 
@@ -317,9 +380,21 @@ t_stat set_addr_flt(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
 
 t_stat show_vec(FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 {
-    (void)uptr; (void)val; (void)desc;
-    fprintf(st, "vector=%03o", (unsigned)(rq_dib.vec ? rq_dib.vec : 0154));
+    const DIB *dptr = (const DIB *)desc;
+    (void)val;
+    if (dptr == NULL && uptr != NULL) {
+        DEVICE *dev = find_dev_from_unit(uptr);
+        if (dev != NULL)
+            dptr = (const DIB *)dev->ctxt;
+    }
+    fprintf(st, "vector=%03o", (unsigned)((dptr && dptr->vec) ? dptr->vec : 0));
     return SCPE_OK;
+}
+
+t_stat set_vec(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    (void)uptr; (void)val; (void)cptr; (void)desc;
+    return SCPE_NOFNC;
 }
 
 /* LANCE SRAM hooks for mips_lance.c */
@@ -361,12 +436,35 @@ static uint32 kn210_iack(uint32 off)
     if (off == 0x50u) {
         if (kn210_ln_pending)
             return 0xD4u;
+        if (kn210_qbus_int_req & INT_XQ) {
+            int32 v = xq_int();
+            kn210_update_irqs();
+            return (uint32)(0x200 + (v & 0x1FF));
+        }
+        if (kn210_qbus_int_req & INT_VHRX) {
+            DIB *vhd = (DIB *)vh_dev.ctxt;
+            int32 v = (vhd && vhd->ack[0]) ? vhd->ack[0]() : 0;
+            kn210_update_irqs();
+            return (uint32)(0x200 + (v & 0x1FF));
+        }
+        if (kn210_qbus_int_req & INT_VHTX) {
+            DIB *vhd = (DIB *)vh_dev.ctxt;
+            int32 v = (vhd && vhd->ack[1]) ? vhd->ack[1]() : 0;
+            kn210_update_irqs();
+            return (uint32)(0x200 + (v & 0x1FF));
+        }
         return 0;
     }
     if (off == 0x58u) {
-        if (kn210_rq_pending) {
+        if (kn210_qbus_int_req & INT_RQ) {
             int32 v = rq_inta();
-            kn210_rq_pending = FALSE;
+            kn210_qbus_int_req &= ~INT_RQ;
+            kn210_update_irqs();
+            return (uint32)(0x200 + (v & 0x1FF));
+        }
+        if (kn210_qbus_int_req & INT_TQ) {
+            int32 v = tq_inta();
+            kn210_qbus_int_req &= ~INT_TQ;
             kn210_update_irqs();
             return (uint32)(0x200 + (v & 0x1FF));
         }
@@ -410,9 +508,38 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
     /* Q-bus I/O page: PA 0x10000000..0x10001FFF */
     if (pa >= 0x10000000ULL && pa < 0x10002000ULL) {
         uint32 qoff = (uint32)(pa - 0x10000000ULL);
-        if (qoff >= 0x1468u && qoff < 0x146Cu) {
-            int32 dat = 0;
+        int32 dat = 0;
+        if (qoff >= 0x1468u && qoff < 0x146Cu && !(rq_dev.flags & DEV_DIS)) {
             if (rq_rd(&dat, (int32)(0x10000000u + qoff), READ) == SCPE_OK) {
+                *val = (uint32)(dat & 0xFFFF);
+                return TRUE;
+            }
+            return FALSE;
+        }
+        if (qoff >= 0x1940u && qoff < 0x1944u && !(tq_dev.flags & DEV_DIS)) {
+            if (tq_rd(&dat, (int32)(0x10000000u + qoff), READ) == SCPE_OK) {
+                *val = (uint32)(dat & 0xFFFF);
+                return TRUE;
+            }
+            return FALSE;
+        }
+        if (qoff >= 0x1920u && qoff < 0x1930u && !(xq_dev.flags & DEV_DIS)) {
+            if (xq_rd(&dat, (int32)(0x10000000u + qoff), READ) == SCPE_OK) {
+                *val = (uint32)(dat & 0xFFFF);
+                return TRUE;
+            }
+            return FALSE;
+        }
+        if (qoff >= 0x1930u && qoff < 0x1940u && !(xqb_dev.flags & DEV_DIS)) {
+            if (xq_rd(&dat, (int32)(0x10000000u + qoff), READ) == SCPE_OK) {
+                *val = (uint32)(dat & 0xFFFF);
+                return TRUE;
+            }
+            return FALSE;
+        }
+        if (qoff >= 0x0120u && qoff < 0x0130u && !(vh_dev.flags & DEV_DIS)) {
+            DIB *vhd = (DIB *)vh_dev.ctxt;
+            if (vhd && vhd->rd && vhd->rd(&dat, (int32)(0x10000000u + qoff), READ) == SCPE_OK) {
                 *val = (uint32)(dat & 0xFFFF);
                 return TRUE;
             }
@@ -552,9 +679,18 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
     /* Q-bus I/O page */
     if (pa >= 0x10000000ULL && pa < 0x10002000ULL) {
         uint32 qoff = (uint32)(pa - 0x10000000ULL);
-        if (qoff >= 0x1468u && qoff < 0x146Cu) {
-            return (rq_wr((int32)(val & 0xFFFFu), (int32)(0x10000000u + qoff),
-                          (width == 1) ? WRITEB : WRITE) == SCPE_OK);
+        int32 acc = (width == 1) ? WRITEB : WRITE;
+        if (qoff >= 0x1468u && qoff < 0x146Cu && !(rq_dev.flags & DEV_DIS))
+            return (rq_wr((int32)(val & 0xFFFFu), (int32)(0x10000000u + qoff), acc) == SCPE_OK);
+        if (qoff >= 0x1940u && qoff < 0x1944u && !(tq_dev.flags & DEV_DIS))
+            return (tq_wr((int32)(val & 0xFFFFu), (int32)(0x10000000u + qoff), acc) == SCPE_OK);
+        if (qoff >= 0x1920u && qoff < 0x1930u && !(xq_dev.flags & DEV_DIS))
+            return (xq_wr((int32)(val & 0xFFFFu), (int32)(0x10000000u + qoff), acc) == SCPE_OK);
+        if (qoff >= 0x1930u && qoff < 0x1940u && !(xqb_dev.flags & DEV_DIS))
+            return (xq_wr((int32)(val & 0xFFFFu), (int32)(0x10000000u + qoff), acc) == SCPE_OK);
+        if (qoff >= 0x0120u && qoff < 0x0130u && !(vh_dev.flags & DEV_DIS)) {
+            DIB *vhd = (DIB *)vh_dev.ctxt;
+            return (vhd && vhd->wr && vhd->wr((int32)(val & 0xFFFFu), (int32)(0x10000000u + qoff), acc) == SCPE_OK);
         }
         if (qoff == 0x1F40u) {
             cqbic_ipcr = (uint16)(val & 0xFFFFu);

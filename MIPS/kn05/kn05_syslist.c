@@ -34,12 +34,20 @@
 char sim_name[] = MIPS_MACH_SIM_NAME;
 
 extern DEVICE ln_dev;
+extern DEVICE ln1_dev;
 extern DEVICE tc_dev;
 extern DEVICE fb_dev;
+extern DEVICE rzb_dev;
 extern DEVICE pmazc_dev;
 extern DEVICE audio_dev;
 extern DEVICE cr_dev;
 extern DEVICE lp_dev;
+#if defined(MIPS_MACH_MAXINE)
+extern DEVICE xcfb_dev;
+extern DEVICE dtop_dev;
+extern DEVICE bba_dev;
+extern DEVICE fd_dev;
+#endif
 
 #if defined(MIPS_MACH_3MAX)
 extern DEVICE kn02_dev;
@@ -56,6 +64,8 @@ DEVICE *sim_devices[] = {
     &ln_dev,
     &tc_dev,
     &fb_dev,
+    &ln1_dev,
+    &rzb_dev,
     &pmazc_dev,
     &cr_dev,
     &lp_dev,
@@ -74,6 +84,9 @@ DEVICE *sim_devices[] = {
     &dz_dev,
     &rz_dev,
     &ln_dev,
+#if defined(MIPS_MACH_PMAX)
+    &fb_dev,
+#endif
     &cr_dev,
     &lp_dev,
     NULL
@@ -82,6 +95,10 @@ DEVICE *sim_devices[] = {
 extern DEVICE kn210_dev;
 extern DEVICE ssc_dev;
 extern DEVICE rq_dev;
+extern DEVICE tq_dev;
+extern DEVICE xq_dev;
+extern DEVICE xqb_dev;
+extern DEVICE vh_dev;
 
 DEVICE *sim_devices[] = {
     &cpu_dev,
@@ -90,7 +107,11 @@ DEVICE *sim_devices[] = {
     &kn210_dev,
     &ssc_dev,
     &rq_dev,
+    &tq_dev,
     &ln_dev,
+    &xq_dev,
+    &xqb_dev,
+    &vh_dev,
     &cr_dev,
     &lp_dev,
     NULL
@@ -113,6 +134,7 @@ DEVICE *sim_devices[] = {
 };
 #elif defined(MIPS_MACH_NEWS5000)
 extern DEVICE news5000_dev;
+extern DEVICE sn_dev;
 extern DEVICE scc0_dev;
 extern DEVICE rz_dev;
 
@@ -123,6 +145,7 @@ DEVICE *sim_devices[] = {
     &news5000_dev,
     &scc0_dev,
     &rz_dev,
+    &sn_dev,
     &cr_dev,
     &lp_dev,
     NULL
@@ -140,8 +163,16 @@ DEVICE *sim_devices[] = {
     &ln_dev,
     &tc_dev,
     &fb_dev,
+    &ln1_dev,
+    &rzb_dev,
     &pmazc_dev,
     &audio_dev,
+#if defined(MIPS_MACH_MAXINE)
+    &xcfb_dev,
+    &dtop_dev,
+    &bba_dev,
+    &fd_dev,
+#endif
     &cr_dev,
     &lp_dev,
     NULL

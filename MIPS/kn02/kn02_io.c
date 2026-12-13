@@ -179,6 +179,22 @@ void mips_dz_irq_clr(void)
     kn02_update_irq();
 }
 
+void mips_tc_irq_set(uint32 slot)
+{
+    if (slot < 3u) {
+        kn02_irq_pending |= (1u << slot);
+        kn02_update_irq();
+    }
+}
+
+void mips_tc_irq_clr(uint32 slot)
+{
+    if (slot < 3u) {
+        kn02_irq_pending &= ~(1u << slot);
+        kn02_update_irq();
+    }
+}
+
 t_bool ioasic_scsi_dma_enabled(void)
 {
     return TRUE;
@@ -268,7 +284,7 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
 
     if (pa >= KN02_PHYS_TC0 && pa < KN02_PHYS_TC1) {
         uint32 v = 0;
-        if (mips_tc_read(0, (uint32)(pa - KN02_PHYS_TC0), &v)) {
+        if (mips_tc_read(0, (uint32)(pa - KN02_PHYS_TC0), width, &v)) {
             *val = v;
             return TRUE;
         }
@@ -276,7 +292,7 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
     }
     if (pa >= KN02_PHYS_TC1 && pa < KN02_PHYS_TC2) {
         uint32 v = 0;
-        if (mips_tc_read(1, (uint32)(pa - KN02_PHYS_TC1), &v)) {
+        if (mips_tc_read(1, (uint32)(pa - KN02_PHYS_TC1), width, &v)) {
             *val = v;
             return TRUE;
         }
@@ -284,7 +300,7 @@ t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
     }
     if (pa >= KN02_PHYS_TC2 && pa < KN02_PHYS_TC3) {
         uint32 v = 0;
-        if (mips_tc_read(2, (uint32)(pa - KN02_PHYS_TC2), &v)) {
+        if (mips_tc_read(2, (uint32)(pa - KN02_PHYS_TC2), width, &v)) {
             *val = v;
             return TRUE;
         }
@@ -372,11 +388,11 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
         return FALSE;
 
     if (pa >= KN02_PHYS_TC0 && pa < KN02_PHYS_TC1)
-        return mips_tc_write(0, (uint32)(pa - KN02_PHYS_TC0), (uint32)val);
+        return mips_tc_write(0, (uint32)(pa - KN02_PHYS_TC0), width, (uint32)val);
     if (pa >= KN02_PHYS_TC1 && pa < KN02_PHYS_TC2)
-        return mips_tc_write(1, (uint32)(pa - KN02_PHYS_TC1), (uint32)val);
+        return mips_tc_write(1, (uint32)(pa - KN02_PHYS_TC1), width, (uint32)val);
     if (pa >= KN02_PHYS_TC2 && pa < KN02_PHYS_TC3)
-        return mips_tc_write(2, (uint32)(pa - KN02_PHYS_TC2), (uint32)val);
+        return mips_tc_write(2, (uint32)(pa - KN02_PHYS_TC2), width, (uint32)val);
     if (pa >= KN02_PHYS_TC3 && pa < KN02_PHYS_TC5)
         return FALSE;
 

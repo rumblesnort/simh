@@ -115,6 +115,9 @@ def main():
             "uda0 at uba0",
             "uq0 at uda0 csr 172150",
             "ra0 at uq0 slave 0",
+            "klesiu0 at uba0",
+            "uq16 at klesiu0 csr 174500",
+            "tms0 at uq16 slave 0 (TK50)",
             "STANDALONE ULTRIX ENVIRONMENT",
         ):
             if expected not in out:

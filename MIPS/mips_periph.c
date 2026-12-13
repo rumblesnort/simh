@@ -49,11 +49,11 @@ static UNIT pmazc_unit[2] = {
 static const char *pmazc_description(DEVICE *dptr)
 {
     (void)dptr;
-    return "DEC PMAZC-AA Dual-Channel TURBOchannel Fast SCSI-2 Controller (asc1/asc2, 14 external SCSI targets)";
+    return "DEC PMAZC-AA (54-21352-01) Dual-Channel TURBOchannel Fast SCSI-2 Controller (asc1/asc2, 14 targets, S/N AB24088310)";
 }
 
 static MTAB pmazc_mod[] = {
-    { MTAB_XTD|MTAB_VDV, 0, "DEC PMAZC-AA Dual-Channel Fast SCSI-2 (asc1/asc2)", NULL, NULL, NULL, NULL, "Display PMAZC-AA capabilities" },
+    { MTAB_XTD|MTAB_VDV, 0, "DEC PMAZC-AA (54-21352-01) Dual-Channel Fast SCSI-2 (asc1/asc2, S/N AB24088310)", NULL, NULL, NULL, NULL, "Display PMAZC-AA capabilities" },
     { 0 }
 };
 
@@ -79,11 +79,11 @@ static UNIT audio_unit = { UDATA(NULL, UNIT_DISABLE, 0) };
 static const char *audio_description(DEVICE *dptr)
 {
     (void)dptr;
-    return "DEC PMAD-BA / LoFi TURBOchannel Audio/ISDN Card (Motorola DSP56001 + AMD Am79C30A codec)";
+    return "DEC PMAD-BA / LoFi (54-20650-01) TURBOchannel Audio/ISDN Card (DSP56001 + Am79C30A, S/N AB23077419)";
 }
 
 static MTAB audio_mod[] = {
-    { MTAB_XTD|MTAB_VDV, 0, "DEC PMAD-BA / LoFi (DSP56001 + Am79C30A)", NULL, NULL, NULL, NULL, "Display DECaudio card" },
+    { MTAB_XTD|MTAB_VDV, 0, "DEC PMAD-BA / LoFi (54-20650-01) Audio/ISDN (DSP56001 + Am79C30A, S/N AB23077419)", NULL, NULL, NULL, NULL, "Display DECaudio card" },
     { 0 }
 };
 
@@ -130,7 +130,7 @@ static t_stat cr_show_mode(FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 static const char *cr_description(DEVICE *dptr)
 {
     (void)dptr;
-    return "Card Reader Interface (SCSI/RS-232 Magnetic Stripe, Smart Card/Badge, and Documation/Cardamation 80-col Punched Card Reader)";
+    return "DEC CR11 / Documation M200 / MagStripe Card Reader Interface (S/N KA18033104)";
 }
 
 static MTAB cr_mod[] = {
@@ -170,11 +170,11 @@ void mips_lp_putchar(uint8 ch)
 static const char *lp_description(DEVICE *dptr)
 {
     (void)dptr;
-    return "Serial Printer & Auxiliary RS-232 Port (DEC LN03 / LA75 / DECserver on SCC0/SCC1 Ch A)";
+    return "DEC LN03 / LA75 Serial Printer & Auxiliary RS-232 Port on SCC0/SCC1 Ch A (S/N KA18041922)";
 }
 
 static MTAB lp_mod[] = {
-    { MTAB_XTD|MTAB_VDV, 0, "DEC LN03 / LA75 / DECserver on SCC0/SCC1 Ch A", NULL, NULL, NULL, NULL, "Display serial printer port" },
+    { MTAB_XTD|MTAB_VDV, 0, "DEC LN03 / LA75 Serial Printer & Auxiliary RS-232 Port (S/N KA18041922)", NULL, NULL, NULL, NULL, "Display serial printer port" },
     { 0 }
 };
 

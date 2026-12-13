@@ -42,6 +42,13 @@ extern void ioasic_irq_set(uint32 bit);
 extern t_bool ioasic_scc1_rx_dma_put(uint8 ch);
 extern void ioasic_irq_clr(uint32 bit);
 extern void mips_lp_putchar(uint8 ch);
+#if !defined(MIPS_MACH_NEWS5000) && !defined(MIPS_MACH_NEWS3400)
+extern void mips_lk201_reset(void);
+extern void mips_lk201_kbd_tx(uint8 byte);
+extern void mips_lk201_mouse_tx(uint8 byte);
+extern t_bool mips_lk201_kbd_pop(uint8 *out);
+extern t_bool mips_lk201_mouse_pop(uint8 *out);
+#endif
 #define IOASIC_INTR_SCC0    (1u << 6)
 #define IOASIC_INTR_SCC1    (1u << 7)
 
@@ -167,6 +174,18 @@ static void scc_update_irq(uint32 chip)
         ioasic_irq_clr(s->irq_bit);
 }
 
+static void scc_push_rx(uint32 chip, uint32 ch_idx, uint8 b)
+{
+    SCC_CHAN *c = &scc[chip & 1u].ch[ch_idx & 1u];
+    if (c->rx_count < SCC_RX_FIFO_SIZE) {
+        c->rx_fifo[c->rx_tail] = b;
+        c->rx_tail = (c->rx_tail + 1) % SCC_RX_FIFO_SIZE;
+        c->rx_count++;
+        c->rr[0] |= 0x01;
+        scc_update_irq(chip & 1u);
+    }
+}
+
 static t_stat scc_reset(DEVICE *dptr)
 {
     uint32 chip = (dptr == &scc1_dev) ? 1 : 0;
@@ -180,6 +199,10 @@ static t_stat scc_reset(DEVICE *dptr)
     if (chip == 0)
         sim_activate(&scc0_unit[0], scc0_unit[0].wait);
 #else
+    if (chip == 0) {
+        mips_lk201_reset();
+        sim_activate(&scc0_unit[0], scc0_unit[0].wait);
+    }
     if (chip == 1)
         sim_activate(&scc1_unit[0], scc1_unit[0].wait);
 #endif
@@ -219,7 +242,10 @@ static t_stat scc0_rx_svc(UNIT *uptr)
     }
     sim_activate(uptr, uptr->wait);
 #else
-    (void)uptr;
+    uint8 b;
+    while (mips_lk201_mouse_pop(&b))
+        scc_push_rx(0, 1, b); /* SCC0 Ch A = VSXXX-AA mouse */
+    sim_activate(uptr, uptr->wait);
 #endif
     return SCPE_OK;
 }
@@ -230,16 +256,16 @@ static t_stat scc1_rx_svc(UNIT *uptr)
     if (ch >= SCPE_KFLAG) {
         uint8 c = (uint8)(ch & 0xFF);
         if (!ioasic_scc1_rx_dma_put(c)) {
-            SCC_CHAN *cb = &scc[1].ch[0]; /* Ch B = serial console */
-            if (cb->rx_count < SCC_RX_FIFO_SIZE) {
-                cb->rx_fifo[cb->rx_tail] = c;
-                cb->rx_tail = (cb->rx_tail + 1) % SCC_RX_FIFO_SIZE;
-                cb->rx_count++;
-                cb->rr[0] |= 0x01;
-                scc_update_irq(1);
-            }
+            scc_push_rx(1, 0, c); /* SCC1 Ch B = serial console */
         }
     }
+#if !defined(MIPS_MACH_MAXINE) && !defined(MIPS_MACH_NEWS5000) && !defined(MIPS_MACH_NEWS3400)
+    {
+        uint8 b;
+        while (mips_lk201_kbd_pop(&b))
+            scc_push_rx(1, 1, b); /* SCC1 Ch A = LK201 keyboard */
+    }
+#endif
     sim_activate(uptr, uptr->wait);
     return SCPE_OK;
 }
@@ -328,7 +354,17 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
 #else
         if (chip == 1 && ch_idx == 0)
             sim_putchar(val);
-        else if (ch_idx == 1)
+        else if (chip == 1 && ch_idx == 1) {
+            uint8 b;
+            mips_lk201_kbd_tx(val);
+            while (mips_lk201_kbd_pop(&b))
+                scc_push_rx(1, 1, b);
+        } else if (chip == 0 && ch_idx == 1) {
+            uint8 b;
+            mips_lk201_mouse_tx(val);
+            while (mips_lk201_mouse_pop(&b))
+                scc_push_rx(0, 1, b);
+        } else if (chip == 0 && ch_idx == 0)
             mips_lp_putchar(val);
 #endif
         c->rr[0] &= ~0x04;
@@ -357,7 +393,17 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
 #else
             if (chip == 1 && ch_idx == 0)
                 sim_putchar(val);
-            else if (ch_idx == 1)
+            else if (chip == 1 && ch_idx == 1) {
+                uint8 b;
+                mips_lk201_kbd_tx(val);
+                while (mips_lk201_kbd_pop(&b))
+                    scc_push_rx(1, 1, b);
+            } else if (chip == 0 && ch_idx == 1) {
+                uint8 b;
+                mips_lk201_mouse_tx(val);
+                while (mips_lk201_mouse_pop(&b))
+                    scc_push_rx(0, 1, b);
+            } else if (chip == 0 && ch_idx == 0)
                 mips_lp_putchar(val);
 #endif
             c->rr[0] &= ~0x04;

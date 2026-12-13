@@ -108,9 +108,6 @@
 #define OLDPC           fault_PC
 extern int32 fault_PC;
 
-#elif defined (VM_MIPS)                                 /* MIPS Q-bus (KN210/KN220) */
-#include "kn210/kn210_qbus_defs.h"
-
 #else                                                   /* PDP-11 version */
 #include "pdp11_defs.h"
 #define RQ_QTIME        200

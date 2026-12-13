@@ -111,23 +111,33 @@ static const char *ln_description(DEVICE *dptr)
 {
     (void)dptr;
 #if defined(MIPS_MACH_3MAX)
-    return "AMD Am7990 LANCE 10Mb Ethernet, PA 0x1F900000, PMAD-AA 128KB linear SRAM";
-#elif defined(MIPS_MACH_PMAX) || defined(MIPS_MACH_MIPSMATE) || defined(MIPS_MACH_MIPSFAIR)
-    return "AMD Am7990 LANCE 10Mb Ethernet, PA 0x18000000, 64KB gap2 SRAM at 0x19000000";
+    return "DEC PMAD-AA (54-19882-01) Am7990 LANCE 10Mb Ethernet, PA 0x1F900000, 128KB SRAM, S/N KA20014806";
+#elif defined(MIPS_MACH_MIPSFAIR)
+    return "DEC KN210 On-Board Am7990 LANCE 10Mb Ethernet, PA 0x10084400, 128KB SRAM at 0x10100000";
+#elif defined(MIPS_MACH_PMAX) || defined(MIPS_MACH_MIPSMATE)
+    return "DEC KN01/KN230 On-Board Am7990 LANCE 10Mb Ethernet, PA 0x18000000, 64KB gap2 SRAM at 0x19000000";
+#elif defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+    return "DEC On-Board Am7990 LANCE 10Mb Ethernet, PA 0x1C0C0000, IOASIC gap16 DMA";
 #else
-    return "AMD Am7990 LANCE 10Mb Ethernet, PA 0x1F8C0000, IOASIC gap16 DMA, AUI/DESTA/H4005";
+    return "DEC On-Board Am7990 LANCE 10Mb Ethernet, PA 0x1F8C0000, IOASIC gap16 DMA";
 #endif
 }
 
 static MTAB ln_mod[] = {
 #if defined(MIPS_MACH_3MAX)
-    { MTAB_XTD | MTAB_VDV, 0, "AMD Am7990 LANCE 10Mb Ethernet, PA 0x1F900000, PMAD-AA 128KB linear SRAM", NULL,
+    { MTAB_XTD | MTAB_VDV, 0, "DEC PMAD-AA (54-19882-01) Am7990 LANCE 10Mb Ethernet, PA 0x1F900000, S/N KA20014806", NULL,
       NULL, NULL, NULL, "Display LANCE controller" },
-#elif defined(MIPS_MACH_PMAX) || defined(MIPS_MACH_MIPSMATE) || defined(MIPS_MACH_MIPSFAIR)
-    { MTAB_XTD | MTAB_VDV, 0, "AMD Am7990 LANCE 10Mb Ethernet, PA 0x18000000, 64KB gap2 SRAM at 0x19000000", NULL,
+#elif defined(MIPS_MACH_MIPSFAIR)
+    { MTAB_XTD | MTAB_VDV, 0, "DEC KN210 Am7990 LANCE 10Mb Ethernet, PA 0x10084400, 128KB SRAM at 0x10100000", NULL,
+      NULL, NULL, NULL, "Display LANCE controller" },
+#elif defined(MIPS_MACH_PMAX) || defined(MIPS_MACH_MIPSMATE)
+    { MTAB_XTD | MTAB_VDV, 0, "DEC KN01/KN230 Am7990 LANCE 10Mb Ethernet, PA 0x18000000, 64KB gap2 SRAM at 0x19000000", NULL,
+      NULL, NULL, NULL, "Display LANCE controller" },
+#elif defined(MIPS_MACH_3MIN) || defined(MIPS_MACH_MAXINE)
+    { MTAB_XTD | MTAB_VDV, 0, "DEC Am7990 LANCE 10Mb Ethernet, PA 0x1C0C0000, IOASIC gap16 DMA", NULL,
       NULL, NULL, NULL, "Display LANCE controller" },
 #else
-    { MTAB_XTD | MTAB_VDV, 0, "AMD Am7990 LANCE 10Mb Ethernet, PA 0x1F8C0000, IOASIC gap16 DMA", NULL,
+    { MTAB_XTD | MTAB_VDV, 0, "DEC Am7990 LANCE 10Mb Ethernet, PA 0x1F8C0000, IOASIC gap16 DMA", NULL,
       NULL, NULL, NULL, "Display LANCE controller" },
 #endif
     { MTAB_XTD | MTAB_VDV, 0, "MAC", "MAC=xx:xx:xx:xx:xx:xx",

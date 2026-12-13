@@ -1,0 +1,33 @@
+# Upstream Open SIMH Modifications Log
+
+This file tracks **all** modifications made to upstream Open SIMH (`upstream/master`, base `87eb7d5e`) outside of our clean-room `alpha/`, `MIPS/`, and `UPSTREAM_CHANGES.md` additions.
+
+When rebasing or merging a new upstream Open SIMH release, re-apply or verify each item below.
+
+## 1. Core SIMH Framework (2 files)
+- **`sim_timer.c`** (`PRIORITY_BELOW_NORMAL`):
+  - Wrapped `sched_priority.sched_priority = min_prio` in `#if defined(__APPLE__)` early return (`SCPE_OK`) so Apple Silicon QoS does not pin the main CPU simulation loop to Efficiency cores when running from a TTY.
+- **`sim_video.c`**:
+  - Added `#if defined (HAVE_ZLIB_NG)` branch in `vid_version()` for `zlib-ng` version reporting.
+
+## 2. Shared PDP-11 / VAX Device Headers (1 file)
+- **`PDP11/pdp11_uqssp.h`**:
+  - Added `#if defined (MIPS_MACH_ISIS)` `#define UQ_ADDR 0x3FFFFFFE` for KDM70 XMI 30-bit physical addressing on `isis` (`KN5800`).
+- *Note*: `PDP11/pdp11_rq.c`, `PDP11/pdp11_tq.c`, `PDP11/pdp11_vh.c`, `PDP11/pdp11_xq.c`, and `PDP11/pdp11_xq.h` are **unmodified** upstream files, reused on `mipsfair` (`KN210`) and `isis` (`KN5800`) via `-I MIPS/kn210 -DVM_VAX` and `MIPS/kn210/vax_defs.h`.
+
+## 3. Build System & Packaging (4 files)
+- **`makefile`**:
+  - Added `miata` (`alpha`) and MIPS targets (`ds5900`, `3maxplus`, `3min`, `maxine`, `3max`, `pmax`, `mipsmate`, `mipsfair`, `isis`, `news5000`, `mips`) plus `NETWORK_USEFUL` / `VIDEO_USEFUL` wiring.
+  - `KN210_OPT = ${DS5900_OPT} -I ${KN210D} -I ${PDP11D} -DVM_VAX`.
+- **`cmake/simh-simulators.cmake`**, **`cmake/simh-packaging.cmake`**, **`cmake/simgen/packaging.py`**:
+  - Updated `alpha` -> `miata` (`alpha/miata`) target registration.
+
+## 4. Repository Metadata (2 files)
+- **`.gitignore`**: Added Alpha/MIPS firmware build & test artifact ignores.
+- **`LICENSE.txt`**: Added clean-room `BSD-3-Clause` attribution for `alpha/` and `MIPS/`.
+
+## Rebasing Checklist
+```sh
+git diff --stat upstream/master -- ':!MIPS' ':!alpha' ':!UPSTREAM_CHANGES.md'
+```
+Only the 9 files listed above should appear.

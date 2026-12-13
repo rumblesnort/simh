@@ -233,16 +233,39 @@ void kn210_ipl16_clr(uint32 bit)
     kn5800_update_irqs();
 }
 
-void kn210_rq_set_int(void)
+int32 fault_PC = 0;
+uint32 cpu_idle_mask = 0;
+uint32 kn210_qbus_int_req = 0;
+
+void kn210_qbus_set_int(uint32 mask)
 {
-    kn5800_rq_pending = TRUE;
-    kn5800_update_irqs();
+    kn210_qbus_int_req |= mask;
+    if (mask & INT_RQ) {
+        kn5800_rq_pending = TRUE;
+        kn5800_update_irqs();
+    }
 }
 
-void kn210_rq_clr_int(void)
+void kn210_qbus_clr_int(uint32 mask)
 {
-    kn5800_rq_pending = FALSE;
-    kn5800_update_irqs();
+    kn210_qbus_int_req &= ~mask;
+    if (mask & INT_RQ) {
+        kn5800_rq_pending = FALSE;
+        kn5800_update_irqs();
+    }
+}
+
+t_stat auto_config(const char *name, int32 num)
+{
+    (void)name;
+    (void)num;
+    return SCPE_OK;
+}
+
+t_stat set_vec(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    (void)uptr; (void)val; (void)cptr; (void)desc;
+    return SCPE_NOFNC;
 }
 
 /* Direct 32-bit physical RAM DMA for KDM70 on XMI */
