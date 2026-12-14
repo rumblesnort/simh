@@ -714,7 +714,7 @@ def _extract_labels(stmt: str) -> Tuple[List[str], str]:
     return labels, rest
 
 
-def assemble(entry_path: str, default_base: int = 0) -> Tuple[bytes, Dict[str, int], int, List[str]]:
+def assemble(entry_path: str, default_base: int = 0, arch: str = "ev5") -> Tuple[bytes, Dict[str, int], int, List[str]]:
     lines = preprocess_file(entry_path)
     syms: Dict[str, int] = {}
     local_addrs: List[Tuple[int, int, int]] = []  # (stmt_idx, num, addr)
@@ -1039,37 +1039,75 @@ def assemble(entry_path: str, default_base: int = 0) -> Tuple[bytes, Dict[str, i
                     raise AsmError(f"CALL_PAL code out of range: {fn:#x}", sl.loc)
                 words = [fn]
             elif op in ("HW_MFPR", "HW_MTPR"):
-                if len(args) != 2:
-                    raise AsmError(f"{op} requires 2 operands (reg, ipr)", sl.loc)
+                if len(args) not in (2, 3):
+                    raise AsmError(f"{op} requires 2 or 3 operands (reg, ipr[, scbd])", sl.loc)
                 reg = parse_ireg(args[0], sl.loc)
-                ipr = parser.eval(args[1]) & 0xFFFF
+                ipr = parser.eval(args[1])
+                scbd = parser.eval(args[2]) if len(args) == 3 else 0
                 opc = 0x19 if op == "HW_MFPR" else 0x1D
-                words = [(opc << 26) | (reg << 21) | (reg << 16) | ipr]
+                if arch == "ev6":
+                    if op == "HW_MFPR":
+                        words = [(opc << 26) | (reg << 21) | (31 << 16) | ((ipr & 0xFF) << 8) | (scbd & 0xFF)]
+                    else:
+                        words = [(opc << 26) | (31 << 21) | (reg << 16) | ((ipr & 0xFF) << 8) | (scbd & 0xFF)]
+                else:
+                    words = [(opc << 26) | (reg << 21) | (reg << 16) | (ipr & 0xFFFF)]
             elif op.startswith("HW_LD") or op.startswith("HW_ST"):
                 if len(args) != 2:
                     raise AsmError(f"{op} requires 2 operands (ra, disp(rb))", sl.loc)
                 base_op, _, mod_str = op.partition("/")
                 opc = 0x1B if base_op == "HW_LD" else 0x1F
                 flags = 0
-                if mod_str:
-                    # Support single-letter chains (/VQ, /V, /PQ, /A, /QL) or slash-separated words (/PHYS/QUAD)
-                    if "/" in mod_str or len(mod_str) > 3 and mod_str.upper() in EV5_LD_ST_MODS:
-                        for tok in mod_str.split("/"):
-                            if tok not in EV5_LD_ST_MODS:
-                                raise AsmError(f"Unknown HW_LD/HW_ST modifier /{tok}", sl.loc)
-                            flags |= EV5_LD_ST_MODS[tok]
-                    else:
-                        for ch in mod_str:
-                            if ch not in EV5_LD_ST_MODS:
-                                raise AsmError(f"Unknown HW_LD/HW_ST flag '{ch}' in {op}", sl.loc)
-                            flags |= EV5_LD_ST_MODS[ch]
-                ra = parse_ireg(args[0], sl.loc)
-                disp, rb = parse_mem_op(args[1], parser, sl.loc)
-                if pass_num == 1 and parser.unresolved:
-                    disp = 0
-                if disp < -0x200 or disp > 0x1FF:
-                    raise AsmError(f"HW_LD/HW_ST 10-bit displacement out of range (-512..511): {disp}", sl.loc)
-                words = [(opc << 26) | (ra << 21) | (rb << 16) | flags | (disp & 0x3FF)]
+                if arch == "ev6":
+                    ev6_mods = {"P": 0x0000, "L": 0x0000, "Q": 0x1000, "V": 0x2000, "A": 0x4000, "C": 0x8000,
+                                "PHYS": 0x0000, "LONG": 0x0000, "QUAD": 0x1000, "VIRT": 0x2000, "ALT": 0x4000, "LOCK": 0x8000}
+                    if mod_str:
+                        if "/" in mod_str or mod_str.upper() in ev6_mods:
+                            for tok in mod_str.split("/"):
+                                if tok.upper() not in ev6_mods:
+                                    raise AsmError(f"Unknown EV6 HW_LD/HW_ST modifier /{tok}", sl.loc)
+                                flags |= ev6_mods[tok.upper()]
+                        else:
+                            for ch in mod_str:
+                                if ch.upper() not in ev6_mods:
+                                    raise AsmError(f"Unknown EV6 HW_LD/HW_ST flag '{ch}' in {op}", sl.loc)
+                                flags |= ev6_mods[ch.upper()]
+                    ra = parse_ireg(args[0], sl.loc)
+                    disp, rb = parse_mem_op(args[1], parser, sl.loc)
+                    if pass_num == 1 and parser.unresolved:
+                        disp = 0
+                    if disp < -0x800 or disp > 0x7FF:
+                        raise AsmError(f"EV6 HW_LD/HW_ST 12-bit displacement out of range (-2048..2047): {disp}", sl.loc)
+                    words = [(opc << 26) | (ra << 21) | (rb << 16) | flags | (disp & 0xFFF)]
+                else:
+                    if mod_str:
+                        # Support single-letter chains (/VQ, /V, /PQ, /A, /QL) or slash-separated words (/PHYS/QUAD)
+                        if "/" in mod_str or len(mod_str) > 3 and mod_str.upper() in EV5_LD_ST_MODS:
+                            for tok in mod_str.split("/"):
+                                if tok not in EV5_LD_ST_MODS:
+                                    raise AsmError(f"Unknown HW_LD/HW_ST modifier /{tok}", sl.loc)
+                                flags |= EV5_LD_ST_MODS[tok]
+                        else:
+                            for ch in mod_str:
+                                if ch not in EV5_LD_ST_MODS:
+                                    raise AsmError(f"Unknown HW_LD/HW_ST flag '{ch}' in {op}", sl.loc)
+                                flags |= EV5_LD_ST_MODS[ch]
+                    ra = parse_ireg(args[0], sl.loc)
+                    disp, rb = parse_mem_op(args[1], parser, sl.loc)
+                    if pass_num == 1 and parser.unresolved:
+                        disp = 0
+                    if disp < -0x200 or disp > 0x1FF:
+                        raise AsmError(f"HW_LD/HW_ST 10-bit displacement out of range (-512..511): {disp}", sl.loc)
+                    words = [(opc << 26) | (ra << 21) | (rb << 16) | flags | (disp & 0x3FF)]
+            elif op in ("HW_RET", "HW_RET_STALL", "HW_RET/STALL"):
+                if len(args) != 1:
+                    raise AsmError(f"{op} requires 1 operand ((rb))", sl.loc)
+                rb_tok = args[0].strip()
+                if rb_tok.startswith("(") and rb_tok.endswith(")"):
+                    rb_tok = rb_tok[1:-1].strip()
+                rb = parse_ireg(rb_tok, sl.loc)
+                stall = 0x8000 if op != "HW_RET" else 0
+                words = [(0x1E << 26) | (31 << 21) | (rb << 16) | stall]
             elif op in ("HW_REI", "HW_REI/S"):
                 # [EV5HRM] Sec. 2.5 / alpha_ev5_pal.c: opcode 0x1E, bit 15=1 (0x8000), bit 14=HW_REI/S (0x4000)
                 val = (0x1E << 26) | (0x1F << 21) | (0x1F << 16) | 0x8000
@@ -1136,12 +1174,13 @@ def main() -> int:
     ap.add_argument("--format", choices=("bin", "elf64"), default="bin", help="Output format")
     ap.add_argument("--base", default="0x400000", help="Default origin/load address")
     ap.add_argument("--entry-sym", default="_srm_entry", help="Entry symbol for ELF64")
+    ap.add_argument("--arch", choices=("ev5", "ev6"), default="ev5", help="Target Alpha microarchitecture")
     ap.add_argument("--listing", help="Optional assembly listing output path")
     ap.add_argument("--symmap", help="Optional symbol map output path")
     args = ap.parse_args()
 
     default_base = int(args.base, 0)
-    data, syms, actual_base, listing = assemble(args.input, default_base=default_base)
+    data, syms, actual_base, listing = assemble(args.input, default_base=default_base, arch=args.arch)
 
     out_dir = os.path.dirname(os.path.abspath(args.output))
     if out_dir:

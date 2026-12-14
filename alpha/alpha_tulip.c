@@ -146,7 +146,13 @@ static const uint32 tu_pci_slot_map[TU_MAX_NICS][3] = {
     /* { bus, slot, default_pyxis_irq_bit } */
     /* OS QUIRK (Linux miata_map_irq / sys_miata.c): TU0 moved from PCI1 slot 7 (IRQ 24) to PCI0 slot 3 (IRQ 8 / SRM irq 0).
        Linux hardcodes the onboard 21143 at 00:03.0 (IdSel 14) and misroutes PCI1 slot 7; DU, VMS, NetBSD, OpenBSD also expect 00:03.0. */
+#ifdef ALPHA_CLIPPER
+    /* OS QUIRK (NetBSD/OpenBSD dec_6600): place TU0 at PCI0 slot 3 (cfg3c = 8 -> DRIR bit 8)
+       instead of slot 1 (cfg3c = 0), since BSD treats PCI IRQ 0 as "no IRQ". */
+    { 0u,  3u,  8u },                                   /* TU0: PCI0 slot 3 (Clipper DRIR bit 8) */
+#else
     { 0u,  3u,  8u },                                   /* TU0: PCI0 slot 3 (real Miata onboard 21143, IdSel 14, Pyxis IRQ bit 8) */
+#endif
     { 1u,  9u, 25u },                                   /* TU1: PCI1 slot 9 */
     { 1u, 10u, 26u },                                   /* TU2: PCI1 slot 10 */
     { 1u, 11u, 27u },                                   /* TU3: PCI1 slot 11 */
@@ -262,6 +268,13 @@ nic->bus = tu_pci_slot_map[idx][0];
 nic->slot = tu_pci_slot_map[idx][1];
 nic->default_irq = tu_pci_slot_map[idx][2];
 nic->asserted_irq = 64u;
+#ifdef ALPHA_CLIPPER
+if (idx == 0u) {
+    nic->cfg[0x10] = 0x01u; nic->cfg[0x11] = 0x84u;     /* BAR0 = I/O 0x8400 */
+    nic->cfg[0x15] = 0x10u; nic->cfg[0x17] = 0x09u;     /* BAR1 = MEM 0x09001000 */
+    nic->cfg[0x3C] = 8u;                                /* Clipper DRIR bit 8 */
+    }
+#endif
 }
 
 static void tu_ensure_init (void)

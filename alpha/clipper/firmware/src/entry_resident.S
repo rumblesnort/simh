@@ -1,0 +1,386 @@
+; /*
+;  * entry_resident.S - Clipper Resident Firmware, Tsunami Init & HWRPB Setup
+;  */
+
+        .include "../../../PALcode/include/ev6_ipr.inc"
+        .include "../../../PALcode/include/alpha_pal_arch.inc"
+        .include "../include/clipper_hw.inc"
+
+        .globl  _resident_entry
+_resident_entry:
+        ; /* Initialize physical stack pointer $30 = 0x7FF00 */
+        lda     $30, 8($31)
+        sll     $30, 16, $30
+        lda     $30, -256($30)
+
+        ; /* Initialize COM1 (8N1, FIFO enabled) at 0x801FC0003F8 */
+        bsr     $26, clipper_uart_init
+        bsr     $26, clipper_print_banner
+
+        ; /* Initialize Pchip0 DMA Windows (0x80180000000) */
+        lda     $8, 0x0801($31)
+        sll     $8, 32, $8
+        lda     $9, 0x80($31)
+        sll     $9, 24, $9
+        bis     $8, $9, $8              ; /* $8 = Pchip0 base */
+        hw_st/pq $31, 0x000($8)         ; /* WSBA0 = 0 (disabled) */
+        hw_st/pq $31, 0x100($8)         ; /* WSM0 = 0 */
+        hw_st/pq $31, 0x200($8)         ; /* TBA0 = 0 */
+        lda     $9, 0x4000($31)
+        sll     $9, 16, $9
+        bis     $9, 1, $9
+        hw_st/pq $9, 0x040($8)          ; /* WSBA1 = 0x40000001 (1GB @ 1GB) */
+        lda     $9, 0x3FF0($31)
+        sll     $9, 16, $9
+        hw_st/pq $9, 0x140($8)          ; /* WSM1 = 0x3FF00000 */
+        hw_st/pq $31, 0x240($8)         ; /* TBA1 = 0 */
+
+        ; /* Unmask Tsunami Cchip DIM0 bit 55 (ISA PIC cascade) */
+        lda     $8, 0x0801($31)
+        sll     $8, 32, $8
+        lda     $9, 0xA0($31)
+        sll     $9, 24, $9
+        bis     $8, $9, $8              ; /* $8 = Cchip base */
+        lda     $9, 1($31)
+        sll     $9, 55, $9
+        hw_st/pq $9, 0x200($8)          ; /* DIM0 = (1 << 55) */
+
+        ; /* Enable RTC 1024 Hz periodic IRQ (reg 0x0B = 0x46: PIE|DM|24h) */
+        lda     $8, 0x0801($31)
+        sll     $8, 32, $8
+        lda     $9, 0xFC($31)
+        sll     $9, 24, $9
+        bis     $8, $9, $8              ; /* $8 = PCI0 I/O base */
+        lda     $9, 0x0B($31)
+        stb     $9, 0x70($8)
+        lda     $9, 0x46($31)
+        stb     $9, 0x71($8)
+
+        ; /* Initialize HWRPB at HWRPB_PA (0x80000) */
+        lda     $10, 8($31)
+        sll     $10, 16, $10            ; /* $10 = 0x80000 */
+        ; /* Zero 4KB at 0x80000 */
+        lda     $1, 0($10)
+        lda     $2, 512($31)
+1:      hw_st/pq $31, 0($1)
+        addq    $1, 8, $1
+        subq    $2, 1, $2
+        bne     $2, 1b
+
+        ; /* Magic "HWRPB\0\0\0" at HWRPB_IDENT (0x008) */
+        hw_st/pq $10, HWRPB_PHYS($10)   ; /* phys_addr = 0x80000 */
+        lda     $1, 0x48($31)
+        stb     $1, 0x08($10)
+        lda     $1, 0x57($31)
+        stb     $1, 0x09($10)
+        lda     $1, 0x52($31)
+        stb     $1, 0x0A($10)
+        lda     $1, 0x50($31)
+        stb     $1, 0x0B($10)
+        lda     $1, 0x42($31)
+        stb     $1, 0x0C($10)
+        lda     $1, 7($31)
+        hw_st/pq $1, HWRPB_REVISION($10)
+        lda     $1, 0x10($31)
+        sll     $1, 8, $1               ; /* 0x1000 = 4096 */
+        hw_st/pq $1, HWRPB_SIZE($10)
+        hw_st/pq $31, HWRPB_CPUID($10)
+        lda     $1, 1($31)
+        sll     $1, 13, $1
+        hw_st/pq $1, HWRPB_PAGESIZE($10)
+        lda     $1, 44($31)
+        hw_st/pq $1, HWRPB_PA_BITS($10)
+        lda     $1, 255($31)
+        hw_st/pq $1, HWRPB_MAX_ASN($10)
+        lda     $1, HWRPB_SYS_TYPE($31)
+        hw_st/pq $1, HWRPB_SYSTYPE($10)
+        lda     $1, 5($31)
+        sll     $1, 10, $1
+        bis     $1, 1, $1               ; /* (5 << 10) | 1 = ES40 Clipper + MPCAP */
+        hw_st/pq $1, HWRPB_SYSVAR($10)
+        lda     $1, 1($31)
+        hw_st/pq $1, HWRPB_SYSREV($10)
+        lda     $1, 1($31)
+        sll     $1, 22, $1              ; /* 4194304 = 1024 * 4096 */
+        hw_st/pq $1, HWRPB_INTR_FREQ($10)
+        LI      $1, 500000000
+        hw_st/pq $1, HWRPB_CYCLE_FREQ($10)
+        lda     $1, 2($31)
+        sll     $1, 32, $1
+        hw_st/pq $1, HWRPB_VPTB($10)
+        lda     $1, 1($31)
+        hw_st/pq $1, HWRPB_NUM_CPU($10)
+        lda     $1, 640($31)
+        hw_st/pq $1, HWRPB_CPU_SZ($10)
+        lda     $1, 0x180($31)
+        hw_st/pq $1, HWRPB_CPU_OFF($10)
+        lda     $1, 1($31)
+        hw_st/pq $1, HWRPB_N_CTB($10)
+        lda     $1, 256($31)
+        hw_st/pq $1, HWRPB_CTB_SZ($10)
+        lda     $1, 0x480($31)
+        hw_st/pq $1, HWRPB_CTB_OFF($10)
+        lda     $1, 0x580($31)
+        hw_st/pq $1, HWRPB_CRB_OFF($10)
+        lda     $1, 0x700($31)
+        hw_st/pq $1, HWRPB_MDT_OFF($10)
+        ; /* OS QUIRK (Digital UNIX / Tru64): rpb_config_off is read as PA */
+        lda     $1, 0x0A00($10)
+        hw_st/pq $1, HWRPB_CONFIG_OFF($10)
+        lda     $1, 0x0900($31)
+        hw_st/pq $1, HWRPB_DSRDB_OFF($10)
+
+        ; /* PCS at +0x180: cpu_type = 8 (EV6) */
+        lda     $11, 0x180($10)
+        lda     $1, 0x1EC($31)
+        hw_st/pq $1, 0x080($11)         ; /* flags */
+        lda     $1, 0x40($31)
+        sll     $1, 8, $1
+        hw_st/pq $1, 0x088($11)         ; /* pal_mem_size = 0x4000 */
+        lda     $1, 0x10($31)
+        sll     $1, 8, $1
+        hw_st/pq $1, 0x090($11)         ; /* pal_scratch_size = 0x1000 */
+        lda     $1, 2($31)
+        sll     $1, 16, $1
+        hw_st/pq $1, 0x098($11)         ; /* pal_mem_pa = 0x20000 */
+        lda     $1, 0x1000($1)
+        hw_st/pq $1, 0x0A0($11)         ; /* pal_scratch_pa = 0x21000 */
+        lda     $1, HWRPB_CPU_TYPE($31)
+        hw_st/pq $1, 0x0B0($11)         ; /* cpu_type = 8 (EV6) */
+        LI      $1, 0x0001000200020702
+        hw_st/pq $1, 0x0A8($11)         ; /* pal_revision */
+        hw_st/pq $1, 0x1D0($11)         ; /* palcode_avail[0] */
+        hw_st/pq $1, 0x1D8($11)         ; /* palcode_avail[1] */
+        hw_st/pq $1, 0x1E0($11)         ; /* palcode_avail[2] */
+
+        ; /* CTB at +0x480: format 4 serial */
+        lda     $11, 0x480($10)
+        lda     $1, 4($31)
+        hw_st/pq $1, 0x00($11)          ; /* ctb_type = 4 */
+        lda     $1, 224($31)
+        hw_st/pq $1, 0x18($11)          ; /* dd_len = 224 */
+        lda     $1, 21($31)
+        hw_st/pq $1, 0x20($11)          ; /* ctb_ipl = 21 */
+        lda     $1, 0x840($31)
+        hw_st/pq $1, 0x28($11)          ; /* ctb_tintr_vec */
+        hw_st/pq $1, 0x30($11)          ; /* ctb_rintr_vec */
+        lda     $1, 2($31)
+        hw_st/pq $1, 0x38($11)          ; /* term_type = 2 */
+        lda     $1, 24($31)
+        hw_st/pq $1, 0x48($11)          ; /* lines = 24 */
+        lda     $1, 80($31)
+        hw_st/pq $1, 0x50($11)          ; /* cols = 80 */
+
+        ; /* CRB at +0x580 using Procedure Descriptors in firmware map[0] */
+        lda     $11, 0x580($10)
+        lda     $2, 0x1000($31)
+        sll     $2, 16, $2              ; /* 0x10000000 */
+        bsr     $3, 3f
+3:      lda     $1, (clipper_crb_dispatch_pd - 3b)($3)
+        hw_st/pq $1, 0x08($11)          ; /* dispatch_pa */
+        addq    $1, $2, $4
+        hw_st/pq $4, 0x00($11)          ; /* dispatch_va */
+        hw_st/pq $31, 0x00($1)          ; /* dispatch_pd[0] = 0 */
+        lda     $4, (clipper_crb_dispatch - 3b)($3)
+        addq    $4, $2, $4
+        hw_st/pq $4, 0x08($1)           ; /* dispatch_pd[1] = code VA */
+
+        lda     $1, (clipper_crb_fixup_pd - 3b)($3)
+        hw_st/pq $1, 0x18($11)          ; /* fixup_pa */
+        addq    $1, $2, $4
+        hw_st/pq $4, 0x10($11)          ; /* fixup_va */
+        hw_st/pq $31, 0x00($1)          ; /* fixup_pd[0] = 0 */
+        lda     $4, (clipper_crb_fixup - 3b)($3)
+        addq    $4, $2, $4
+        hw_st/pq $4, 0x08($1)           ; /* fixup_pd[1] = code VA */
+
+        lda     $1, 1($31)
+        hw_st/pq $1, 0x20($11)          ; /* map_entries = 1 */
+        lda     $1, 32($31)
+        hw_st/pq $1, 0x28($11)          ; /* map_pages = 32 */
+        lda     $2, 0x1001($31)
+        sll     $2, 16, $2              ; /* 0x10010000 */
+        hw_st/pq $2, 0x30($11)          ; /* map[0].va */
+        lda     $1, 1($31)
+        sll     $1, 16, $1              ; /* 0x10000 */
+        hw_st/pq $1, 0x38($11)          ; /* map[0].pa */
+        lda     $1, 32($31)
+        hw_st/pq $1, 0x40($11)          ; /* map[0].count = 32 */
+
+        ; /* MEMDSC at +0x700: 3 clusters (0..0x80 reserved, 0x80..0x7FC0 free, 0x7FC0..0x8000 reserved) */
+        lda     $11, 0x700($10)
+        lda     $1, 3($31)
+        hw_st/pq $1, 0x010($11)         ; /* numclusters = 3 */
+        hw_st/pq $31, 0x018($11)        ; /* c0 start_pfn = 0 */
+        lda     $1, 0x80($31)
+        hw_st/pq $1, 0x020($11)         ; /* c0 numpages = 128 */
+        lda     $2, 1($31)
+        hw_st/pq $2, 0x048($11)         ; /* c0 usage = 1 */
+        hw_st/pq $1, 0x050($11)         ; /* c1 start_pfn = 0x80 */
+        lda     $1, 0x80($31)
+        sll     $1, 8, $1
+        subq    $1, 0xC0, $1            ; /* 0x7F40 = 32576 pages */
+        hw_st/pq $1, 0x058($11)         ; /* c1 numpages */
+        hw_st/pq $1, 0x060($11)         ; /* c1 tested_pages */
+        lda     $2, 0x1005($31)
+        sll     $2, 16, $2
+        hw_st/pq $2, 0x068($11)         ; /* c1 bitmap_va = 0x10050000 */
+        lda     $2, 9($31)
+        sll     $2, 16, $2
+        hw_st/pq $2, 0x070($11)         ; /* c1 bitmap_pa = 0x90000 */
+        hw_st/pq $31, 0x080($11)        ; /* c1 usage = 0 */
+        ; /* c2: 64 reserved pages at top of 256MB (0x7FC0..0x7FFF) */
+        lda     $1, 0x7FC0($31)
+        hw_st/pq $1, 0x088($11)         ; /* c2 start_pfn */
+        lda     $1, 0x40($31)
+        hw_st/pq $1, 0x090($11)         ; /* c2 numpages = 64 */
+        lda     $1, 1($31)
+        hw_st/pq $1, 0x0B8($11)         ; /* c2 usage = 1 */
+
+        ; /* Fill 4KB bitmap at 0x90000 with 0xFFFFFFFFFFFFFFFF and compute csum */
+        lda     $1, -1($31)
+        lda     $3, 512($31)
+        lda     $4, 0($31)
+5:      hw_st/pq $1, 0($2)
+        addq    $4, $1, $4
+        addq    $2, 8, $2
+        subq    $3, 1, $3
+        bne     $3, 5b
+        hw_st/pq $4, 0x078($11)         ; /* c1 bitmap_csum */
+
+        ; /* Compute 23-qword MEMDSC checksum (+0x008..+0x0B8 -> +0x000) */
+        addq    $11, 8, $1
+        lda     $2, 23($31)
+        lda     $3, 0($31)
+51:     hw_ld/pq $4, 0($1)
+        addq    $3, $4, $3
+        addq    $1, 8, $1
+        subq    $2, 1, $2
+        bne     $2, 51b
+        hw_st/pq $3, 0x000($11)
+
+        ; /* DSRDB at +0x900: smm = 2016 (AlphaServer ES40 / Clipper) */
+        lda     $11, 0x900($10)
+        lda     $1, 2016($31)
+        hw_st/pq $1, 0x000($11)         ; /* smm */
+        lda     $1, 0x18($31)
+        hw_st/pq $1, 0x008($11)         ; /* lurt_off */
+        lda     $1, 0x28($31)
+        hw_st/pq $1, 0x010($11)         ; /* sysname_off */
+        lda     $1, 16($31)
+        hw_st/pq $1, 0x028($11)         ; /* sysname_len */
+        LI      $1, 0x7265536168706C41  ; /* "AlphaSer" */
+        hw_st/pq $1, 0x030($11)
+        LI      $1, 0x3034534520726576  ; /* "ver ES40" */
+        hw_st/pq $1, 0x038($11)
+
+        ; /* ISACFG at +0xA00 (COM1, COM2, LPT1, FLOPPY) */
+        lda     $11, 0xA00($10)
+        lda     $1, 4($31)
+        hw_st/pl $1, 0x010($11)         ; /* num_entries = 4 */
+        lda     $1, 1($31)
+        sll     $1, 63, $5              ; /* ISA_NOT_USED (64-bit) */
+        lda     $1, 1($31)
+        sll     $1, 31, $6              ; /* ISA_NOT_USED (32-bit) */
+        addq    $11, 0x20, $4
+        lda     $7, 4($31)
+7:      lda     $8, 13($31)
+        addq    $4, 0x28, $9
+8:      hw_st/pq $5, 0($9)
+        addq    $9, 8, $9
+        subq    $8, 1, $8
+        bne     $8, 8b
+        lda     $8, 8($31)
+        addq    $4, 0x98, $9
+9:      hw_st/pl $6, 0($9)
+        addq    $9, 4, $9
+        subq    $8, 1, $8
+        bne     $8, 9b
+        addq    $4, 0xC8, $4
+        subq    $7, 1, $7
+        bne     $7, 7b
+        ; /* Entry 0: COM1 */
+        addq    $11, 0x20, $4
+        lda     $1, 1($31)
+        hw_st/pl $1, 0x000($4)
+        hw_st/pl $1, 0x090($4)
+        lda     $1, 0x3F8($31)
+        hw_st/pq $1, 0x020($4)
+        lda     $1, 4($31)
+        hw_st/pl $1, 0x0A8($4)
+        LI      $1, 0x00000000314D4F43  ; /* "COM1" */
+        hw_st/pq $1, 0x0B8($4)
+        ; /* Entry 1: COM2 */
+        addq    $4, 0xC8, $4
+        lda     $1, 1($31)
+        hw_st/pl $1, 0x000($4)
+        hw_st/pl $1, 0x008($4)
+        hw_st/pl $1, 0x090($4)
+        lda     $1, 0x2F8($31)
+        hw_st/pq $1, 0x020($4)
+        lda     $1, 3($31)
+        hw_st/pl $1, 0x0A8($4)
+        LI      $1, 0x00000000324D4F43  ; /* "COM2" */
+        hw_st/pq $1, 0x0B8($4)
+        ; /* Entry 2: LPT1 */
+        addq    $4, 0xC8, $4
+        lda     $1, 1($31)
+        hw_st/pl $1, 0x000($4)
+        lda     $1, 2($31)
+        hw_st/pl $1, 0x008($4)
+        lda     $1, 1($31)
+        hw_st/pl $1, 0x090($4)
+        lda     $1, 0x378($31)
+        hw_st/pq $1, 0x020($4)
+        lda     $1, 7($31)
+        hw_st/pl $1, 0x0A8($4)
+        LI      $1, 0x000000003154504C  ; /* "LPT1" */
+        hw_st/pq $1, 0x0B8($4)
+        ; /* Entry 3: FLOPPY */
+        addq    $4, 0xC8, $4
+        lda     $1, 1($31)
+        hw_st/pl $1, 0x000($4)
+        lda     $1, 3($31)
+        hw_st/pl $1, 0x008($4)
+        lda     $1, 1($31)
+        hw_st/pl $1, 0x090($4)
+        lda     $1, 0x3F0($31)
+        hw_st/pq $1, 0x020($4)
+        lda     $1, 2($31)
+        hw_st/pl $1, 0x098($4)
+        lda     $1, 6($31)
+        hw_st/pl $1, 0x0A8($4)
+        LI      $1, 0x00005950504F4C46  ; /* "FLOPPY" */
+        hw_st/pq $1, 0x0B8($4)
+
+        ; /* Compute 64-bit HWRPB checksum of first 36 quadwords (0x000..0x118) -> HWRPB_CHKSUM (0x120) */
+        lda     $1, 0($10)
+        lda     $2, 36($31)
+        lda     $3, 0($31)
+6:      hw_ld/pq $4, 0($1)
+        addq    $3, $4, $3
+        addq    $1, 8, $1
+        subq    $2, 1, $2
+        bne     $2, 6b
+        hw_st/pq $3, HWRPB_CHKSUM($10)
+
+        ; /* Zero PALcode scratch at 0x21000..0x210F8 */
+        lda     $1, 2($31)
+        sll     $1, 16, $1
+        lda     $1, 0x1000($1)
+        lda     $2, 32($31)
+2:      hw_st/pq $31, 0($1)
+        addq    $1, 8, $1
+        subq    $2, 1, $2
+        bne     $2, 2b
+
+        ; /* Initialize PCB at 0x82000 */
+        lda     $23, 8($31)
+        sll     $23, 16, $23
+        lda     $1, 0x2000($31)
+        addq    $23, $1, $23
+        lda     $1, (L1PT_PA >> 13)($31)
+        hw_st/pq $1, 0x10($23)
+
+        ; /* Enter interactive Clipper SRM console */
+        br      $31, clipper_srm_main

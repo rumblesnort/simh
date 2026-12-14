@@ -458,7 +458,11 @@ DEVICE kz_dev = {
 uint32 kz_pci_cfg_rd (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 lnt, t_bool *hit)
 {
 *hit = FALSE;
+#ifdef ALPHA_CLIPPER
+if (!kz_is_enabled () || bus != 0 || slot != 5 || func != 0)
+#else
 if (!kz_is_enabled () || bus != 1 || slot != 9 || func != 0)
+#endif
     return 0xFFFFFFFFu;
 *hit = TRUE;
 {
@@ -476,7 +480,11 @@ if (!kz_is_enabled () || bus != 1 || slot != 9 || func != 0)
 void kz_pci_cfg_wr (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 val, uint32 lnt, t_bool *hit)
 {
 *hit = FALSE;
+#ifdef ALPHA_CLIPPER
+if (!kz_is_enabled () || bus != 0 || slot != 5 || func != 0)
+#else
 if (!kz_is_enabled () || bus != 1 || slot != 9 || func != 0)
+#endif
     return;
 *hit = TRUE;
 {

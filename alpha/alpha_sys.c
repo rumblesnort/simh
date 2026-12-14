@@ -28,7 +28,11 @@
 
 #include "alpha_defs.h"
 #include "alpha_sys_defs.h"
+#ifdef ALPHA_EV6
+#include "alpha_ev6_defs.h"
+#else
 #include "alpha_ev5_defs.h"
+#endif
 #include <ctype.h>
 
 extern UNIT cpu_unit;

@@ -1172,7 +1172,9 @@ else {
     if (c == 0) ide_cfg[0x50] &= ~0x04u;
     else ide_cfg[0x57] &= ~0x10u;
     }
-{
+extern DEVICE ide_dev;
+
+    {
     uint32 pci_irq_bit = pyxis_resolve_pci_irq (ide_cfg[0x3C], 14u);
     t_bool split_ch1 = (pci_irq_bit + 1u < 32u) &&
                        ((pyxis_int_mask & (1ULL << (pci_irq_bit + 1u))) != 0);
@@ -1778,7 +1780,11 @@ ide_cfg[0x71] = (ide_cfg[0x71] & 0x0Cu) | (bv & ~0x0Cu);
 uint32 ide_pci_cfg_rd (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 lnt, t_bool *hit)
 {
 *hit = FALSE;
+#ifdef ALPHA_CLIPPER
+if ((ide_dev.flags & DEV_DIS) || bus != 0 || slot != 3 || func != 0)
+#else
 if ((ide_dev.flags & DEV_DIS) || bus != 1 || slot != 10 || func != 0)
+#endif
     return 0xFFFFFFFFu;
 *hit = TRUE;
 {
@@ -1807,7 +1813,11 @@ ide_cfg[off + 3u] = (uint8) ((b >> 24) & 0xFFu);
 void ide_pci_cfg_wr (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 val, uint32 lnt, t_bool *hit)
 {
 *hit = FALSE;
+#ifdef ALPHA_CLIPPER
+if ((ide_dev.flags & DEV_DIS) || bus != 0 || slot != 3 || func != 0)
+#else
 if ((ide_dev.flags & DEV_DIS) || bus != 1 || slot != 10 || func != 0)
+#endif
     return;
 *hit = TRUE;
 {
@@ -3353,7 +3363,11 @@ uint32 vga_pci_cfg_rd (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 
 {
 *hit = FALSE;
 if (!alpha_vga_enabled () ||
+#ifdef ALPHA_CLIPPER
+    bus != 0 || slot != 4 || func != 0)
+#else
     bus != 1 || slot != 12 || func != 0)
+#endif
     return 0xFFFFFFFFu;
 *hit = TRUE;
 {
@@ -3373,7 +3387,11 @@ void vga_pci_cfg_wr (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 va
 const VGA_MODEL_INFO *m = &vga_models[vga_model_idx];
 *hit = FALSE;
 if (!alpha_vga_enabled () ||
+#ifdef ALPHA_CLIPPER
+    bus != 0 || slot != 4 || func != 0)
+#else
     bus != 1 || slot != 12 || func != 0)
+#endif
     return;
 *hit = TRUE;
 {
