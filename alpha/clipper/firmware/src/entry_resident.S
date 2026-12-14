@@ -8,6 +8,12 @@
 
         .globl  _resident_entry
 _resident_entry:
+        ; /* Capture SROM $18 = cpu_model (0..5) in callee-saved $13 */
+        cmpult  $18, 6, $1
+        bne     $1, 0f
+        lda     $18, 0($31)
+0:      lda     $13, 0($18)
+
         ; /* Initialize physical stack pointer $30 = 0x7FF00 */
         lda     $30, 8($31)
         sll     $30, 16, $30
@@ -15,6 +21,7 @@ _resident_entry:
 
         ; /* Initialize COM1 (8N1, FIFO enabled) at 0x801FC0003F8 */
         bsr     $26, clipper_uart_init
+        lda     $16, 0($13)
         bsr     $26, clipper_print_banner
 
         ; /* Initialize Pchip0 DMA Windows (0x80180000000) */
@@ -92,18 +99,22 @@ _resident_entry:
         hw_st/pq $1, HWRPB_PA_BITS($10)
         lda     $1, 255($31)
         hw_st/pq $1, HWRPB_MAX_ASN($10)
-        lda     $1, HWRPB_SYS_TYPE($31)
+        ; /* Compute $14 = &clipper_model_tab[$13] (128 bytes/entry) */
+        bsr     $14, 10f
+10:     lda     $14, (clipper_model_tab - 10b)($14)
+        sll     $13, 7, $1
+        addq    $14, $1, $14
+
+        hw_ld/pq $1, 0x00($14)          ; /* sys_type */
         hw_st/pq $1, HWRPB_SYSTYPE($10)
-        lda     $1, 5($31)
-        sll     $1, 10, $1
-        bis     $1, 1, $1               ; /* (5 << 10) | 1 = ES40 Clipper + MPCAP */
+        hw_ld/pq $1, 0x08($14)          ; /* sys_var */
         hw_st/pq $1, HWRPB_SYSVAR($10)
         lda     $1, 1($31)
         hw_st/pq $1, HWRPB_SYSREV($10)
         lda     $1, 1($31)
         sll     $1, 22, $1              ; /* 4194304 = 1024 * 4096 */
         hw_st/pq $1, HWRPB_INTR_FREQ($10)
-        LI      $1, 500000000
+        hw_ld/pq $1, 0x10($14)          ; /* cycle_freq */
         hw_st/pq $1, HWRPB_CYCLE_FREQ($10)
         lda     $1, 2($31)
         sll     $1, 32, $1
@@ -145,8 +156,8 @@ _resident_entry:
         hw_st/pq $1, 0x098($11)         ; /* pal_mem_pa = 0x20000 */
         lda     $1, 0x1000($1)
         hw_st/pq $1, 0x0A0($11)         ; /* pal_scratch_pa = 0x21000 */
-        lda     $1, HWRPB_CPU_TYPE($31)
-        hw_st/pq $1, 0x0B0($11)         ; /* cpu_type = 8 (EV6) */
+        hw_ld/pq $1, 0x18($14)          ; /* cpu_type (8=EV6, 11=EV67, 12=EV68CB) */
+        hw_st/pq $1, 0x0B0($11)
         LI      $1, 0x0001000200020702
         hw_st/pq $1, 0x0A8($11)         ; /* pal_revision */
         hw_st/pq $1, 0x1D0($11)         ; /* palcode_avail[0] */
@@ -259,20 +270,25 @@ _resident_entry:
         bne     $2, 51b
         hw_st/pq $3, 0x000($11)
 
-        ; /* DSRDB at +0x900: smm = 2016 (AlphaServer ES40 / Clipper) */
+        ; /* DSRDB at +0x900: populated from clipper_model_tab[$13] ($14) */
         lda     $11, 0x900($10)
-        lda     $1, 2016($31)
+        hw_ld/pq $1, 0x20($14)          ; /* smm */
         hw_st/pq $1, 0x000($11)         ; /* smm */
         lda     $1, 0x18($31)
         hw_st/pq $1, 0x008($11)         ; /* lurt_off */
         lda     $1, 0x28($31)
         hw_st/pq $1, 0x010($11)         ; /* sysname_off */
-        lda     $1, 16($31)
+        hw_ld/pq $1, 0x28($14)          ; /* sysname_len */
         hw_st/pq $1, 0x028($11)         ; /* sysname_len */
-        LI      $1, 0x7265536168706C41  ; /* "AlphaSer" */
-        hw_st/pq $1, 0x030($11)
-        LI      $1, 0x3034534520726576  ; /* "ver ES40" */
-        hw_st/pq $1, 0x038($11)
+        addq    $14, 0x30, $1           ; /* src = sysname[0..39] */
+        addq    $11, 0x030, $2          ; /* dst = DSRDB + 0x030 */
+        lda     $3, 5($31)
+52:     hw_ld/pq $4, 0($1)
+        hw_st/pq $4, 0($2)
+        addq    $1, 8, $1
+        addq    $2, 8, $2
+        subq    $3, 1, $3
+        bne     $3, 52b
 
         ; /* ISACFG at +0xA00 (COM1, COM2, LPT1, FLOPPY) */
         lda     $11, 0xA00($10)
@@ -384,3 +400,39 @@ _resident_entry:
 
         ; /* Enter interactive Clipper SRM console */
         br      $31, clipper_srm_main
+
+        ; /* 6-entry 128-byte-strided Clipper model table:
+        ;  * +0x00 sys_type, +0x08 sys_var, +0x10 cycle_freq, +0x18 cpu_type,
+        ;  * +0x20 smm, +0x28 sysname_len, +0x30..+0x57 sysname (40B), +0x58..+0x7F pad */
+        .align  3
+clipper_model_tab:
+        ; /* 0: ES40 */
+        .quad   34, 0x1401, 500000000, 8, 2016, 16
+        .ascii  "AlphaServer ES40"
+        .byte   0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0
+        .quad   0, 0, 0, 0, 0
+        ; /* 1: ES45 */
+        .quad   38, 0x0401, 1000000000, 12, 2026, 16
+        .ascii  "AlphaServer ES45"
+        .byte   0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0
+        .quad   0, 0, 0, 0, 0
+        ; /* 2: DS20 */
+        .quad   34, 0x1801, 500000000, 8, 2009, 16
+        .ascii  "AlphaServer DS20"
+        .byte   0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0
+        .quad   0, 0, 0, 0, 0
+        ; /* 3: DS20E */
+        .quad   34, 0x1801, 667000000, 11, 2019, 17
+        .ascii  "AlphaServer DS20E"
+        .byte   0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0
+        .quad   0, 0, 0, 0, 0
+        ; /* 4: DS10 */
+        .quad   34, 0x1C01, 466000000, 8, 2017, 16
+        .ascii  "AlphaServer DS10"
+        .byte   0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0
+        .quad   0, 0, 0, 0, 0
+        ; /* 5: DP264 */
+        .quad   34, 0x0401, 500000000, 8, 2002, 13
+        .ascii  "AlphaPC 264DP"
+        .byte   0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0
+        .quad   0, 0, 0, 0, 0

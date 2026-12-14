@@ -111,7 +111,7 @@ ev6_set_irq_pin (20u, (cchip_drir & cchip_dim[0]) != 0);
 static t_stat tsunami_reset (DEVICE *dptr)
 {
 (void) dptr;
-cchip_csc = 0x0000000000004000ULL;
+cchip_csc = alpha_cpu_tab[(cpu_model < ALPHA_MOD_MAX) ? cpu_model : 0u].dual_pchip ? 0x0000000000004000ULL : 0ULL;
 cchip_drir = 0;
 cchip_dim[0] = cchip_dim[1] = cchip_dim[2] = cchip_dim[3] = 0;
 pyxis_int_mask = 0;

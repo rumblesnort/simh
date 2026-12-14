@@ -156,6 +156,38 @@ def main() -> int:
             raise AssertionError(f"ELF64 boot check failed!\n{res.stdout}")
         print("[PASS] ELF64 direct LOAD & boot check verified")
 
+        # Multi-model SET CPU verification (433a/au, 500a/au, 600a/au)
+        miata_models = [
+            ("433a",  "433a (MIATA)",  "433 MHz", 433000000, 433, 33),
+            ("433au", "433au (MIATA)", "433 MHz", 433000000, 433, 34),
+            ("500a",  "500a (MIATA)",  "500 MHz", 500000000, 500, 33),
+            ("500au", "500au (MIATA)", "500 MHz", 500000000, 500, 34),
+            ("600a",  "600a (MIATA)",  "600 MHz", 600000000, 600, 33),
+            ("600au", "600au (MIATA)", "600 MHz", 600000000, 600, 34),
+        ]
+        for mod, banner_mod, mhz_str, cyc_hz, smm, namelen in miata_models:
+            mcmd = (
+                f"SET CPU 256M\n"
+                f"SET CPU {mod}\n"
+                f"SHOW CPU MODEL\n"
+                f"LOAD {args.fw_elf}\n"
+                f'EXPECT ">>> "\n'
+                f"GO\n"
+                f"EX -P 2070\n"
+                f"EX -P 2900\n"
+                f"EX -P 2928\n"
+                f"QUIT\n"
+            )
+            mres = subprocess.run([args.simh], input=mcmd, text=True, capture_output=True, timeout=5)
+            mout = mres.stdout + mres.stderr
+            if f"WorkStation {mod} (Miata)" not in mout:
+                raise AssertionError(f"SHOW CPU MODEL failed for {mod}:\n{mout}")
+            if banner_mod not in mout or mhz_str not in mout:
+                raise AssertionError(f"SRM banner failed for {mod}:\n{mout}")
+            if f"{cyc_hz:016X}" not in mout or f"{smm:016X}" not in mout or f"{namelen:016X}" not in mout:
+                raise AssertionError(f"HWRPB/DSRDB mismatch for {mod}:\n{mout}")
+        print("[PASS] Multi-model Miata SET CPU (433a/au, 500a/au, 600a/au) verified")
+
     return 0
 
 

@@ -124,7 +124,7 @@ extern uint32 vax_flag, lock_flag;
 extern uint32 fpen;
 extern uint32 pcc_h, pcc_l, pcc_enb;
 extern uint32 trap_summ;
-extern uint32 arch_mask;
+extern uint32 arch_mask, impl_ver;
 extern uint32 pal_mode, pal_type;
 extern uint32 int_req[IPL_HLVL];
 extern uint32 itlb_cm, dtlb_cm;
@@ -1065,13 +1065,15 @@ return SCPE_OK;
 
 void pal_srom_init (t_uint64 entry, t_uint64 memsize)
 {
+const ALPHA_CPUTAB *m = &alpha_cpu_tab[(cpu_model < ALPHA_MOD_MAX) ? cpu_model : 0u];
 entry = entry & ~((t_uint64) 3);
 PC = entry;
 pal_mode = 1;
 ev5_palbase = entry & PAL_BASE_RW;
 ev5_ipl = IPL_1F;
 ev5_icsr = ICSR_SDE | ICSR_HWE | ICSR_BSE;
-arch_mask = arch_mask | AMASK_BWX;
+arch_mask = m->amask;
+impl_ver = m->implver;
 fpen = 1;
 ev5_va_lock = 0;
 itlb_set_cm (MODE_K);
@@ -1084,10 +1086,10 @@ ev5_alt_mode = MODE_K;
 tlb_ia (TLB_CI | TLB_CD | TLB_CA);
 R[16] = SROM_PROC_EV56;                                 /* a0: processor ID */
 R[17] = memsize;                                        /* a1: good mem size */
-R[18] = SROM_CYCLE_500MHZ;                              /* a2: cycle time (ps) */
+R[18] = m->cycle_ps;                                    /* a2: cycle time (ps) */
 R[19] = SROM_SIG_VALID;                                 /* a3: SROM signature */
 R[20] = 1;                                              /* a4: active CPU mask */
-R[21] = 0;                                              /* a5: sys context */
+R[21] = (cpu_model < ALPHA_MOD_MAX) ? cpu_model : 0u;   /* a5: sys context (model idx) */
 return;
 }
 

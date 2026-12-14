@@ -54,7 +54,7 @@ extern uint32 dmapen, fpen, cm_racc, cm_wacc;
 extern uint32 itlb_cm, dtlb_cm;
 extern uint32 itlb_asn, dtlb_asn;
 extern uint32 itlb_spage, dtlb_spage;
-extern uint32 arch_mask;
+extern uint32 arch_mask, impl_ver;
 extern uint32 pcc_h, pcc_l, pcc_enb;
 extern t_uint64 p1, p2;
 extern uint32 ir;
@@ -513,6 +513,7 @@ return ev6_palent (PC, PALO_CALLUNPR + ((fnc & 0x3Fu) << 6));
 
 void pal_srom_init (t_uint64 entry, t_uint64 memsize)
 {
+const ALPHA_CPUTAB *m = &alpha_cpu_tab[(cpu_model < ALPHA_MOD_MAX) ? cpu_model : 0u];
 entry = entry & ~((t_uint64) 3);
 PC = entry;
 pal_mode = 1;
@@ -532,9 +533,12 @@ dtlb_set_asn (0);
 itlb_set_spage (0);
 dtlb_set_spage (0);
 tlb_ia (TLB_CI | TLB_CD | TLB_CA);
-arch_mask |= AMASK_BWX | AMASK_FIX | AMASK_CIX | AMASK_MVI;
-R[16] = 0x0000000000000008ULL;                          /* EV6 processor ID */
-R[17] = memsize;
+arch_mask = m->amask;
+impl_ver = m->implver;
+R[16] = m->cpu_type;                                    /* a0: EV6/EV67/EV68CB CPU type */
+R[17] = memsize;                                        /* a1: good mem size */
+R[18] = (cpu_model < ALPHA_MOD_MAX) ? cpu_model : 0u;   /* a2: sys context (model idx) */
+R[19] = m->cycle_ps;                                    /* a3: cycle time (ps) */
 }
 
 t_stat fprint_pal_hwre (FILE *of, uint32 inst)

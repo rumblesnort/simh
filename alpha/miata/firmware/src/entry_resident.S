@@ -41,8 +41,13 @@
     .align 3
 _resident_srom_entry:
     ; Step 1: Capture SROM handoff parameters ([PALSDG] Sec. 2.2)
-    ;   a0 (r16) = CPU ID / EV56, a1 (r17) = good memory size
+    ;   a0 (r16) = CPU ID / EV56, a1 (r17) = good memory size, a5 (r21) = model idx (0..5)
     LI      sp, SRM_STACK_PA
+    CMPULT  r21, 6, r9
+    BNE     r9, 0f
+    MOV     0, r21
+0:
+    HW_ST/VQ r21, 0(sp)                 ; Save Miata model index at SRM_STACK_PA + 0
     LI      r8, 0x1000000               ; Minimum sanity floor = 16 MB
     CMPULT  a1, r8, r9
     BEQ     r9, 1f
@@ -430,7 +435,17 @@ srm_build_hwrpb:
     HW_ST/VQ r2, HWRPB_SYSREV(r1)
     LI      r2, 0x00400000              ; 1024 * 4096 Hz clock
     HW_ST/VQ r2, HWRPB_INTR_FREQ(r1)
-    LI      r2, 433000000               ; 433 MHz cycle freq
+    ; Look up Miata model table entry (64 bytes/entry, index at SRM_STACK_PA + 0)
+    LI      r10, SRM_STACK_PA
+    HW_LD/VQ r10, 0(r10)
+    CMPULT  r10, 6, r9
+    BNE     r9, 1f
+    MOV     0, r10
+1:
+    SLL     r10, 6, r10
+    LI      r11, miata_model_tab
+    ADDQ    r10, r11, r10               ; r10 = &miata_model_tab[cpu_model]
+    HW_LD/VQ r2, 0x00(r10)              ; cycle_freq (Hz)
     HW_ST/VQ r2, HWRPB_CYCLE_FREQ(r1)
     MOV     2, r2
     SLL     r2, 32, r2
@@ -593,16 +608,16 @@ srm_build_hwrpb:
 
     ; --- DSRDB at 0x2900 ([AARM3] Ch. 26; Dynamic System Recognition) ---
     LI      r3, HWRPB_PA + 0x0900
-    LI      r2, 433
+    HW_LD/VQ r2, 0x08(r10)              ; smm (433, 500, 600)
     HW_ST/VQ r2, 0x000(r3)              ; smm
     LI      r2, 0x018
     HW_ST/VQ r2, 0x008(r3)              ; lurt_off
     LI      r2, 0x028
     HW_ST/VQ r2, 0x010(r3)              ; sysname_off
-    MOV     34, r2
-    HW_ST/VQ r2, 0x028(r3)              ; sysname length = 34
-    ; Copy 34-byte ASCII name into DSRDB + 0x030
-    LI      r4, str_dsrdb_sysname
+    HW_LD/VQ r2, 0x10(r10)              ; sysname_len (34 for *au, 33 for *a)
+    HW_ST/VQ r2, 0x028(r3)              ; sysname length
+    ; Copy 40-byte ASCII name into DSRDB + 0x030
+    ADDQ    r10, 0x18, r4
     ADDQ    r3, 0x030, r5
     MOV     5, r6                       ; 5 quadwords (40 bytes)
 6:
@@ -721,6 +736,28 @@ _isacfg_no_fd:
     RET     (ra)
 
     .align 3
-str_dsrdb_sysname:
-    .ascii "Digital Personal WorkStation Miata"
+miata_model_tab:
+    ; Entry 0: 433au (64 bytes: cycle_freq, smm, sysname_len, 40-byte sysname)
+    .quad 433000000, 433, 34
+    .ascii "Digital Personal WorkStation 433au"
     .byte 0, 0, 0, 0, 0, 0
+    ; Entry 1: 433a
+    .quad 433000000, 433, 33
+    .ascii "Digital Personal WorkStation 433a"
+    .byte 0, 0, 0, 0, 0, 0, 0
+    ; Entry 2: 500au
+    .quad 500000000, 500, 34
+    .ascii "Digital Personal WorkStation 500au"
+    .byte 0, 0, 0, 0, 0, 0
+    ; Entry 3: 500a
+    .quad 500000000, 500, 33
+    .ascii "Digital Personal WorkStation 500a"
+    .byte 0, 0, 0, 0, 0, 0, 0
+    ; Entry 4: 600au
+    .quad 600000000, 600, 34
+    .ascii "Digital Personal WorkStation 600au"
+    .byte 0, 0, 0, 0, 0, 0
+    ; Entry 5: 600a
+    .quad 600000000, 600, 33
+    .ascii "Digital Personal WorkStation 600a"
+    .byte 0, 0, 0, 0, 0, 0, 0

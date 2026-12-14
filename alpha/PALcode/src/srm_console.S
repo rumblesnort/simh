@@ -327,7 +327,28 @@ isp_scsi_read:
 ; Alpha SRM Bootblock Loader & Primary Console Entry ([AARM3] Ch. 26 Sec. 26.3)
 ; -----------------------------------------------------------------------------
 srm_console_main:
-    LI      a0, 0xFFFFFC0000000000 | str_banner
+    LI      a0, 0xFFFFFC0000000000 | str_banner_top
+    BSR     ra, srm_puts
+    ; Print MHz (433/500/600) and a/au suffix from HWRPB DSRDB (+0x900)
+    LI      r1, 0xFFFFFC0000000000 | (HWRPB_PA + 0x0900)
+    LDQ     a0, 0x000(r1)               ; smm = 433, 500, or 600
+    BSR     ra, srm_putdec
+    LI      r1, 0xFFFFFC0000000000 | (HWRPB_PA + 0x0900)
+    LDQ     r2, 0x028(r1)               ; sysname_len = 34 (*au) or 33 (*a)
+    CMPEQ   r2, 34, r2
+    BEQ     r2, 1f
+    LI      a0, 0xFFFFFC0000000000 | str_banner_au
+    BR      r31, 2f
+1:
+    LI      a0, 0xFFFFFC0000000000 | str_banner_a
+2:
+    BSR     ra, srm_puts
+    LI      a0, 0xFFFFFC0000000000 | str_banner_mid1
+    BSR     ra, srm_puts
+    LI      r1, 0xFFFFFC0000000000 | (HWRPB_PA + 0x0900)
+    LDQ     a0, 0x000(r1)               ; smm = 433, 500, or 600
+    BSR     ra, srm_putdec
+    LI      a0, 0xFFFFFC0000000000 | str_banner_mid2
     BSR     ra, srm_puts
     ; Print detected memory in decimal MB
     HW_MFPR a0, PT_MEMSIZE
@@ -1107,7 +1128,7 @@ srm_putdec:
 srm_dec_divs:
     .quad 10000, 1000, 100, 10, 1, 0
 
-str_banner:
+str_banner_top:
     .ascii "\x1b[38;5;32m========================================================================\r\n\x1b[0m"
     .ascii " \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m"
     .ascii "      \x1b[1;38;5;39m ____   _____   _____\x1b[0m\r\n"
@@ -1116,8 +1137,16 @@ str_banner:
     .ascii " \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m \x1b[1;97;48;5;25m     \x1b[0m"
     .ascii "      \x1b[1;38;5;39m| | | ||  _|  | |\x1b[0m\r\n"
     .ascii "                                                \x1b[1;38;5;39m| |_| || |___ | |____\x1b[0m\r\n"
-    .ascii "\x1b[1;97m  Digital Personal Workstation 433au (MIATA)\x1b[0m    \x1b[1;38;5;39m|____/ |_____| \\_____|\x1b[0m\r\n"
-    .ascii "\x1b[38;5;248m  EV56 21164A 433 MHz  |  21174 Pyxis Core\x1b[0m\r\n"
+    .asciz "\x1b[1;97m  Digital Personal Workstation "
+str_banner_au:
+    .asciz "au (MIATA)\x1b[0m    "
+str_banner_a:
+    .asciz "a (MIATA)\x1b[0m     "
+str_banner_mid1:
+    .ascii "\x1b[1;38;5;39m|____/ |_____| \\_____|\x1b[0m\r\n"
+    .asciz "\x1b[38;5;248m  EV56 21164A "
+str_banner_mid2:
+    .ascii " MHz  |  21174 Pyxis Core\x1b[0m\r\n"
     .ascii "\x1b[38;5;32m========================================================================\r\n\x1b[0m"
     .ascii "\x1b[38;5;248m  SROM: ff.fe.fd.fc.fb.fa.f9.f8.f7.f6.f5.f3.f2.f1.f0.  \x1b[1;32mOK\x1b[0m\r\n"
     .asciz "\x1b[38;5;248m  SRM Console V7.2-1  |  Memory: "

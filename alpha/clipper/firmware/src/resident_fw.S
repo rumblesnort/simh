@@ -44,11 +44,17 @@ clipper_putc:
 
         .globl  clipper_print_banner
 clipper_print_banner:
+        ; /* $16 = cpu_model (0..5) */
         lda     $30, -24($30)
         stq     $26, 0($30)
         stq     $9, 8($30)
-        bsr     $9, 2f
-2:      lda     $9, (clipper_banner_str - 2b)($9)
+        cmpult  $16, 6, $1
+        bne     $1, 1f
+        lda     $16, 0($31)
+1:      bsr     $9, 2f
+2:      lda     $9, (clipper_banner_tab - 2b)($9)
+        sll     $16, 7, $1
+        addq    $9, $1, $9
 3:      ldbu    $16, 0($9)
         beq     $16, 4f
         bsr     $26, clipper_putc
@@ -60,5 +66,17 @@ clipper_print_banner:
         ret     $31, ($26), 1
 
         .align  3
-clipper_banner_str:
+clipper_banner_tab:
+        .org    clipper_banner_tab + (0 * 128)
         .asciz  "\r\nDEC AlphaServer ES40 (Clipper / EV6 21264 / 21272 Tsunami)\r\nSRM Console Clean-Room EV6 Firmware\r\n"
+        .org    clipper_banner_tab + (1 * 128)
+        .asciz  "\r\nCompaq AlphaServer ES45 (Privateer / EV68CB 21264C / Titan)\r\nSRM Console Clean-Room EV6 Firmware\r\n"
+        .org    clipper_banner_tab + (2 * 128)
+        .asciz  "\r\nCompaq AlphaServer DS20 (Goldrush / EV6 21264 / 21272 Tsunami)\r\nSRM Console Clean-Room EV6 Firmware\r\n"
+        .org    clipper_banner_tab + (3 * 128)
+        .asciz  "\r\nCompaq AlphaServer DS20E (Goldrush / EV67 21264A / 21272 Tsunami)\r\nSRM Console Clean-Room EV6 Firmware\r\n"
+        .org    clipper_banner_tab + (4 * 128)
+        .asciz  "\r\nCompaq AlphaServer DS10 (Webbrick / EV6 21264 / 21272 Tsunami)\r\nSRM Console Clean-Room EV6 Firmware\r\n"
+        .org    clipper_banner_tab + (5 * 128)
+        .asciz  "\r\nDEC AlphaPC 264DP (DP264 / EV6 21264 / 21272 Tsunami)\r\nSRM Console Clean-Room EV6 Firmware\r\n"
+        .org    clipper_banner_tab + (6 * 128)

@@ -85,6 +85,41 @@
 #define IMPLV_EV6       0x2                             /* EV6 (21264) */
 #define IMPLV_EV7       0x3                             /* EV7 (21364) */
 
+typedef struct {
+    const char *name;       /* Short model name (e.g., "ES40", "433au") */
+    const char *desc;       /* Full SHOW CPU MODEL description */
+    uint32 sys_type;        /* HWRPB sys_type (30=Miata, 34=6600, 38=Titan) */
+    uint32 sys_var;         /* HWRPB sys_variation */
+    uint32 cpu_type;        /* HWRPB PCS cpu_type */
+    uint32 smm;             /* HWRPB DSRDB smm */
+    uint32 mhz;             /* Clock frequency in MHz */
+    uint32 cycle_ps;        /* SROM handoff cycle time in picoseconds */
+    uint32 amask;           /* Architectural AMASK feature flags */
+    uint32 implver;         /* Architectural IMPLVER */
+    t_bool dual_pchip;      /* EV6 Tsunami/Titan: TRUE if Pchip1 present (Cchip.CSC P1P=1) */
+} ALPHA_CPUTAB;
+
+#ifdef ALPHA_EV6
+#define MOD_CLIPPER_ES40    0
+#define MOD_CLIPPER_ES45    1
+#define MOD_CLIPPER_DS20    2
+#define MOD_CLIPPER_DS20E   3
+#define MOD_CLIPPER_DS10    4
+#define MOD_CLIPPER_DP264   5
+#define ALPHA_MOD_MAX       6
+#else
+#define MOD_MIATA_433AU     0
+#define MOD_MIATA_433A      1
+#define MOD_MIATA_500AU     2
+#define MOD_MIATA_500A      3
+#define MOD_MIATA_600AU     4
+#define MOD_MIATA_600A      5
+#define ALPHA_MOD_MAX       6
+#endif
+
+extern uint32 cpu_model;
+extern const ALPHA_CPUTAB alpha_cpu_tab[ALPHA_MOD_MAX];
+
 /* Instruction formats */
 
 #define I_V_OP          26                              /* opcode */

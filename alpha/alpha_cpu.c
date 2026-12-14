@@ -343,29 +343,62 @@ REG cpu_reg[] = {
     { BRDATA (PCQ, pcq, 16, 32, PCQ_SIZE), REG_RO+REG_CIRC },
     { HRDATA (PCQP, pcq_p, 6), REG_HRO },
     { HRDATA (WRU, sim_int_char, 8) },
+    { DRDATA (MODEL, cpu_model, 16), REG_HRO },
     { DRDATA (IDLE_ENAB, sim_idle_enab, 4), REG_HRO },
     { NULL }
     };
 
 #ifdef ALPHA_EV6
-uint32 cpu_model = 0;                                   /* 0=ES40, 1=ES45, 2=DS20, 3=DP264 */
+uint32 cpu_model = MOD_CLIPPER_ES40;
+const ALPHA_CPUTAB alpha_cpu_tab[ALPHA_MOD_MAX] = {
+    { "ES40",  "AlphaServer ES40 / DEC Alpha 21264 (EV6) 500 MHz",
+      34u, 0x1401u, 8u,  2016u, 500u,  2000u, AMASK_BWX|AMASK_FIX|AMASK_CIX|AMASK_MVI|AMASK_PRC, IMPLV_EV6, TRUE },
+    { "ES45",  "AlphaServer ES45 / Compaq Alpha 21264C (EV68CB) 1000 MHz",
+      38u, 0x0401u, 12u, 2026u, 1000u, 1000u, AMASK_BWX|AMASK_FIX|AMASK_CIX|AMASK_MVI|AMASK_PRC, IMPLV_EV6, TRUE },
+    { "DS20",  "AlphaServer DS20 / Compaq Alpha 21264 (EV6) 500 MHz",
+      34u, 0x1801u, 8u,  2009u, 500u,  2000u, AMASK_BWX|AMASK_FIX|AMASK_MVI|AMASK_PRC,           IMPLV_EV6, TRUE },
+    { "DS20E", "AlphaServer DS20E / Compaq Alpha 21264A (EV67) 667 MHz",
+      34u, 0x1801u, 11u, 2019u, 667u,  1500u, AMASK_BWX|AMASK_FIX|AMASK_CIX|AMASK_MVI|AMASK_PRC, IMPLV_EV6, TRUE },
+    { "DS10",  "AlphaServer DS10 / Compaq Alpha 21264 (EV6) 466 MHz",
+      34u, 0x1C01u, 8u,  2017u, 466u,  2146u, AMASK_BWX|AMASK_FIX|AMASK_MVI|AMASK_PRC,           IMPLV_EV6, FALSE },
+    { "DP264", "AlphaPC 264DP / DEC Alpha 21264 (EV6) 500 MHz",
+      34u, 0x0401u, 8u,  2002u, 500u,  2000u, AMASK_BWX|AMASK_FIX|AMASK_MVI|AMASK_PRC,           IMPLV_EV6, TRUE }
+    };
 #else
-uint32 cpu_model = 0;                                   /* 0=433au, 1=433a, 2=500au, 3=500a, 4=600au, 5=600a */
+uint32 cpu_model = MOD_MIATA_433AU;
+const ALPHA_CPUTAB alpha_cpu_tab[ALPHA_MOD_MAX] = {
+    { "433au", "Digital Personal WorkStation 433au (Miata) / DEC Alpha 21164A (EV56) 433 MHz",
+      30u, 5u, 5u, 433u, 433u, 2308u, AMASK_BWX|AMASK_PRC, IMPLV_EV5, FALSE },
+    { "433a",  "Digital Personal WorkStation 433a (Miata) / DEC Alpha 21164A (EV56) 433 MHz",
+      30u, 5u, 5u, 433u, 433u, 2308u, AMASK_BWX|AMASK_PRC, IMPLV_EV5, FALSE },
+    { "500au", "Digital Personal WorkStation 500au (Miata) / DEC Alpha 21164A (EV56) 500 MHz",
+      30u, 5u, 5u, 500u, 500u, 2000u, AMASK_BWX|AMASK_PRC, IMPLV_EV5, FALSE },
+    { "500a",  "Digital Personal WorkStation 500a (Miata) / DEC Alpha 21164A (EV56) 500 MHz",
+      30u, 5u, 5u, 500u, 500u, 2000u, AMASK_BWX|AMASK_PRC, IMPLV_EV5, FALSE },
+    { "600au", "Digital Personal WorkStation 600au (Miata) / DEC Alpha 21164A (EV56) 600 MHz",
+      30u, 5u, 5u, 600u, 600u, 1667u, AMASK_BWX|AMASK_PRC, IMPLV_EV5, FALSE },
+    { "600a",  "Digital Personal WorkStation 600a (Miata) / DEC Alpha 21164A (EV56) 600 MHz",
+      30u, 5u, 5u, 600u, 600u, 1667u, AMASK_BWX|AMASK_PRC, IMPLV_EV5, FALSE }
+    };
 #endif
 
 MTAB cpu_mod[] = {
+    { MTAB_XTD|MTAB_VDV, 0, "MODEL", NULL,
+      NULL, &cpu_show_model, NULL, "Display CPU and platform model" },
 #ifdef ALPHA_EV6
-    { MTAB_XTD|MTAB_VDV, 0, "MODEL", "ES40",  &cpu_set_model, &cpu_show_model, NULL, "AlphaServer ES40 (EV6 500 MHz)" },
-    { MTAB_XTD|MTAB_VDV, 1, NULL,    "ES45",  &cpu_set_model, NULL,            NULL, "AlphaServer ES45 (EV68CB 1000 MHz)" },
-    { MTAB_XTD|MTAB_VDV, 2, NULL,    "DS20",  &cpu_set_model, NULL,            NULL, "AlphaServer DS20 (EV6 500 MHz)" },
-    { MTAB_XTD|MTAB_VDV, 3, NULL,    "DP264", &cpu_set_model, NULL,            NULL, "AlphaPC DP264 (EV6 500 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_CLIPPER_ES40,  NULL, "ES40",  &cpu_set_model, NULL, NULL, "AlphaServer ES40 (EV6 500 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_CLIPPER_ES45,  NULL, "ES45",  &cpu_set_model, NULL, NULL, "AlphaServer ES45 (EV68CB 1000 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_CLIPPER_DS20,  NULL, "DS20",  &cpu_set_model, NULL, NULL, "AlphaServer DS20 (EV6 500 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_CLIPPER_DS20E, NULL, "DS20E", &cpu_set_model, NULL, NULL, "AlphaServer DS20E (EV67 667 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_CLIPPER_DS10,  NULL, "DS10",  &cpu_set_model, NULL, NULL, "AlphaServer DS10 (EV6 466 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_CLIPPER_DP264, NULL, "DP264", &cpu_set_model, NULL, NULL, "AlphaPC 264DP (EV6 500 MHz)" },
 #else
-    { MTAB_XTD|MTAB_VDV, 0, "MODEL", "433AU", &cpu_set_model, &cpu_show_model, NULL, "Digital PWS 433au (EV56 433 MHz)" },
-    { MTAB_XTD|MTAB_VDV, 1, NULL,    "433A",  &cpu_set_model, NULL,            NULL, "Digital PWS 433a (EV56 433 MHz)" },
-    { MTAB_XTD|MTAB_VDV, 2, NULL,    "500AU", &cpu_set_model, NULL,            NULL, "Digital PWS 500au (EV56 500 MHz)" },
-    { MTAB_XTD|MTAB_VDV, 3, NULL,    "500A",  &cpu_set_model, NULL,            NULL, "Digital PWS 500a (EV56 500 MHz)" },
-    { MTAB_XTD|MTAB_VDV, 4, NULL,    "600AU", &cpu_set_model, NULL,            NULL, "Digital PWS 600au (EV56 600 MHz)" },
-    { MTAB_XTD|MTAB_VDV, 5, NULL,    "600A",  &cpu_set_model, NULL,            NULL, "Digital PWS 600a (EV56 600 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_MIATA_433A,  NULL, "433A",  &cpu_set_model, NULL, NULL, "Digital PWS 433a (EV56 433 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_MIATA_433AU, NULL, "433AU", &cpu_set_model, NULL, NULL, "Digital PWS 433au (EV56 433 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_MIATA_500A,  NULL, "500A",  &cpu_set_model, NULL, NULL, "Digital PWS 500a (EV56 500 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_MIATA_500AU, NULL, "500AU", &cpu_set_model, NULL, NULL, "Digital PWS 500au (EV56 500 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_MIATA_600A,  NULL, "600A",  &cpu_set_model, NULL, NULL, "Digital PWS 600a (EV56 600 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_MIATA_600AU, NULL, "600AU", &cpu_set_model, NULL, NULL, "Digital PWS 600au (EV56 600 MHz)" },
 #endif
     { MTAB_XTD|MTAB_VDV, 0, "ARCH", NULL,
       NULL, &cpu_show_arch, NULL, "Display IMPLVER and AMASK feature flags" },
@@ -1977,33 +2010,24 @@ return SCPE_OK;
 
 t_stat cpu_set_model (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
 {
-(void) uptr; (void) cptr; (void) desc;
+(void) uptr; (void) desc;
+if (cptr != NULL)
+    return SCPE_ARG;
+if (val < 0 || (uint32) val >= ALPHA_MOD_MAX)
+    return SCPE_IERR;
+if ((uint32) val == cpu_model)
+    return SCPE_OK;
 cpu_model = (uint32) val;
+arch_mask = alpha_cpu_tab[cpu_model].amask;
+impl_ver = alpha_cpu_tab[cpu_model].implver;
+reset_all (0);
 return SCPE_OK;
 }
 
 t_stat cpu_show_model (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 {
 (void) uptr; (void) val; (void) desc;
-#ifdef ALPHA_EV6
-static const char * const names[] = {
-    "AlphaServer ES40 / DEC Alpha 21264 (EV6) 500 MHz",
-    "AlphaServer ES45 / DEC Alpha 21264B (EV68CB) 1000 MHz",
-    "AlphaServer DS20 / DEC Alpha 21264 (EV6) 500 MHz",
-    "AlphaPC DP264 / DEC Alpha 21264 (EV6) 500 MHz"
-    };
-fprintf (st, "model=%s", names[(cpu_model < 4u) ? cpu_model : 0u]);
-#else
-static const char * const names[] = {
-    "Digital Personal WorkStation 433au (Miata) / DEC Alpha 21164A (EV56) 433 MHz",
-    "Digital Personal WorkStation 433a (Miata) / DEC Alpha 21164A (EV56) 433 MHz",
-    "Digital Personal WorkStation 500au (Miata) / DEC Alpha 21164A (EV56) 500 MHz",
-    "Digital Personal WorkStation 500a (Miata) / DEC Alpha 21164A (EV56) 500 MHz",
-    "Digital Personal WorkStation 600au (Miata) / DEC Alpha 21164A (EV56) 600 MHz",
-    "Digital Personal WorkStation 600a (Miata) / DEC Alpha 21164A (EV56) 600 MHz"
-    };
-fprintf (st, "model=%s", names[(cpu_model < 6u) ? cpu_model : 0u]);
-#endif
+fprintf (st, "model=%s", alpha_cpu_tab[(cpu_model < ALPHA_MOD_MAX) ? cpu_model : 0u].desc);
 return SCPE_OK;
 }
 
