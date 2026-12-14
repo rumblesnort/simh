@@ -1,0 +1,73 @@
+# Sun Ultra 5 (`sun4u` / UltraSPARC-IIi) Clean-Room Sources
+
+All source files, definitions, Open Firmware PROM, assembler tooling, and tests under `sparc/` and `sparc/ultra5/` are authored clean-room from published SPARC International, Sun Microsystems, IEEE, CMD Technology, Siemens, National Semiconductor, and STMicroelectronics hardware manuals and architecture specifications. No proprietary Sun/Oracle OpenBoot PROM (OBP) binary images were copied or disassembled into these sources, and no GPL-licensed source code (such as OpenBIOS, Linux, or QEMU) was copied or translated.
+
+**Trademarks:** SPARC is a registered trademark of SPARC International, Inc. Sun, Sun Microsystems, UltraSPARC, Ultra 5, OpenBoot, SunOS, and Solaris are trademarks or registered trademarks of Oracle America, Inc. and/or its affiliates.
+
+## Primary Reference Works Cited in Source Comments
+
+1. **`[SPARCV9]` — _The SPARC Architecture Manual, Version 9_**
+   - SPARC International, Inc. (David L. Weaver & Tom Germond, Eds.), Prentice Hall, 1994 (ISBN `0-13-099227-5`)
+   - Cited Sections:
+     - **Ch. 3–5**: SPARC v9 64-bit integer model, register windows (`CWP`, `CANSAVE`, `CANRESTORE`, `OTHERWIN`, `CLEANWIN`, `WSTATE`), `PSTATE`, `CCR` (`icc`/`xcc`), `FPRS`, `TICK`, 5-level trap stack (`TL`, `TPC`, `TNPC`, `TSTATE`, `TT`, `TBA`), `DONE`/`RETRY`/`SAVED`/`RESTORED`
+     - **Ch. 6 & Appendix A**: Format 1 (`CALL`), Format 2 (`SETHI`, `Bicc`, `BPcc`, `BPr`, `FBfcc`, `FBPfcc`), Format 3 (ALU, `MULX`/`UDIVX`/`SDIVX`, `MOVcc`/`MOVr`, `POPC`, `SAVE`/`RESTORE`, `Tcc`, `RD`/`WR`, `RDPR`/`WRPR`, Load/Store + `*A`, `LDSTUB`, `SWAP`, `CASA`/`CASXA`, `LDF`/`LDFSR`/`LDXFSR`/`LDDF`/`STF`/`STFSR`/`STXFSR`/`STDF`)
+     - **Ch. 7**: Trap types (`TT_IAEX`, `TT_ILL_INSN`, `TT_PRIV_OP`, `TT_FP_DIS`, `TT_CLEAN_WIN`, `TT_DAEX`, `TT_MEM_ALIGN`, `TT_INT_LVL1..15`, `TT_SPILL_*`, `TT_FILL_*`, `TT_SW_TRAP`)
+
+2. **`[US2I]` — _UltraSPARC-IIi User's Manual_**
+   - Sun Microsystems, Inc. (Part No. `805-0087-01`, 1997; SME1040)
+   - Cited Sections:
+     - **CPU & Trap Model**: `VER` register, `TICK_CMPR`, `SOFTINT`, `RED_state` vectoring (`0x1FFF0000000`), `ASI_INTR_RECEIVE` (`0x49`), `ASI_INTR_R` (`0x7F`)
+     - **MMU / TLB / TSB**: 64-entry iTLB & dTLB, `ASI_LSU_CONTROL_REG` (`0x45`), `ASI_IMMU` (`0x50`..`0x57`), `ASI_DMMU` (`0x58`..`0x5F`), `SFSR`/`SFAR`, `TSB` 8K/64K/Direct pointers, `TAG_ACCESS`/`TAG_TARGET`, `FAST_IMMU_MISS` (`0x64`), `FAST_DMMU_MISS` (`0x68`), `FAST_DMMU_PROT` (`0x6C`), `ASI_PHYS_USE_EC` (`0x14`/`0x15`)
+     - **VIS 1.0**: `GSR`, `ALIGNADDR`/`FALIGNDATA`, `FZERO`/`FONE`/logical ops, 64-byte block load/store ASIs (`0x70`/`0x71`, `0xE0`/`0xE1`, `0xF0`/`0xF1`/`0xF8`/`0xF9`)
+     - **Sabre Integrated PCI Controller**: PBM (`0x1FE00000000`), PCI Config (`0x1FE01000000`), PCI I/O (`0x1FE02000000`), PCI Mem (`0x1FF00000000`), IOMMU (`0x0200`..`0x0210`), IMR/ICR interrupt mapping & mondo vectors (`TT_INT_VEC = 0x60`)
+
+3. **`[SIMBA]` — _SME2411BGA-66 Advanced PCI Bridge (APB) User's Manual_**
+   - Sun Microsystems, Inc. (Part No. `805-1251-01`) — Simba (`108e:5000`) PCI-to-PCI bridges, secondary buses 1 & 2.
+
+4. **`[PCIO]` — _STP2003QFP PCI Input Output Controller (PCIO) User's Manual_**
+   - Sun Microsystems, Inc. (Part No. `802-7837-01`) — EBus2 (`108e:1000`) and Happy Meal Ethernet (`108e:1001`).
+
+5. **`[OBP3]` — _OpenBoot 3.x Command Reference Manual_ & _Writing FCode 3.x Programs_**
+   - Sun Microsystems, Inc. (Part Nos. `802-3242` / `802-5837` and `802-3239` / `802-5895`) — OpenBoot device-tree conventions, `ok` prompt commands, and `sun4u` bootpath/aliases.
+
+6. **`[IEEE1275]` — _IEEE Std 1275-1994 Standard for Boot (Initialization Configuration) Firmware_ + _SPARC Processor Binding_ + _PCI Bus Binding_**
+   - IEEE Computer Society — Client Interface (`cif_handler` in `%o4`), `finddevice`, `peer`, `child`, `parent`, `getprop`, `getproplen`, `nextprop`, `setprop`, `open`, `close`, `read`, `write`, `seek`, `claim`, `release`, `call-method`, `interpret`, `enter`, `exit`, `boot`.
+
+7. **`[CMD646]` — _CMD Technology PCI0646 Dual Channel PCI IDE Controller Data Sheet_**
+   - CMD Technology (`1095:0646` dual-channel ATA/ATAPI + Bus Master DMA).
+
+8. **`[SAB82532]` — _Siemens SAB 82532 Enhanced Serial Communication Controller (ESCC2) User's Manual_**
+   - Siemens AG (Dual-channel serial controller at EBus `0x14,400000`).
+
+9. **`[NS16550]` — _National Semiconductor PC16550D UART & PC87317 SuperI/O Data Sheets_**
+   - National Semiconductor (`su` 16550-compatible UART at EBus `0x14,3062f8`).
+
+10. **`[M48T59]` — _STMicroelectronics M48T59 / M48T59Y Timekeeper SRAM Data Sheet_**
+    - STMicroelectronics (8 KB NVRAM, `sun4u` IDPROM at `0x1FD8..0x1FF7`, BCD RTC at `0x1FF8..0x1FFF`).
+
+11. **`[US12]` — _UltraSPARC User's Manual_ (UltraSPARC-I / UltraSPARC-II)**
+    - Sun Microsystems, Inc. (Part No. `802-7220-02`) — Ultra 1 / 1E / 2 (`VER.impl` `0x10`/`0x11`, SysIO SBus bridge).
+
+12. **`[SB100SM]` & `[SB150SM]` — _Sun Blade 100 Service Manual_ (`806-3416-10`) & _Sun Blade 150 Service Manual_ (`816-4379-10`)**
+    - Sun Microsystems, Inc. — Hummingbird (`108e:a001`), ALi M1533/M5229, RIO EBus3 (`108e:1100`), ERI (`108e:1101`).
+
+13. **`[Z8530]`, `[ALI1535]`, `[FAS366]` — Peripheral Data Sheets**
+    - Zilog Z8530 ESCC (`zs` serial on Ultra 1/1E/2), ALi M1533/M5229 Southbridge & IDE (Blade 100/150), QLogic FAS366 / NCR 53C9X SCSI (Ultra 1/1E/2).
+
+## Open-Source OS & Emulator Hardware Cross-References (Factual Register/Bitmask/Device-Tree Verification Only — No Code Copied)
+
+1. **`[NETBSD-SPARC64]` — NetBSD `sparc64` (BSD-2-Clause / BSD-3-Clause)**
+   - Factual verification of Sabre/Simba/EBus2/M48T59/SAB82532 register offsets, INO assignments, and IEEE 1275 device-tree properties; no code copied.
+
+2. **`[OPENBSD-SPARC64]` — OpenBSD `sparc64` (ISC / BSD)**
+   - Factual hardware and Open Firmware property verification only; no code copied.
+
+3. **`[LINUX-SPARC64]` — Linux `arch/sparc/` (`asi.h`, `pstate.h`, `spitfire.h`, `pci_sabre.c`; GPL-2.0)**
+   - Factual register offset and bitmask verification only; **no GPL source code copied or translated**.
+
+4. **`[QEMU-SPARC64]` — QEMU (`target/sparc/`, `hw/sparc64/sun4u.c`; GPL-2.0)**
+   - Factual Ultra 5 (`sun4u`) physical address map and PCI slot/bus topology cross-reference only; **no GPL source code copied or translated**.
+
+## Guest Operating System Regression Targets (Black-Box Testing Only)
+
+- **Solaris 8 SPARC (HW 4/01 / `sol-8-hw4-sparc-v1.iso`)** (`../simh-images/Solaris/sol-8-hw4-sparc-v1.iso`, mounted read-only; VTOC `s0` HSFS, `s1` 90 MB UFS miniroot, `s5` `sun4u` boot slice).

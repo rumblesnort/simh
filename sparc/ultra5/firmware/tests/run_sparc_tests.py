@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""Clean-room SPARC v9 / Ultra 5 automated test suite."""
+
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+import sparc_asm
+
+
+def run_simh(simh_bin, cmds):
+    proc = subprocess.run(
+        [simh_bin],
+        input="\n".join(cmds) + "\n",
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def run_asm_test(simh_bin, name, asm_src, check_fn):
+    with tempfile.TemporaryDirectory() as td:
+        bin_path = os.path.join(td, "test.bin")
+        data = sparc_asm.assemble(asm_src.splitlines(), 0x1FFF0000000)
+        with open(bin_path, "wb") as f:
+            f.write(data)
+        rc, out, err = run_simh(simh_bin, [
+            f"attach rom {bin_path}",
+            "reset all",
+            "run",
+            "ex g1",
+            "ex g2",
+            "ex g3",
+            "ex g4",
+            "quit",
+        ])
+        check_fn(name, rc, out, err)
+
+
+def parse_reg(out, reg):
+    for line in out.splitlines():
+        if line.strip().startswith(reg + ":"):
+            return int(line.split(":", 1)[1].strip(), 16)
+    raise AssertionError(f"Register {reg} not found in output:\n{out}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--simh", required=True)
+    ap.add_argument("--prom-bin", required=True)
+    args = ap.parse_args()
+
+    # 1. PROM boot test
+    rc, out, err = run_simh(args.simh, [
+        f"attach rom {args.prom_bin}",
+        "reset all",
+        "run",
+        "quit",
+    ])
+    assert rc == 0, f"PROM boot failed rc={rc} err={err}"
+    assert "Sun Ultra 5 (sun4u) Clean-Room Open Firmware" in out, f"Missing banner:\n{out}"
+    print("[PASS] prom_boot")
+
+    # 2. ALU + branch delay + annul + CALL
+    alu_src = """
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate
+    set     0x12345000, %g1
+    or      %g1, 0x678, %g1
+    sllx    %g1, 4, %g1
+    mov     6, %g2
+    mulx    %g1, %g2, %g2
+    udivx   %g2, 3, %g2
+    popc    0xFF, %g3
+    ba,a    skip_me
+    mov     99, %g3
+skip_me:
+    call    sub_fn
+    mov     10, %o0
+    hcall   2
+sub_fn:
+    retl
+    add     %o0, 32, %g4
+"""
+    def check_alu(name, rc, out, err):
+        assert rc == 0
+        g1 = parse_reg(out, "G1")
+        g2 = parse_reg(out, "G2")
+        g3 = parse_reg(out, "G3")
+        g4 = parse_reg(out, "G4")
+        assert g1 == 0x123456780, f"g1={g1:#x}"
+        assert g2 == 0x123456780 * 2, f"g2={g2:#x}"
+        assert g3 == 8, f"g3={g3}"
+        assert g4 == 42, f"g4={g4}"
+        print(f"[PASS] {name}")
+
+    run_asm_test(args.simh, "alu_branch_call", alu_src, check_alu)
+
+    # 3. Register window spill/fill traps (12 nested calls)
+    win_src = """
+    .org 0x1FFF0000000
+    nop
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate
+    wrpr    %g0, 0, %tl
+    wrpr    %g0, 0, %cwp
+    wrpr    %g0, 6, %cansave
+    wrpr    %g0, 0, %canrestore
+    wrpr    %g0, 7, %cleanwin
+    wrpr    %g0, 0, %otherwin
+    sethi   %hi(0x1FFF0000), %g1
+    sllx    %g1, 12, %g1
+    wrpr    %g1, 0, %tba
+    set     0x00100000, %sp
+    mov     12, %o0
+    call    recurse
+    nop
+    mov     %o0, %g1
+    hcall   2
+
+recurse:
+    save    %sp, -128, %sp
+    cmp     %i0, 0
+    be      base_case
+    nop
+    sub     %i0, 1, %o0
+    call    recurse
+    nop
+    add     %o0, 1, %i0
+    ret
+    restore
+base_case:
+    mov     0, %i0
+    ret
+    restore
+
+    ! Spill normal 0 (0x80 * 32 = 0x1000)
+    .org 0x1FFF0001000
+    stx     %l0, [%sp + 0]
+    stx     %l1, [%sp + 8]
+    stx     %l2, [%sp + 16]
+    stx     %l3, [%sp + 24]
+    stx     %l4, [%sp + 32]
+    stx     %l5, [%sp + 40]
+    stx     %l6, [%sp + 48]
+    stx     %l7, [%sp + 56]
+    stx     %i0, [%sp + 64]
+    stx     %i1, [%sp + 72]
+    stx     %i2, [%sp + 80]
+    stx     %i3, [%sp + 88]
+    stx     %i4, [%sp + 96]
+    stx     %i5, [%sp + 104]
+    stx     %fp, [%sp + 112]
+    stx     %i7, [%sp + 120]
+    saved
+    retry
+
+    ! Fill normal 0 (0xC0 * 32 = 0x1800)
+    .org 0x1FFF0001800
+    ldx     [%sp + 0], %l0
+    ldx     [%sp + 8], %l1
+    ldx     [%sp + 16], %l2
+    ldx     [%sp + 24], %l3
+    ldx     [%sp + 32], %l4
+    ldx     [%sp + 40], %l5
+    ldx     [%sp + 48], %l6
+    ldx     [%sp + 56], %l7
+    ldx     [%sp + 64], %i0
+    ldx     [%sp + 72], %i1
+    ldx     [%sp + 80], %i2
+    ldx     [%sp + 88], %i3
+    ldx     [%sp + 96], %i4
+    ldx     [%sp + 104], %i5
+    ldx     [%sp + 112], %fp
+    ldx     [%sp + 120], %i7
+    restored
+    retry
+"""
+    def check_win(name, rc, out, err):
+        assert rc == 0
+        g1 = parse_reg(out, "G1")
+        assert g1 == 12, f"g1={g1}"
+        print(f"[PASS] {name}")
+
+    run_asm_test(args.simh, "window_spill_fill", win_src, check_win)
+
+    # 4. Ultra 5 board: Sabre PCI config + M48T59 IDPROM + SAB82532 serial
+    board_src = """
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate
+    ! Read Sabre PCI Vendor/Device ID at 0x1FE01000000 (little-endian)
+    sethi   %hi(0x1FE01000), %g5
+    sllx    %g5, 12, %g5
+    lduwa   [%g5] 0x14, %g1         ! 0x00a08e10 in BE -> 0x108ea000 in LE
+    ! Read M48T59 IDPROM format+machtype at 0x1FFF1001FD8
+    sethi   %hi(0x1FFF1000), %g5
+    sllx    %g5, 12, %g5
+    set     0x1FD8, %g6
+    lduba   [%g5 + %g6] 0x14, %g2
+    set     0x1FD9, %g6
+    lduba   [%g5 + %g6] 0x14, %g3
+    ! Write '!' to SAB82532 XFIFO at 0x1FFF1400000
+    sethi   %hi(0x1FFF1400), %g5
+    sllx    %g5, 12, %g5
+    mov     0x21, %g4
+    stba    %g4, [%g5] 0x14
+    hcall   2
+"""
+    def check_board(name, rc, out, err):
+        assert rc == 0
+        g1 = parse_reg(out, "G1")
+        g2 = parse_reg(out, "G2")
+        g3 = parse_reg(out, "G3")
+        assert g1 == 0xA000108E, f"g1={g1:#x}"
+        assert g2 == 0x01 and g3 == 0x80, f"idprom={g2:#x}/{g3:#x}"
+        assert "!" in out, f"Missing serial output:\n{out}"
+        print(f"[PASS] {name}")
+
+    run_asm_test(args.simh, "ultra5_board_pci_idprom_serial", board_src, check_board)
+
+    # 5. FPU + VIS (fzero, alignaddr, faligndata, 64-byte ASI_BLK_P)
+    fpu_src = """
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate
+    wr      %g0, 4, %fprs           ! FEF=1
+    fzero   %d0
+    set     0x200000, %g5
+    set     3, %g6
+    alignaddr %g5, %g6, %g1
+    rd      %gsr, %g2
+    ! 64-byte block store of %d0..%d14 (all 0) to 0x200000
+    stdfa   %d0, [%g5] 0xF0
+    ldx     [%g5 + 56], %g3
+    hcall   2
+"""
+    def check_fpu(name, rc, out, err):
+        assert rc == 0
+        assert parse_reg(out, "G1") == 0x200000
+        assert parse_reg(out, "G2") == 3
+        assert parse_reg(out, "G3") == 0
+        print(f"[PASS] {name}")
+
+    run_asm_test(args.simh, "fpu_vis", fpu_src, check_fpu)
+
+    # 6. UltraSPARC-IIi MMU/TLB test
+    mmu_src = """
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate
+    ! Store 0xCAFEBABE at PA 0x00100000
+    set     0x00100000, %g5
+    set     0xCAFEBABE, %g6
+    stw     %g6, [%g5]
+    ! Map VA 0x40000000 -> PA 0x00100000 (8K, Valid=1, Write=1, Global=1)
+    set     0x40000000, %g5
+    mov     0x30, %g6               ! DMMU_TAG_ACCESS
+    stxa    %g5, [%g6] 0x58
+    ! TTE: V=1 (bit 63) | PA=0x100000 | W=1 | G=1
+    mov     1, %g7
+    sllx    %g7, 63, %g7
+    set     0x00100003, %g6
+    or      %g7, %g6, %g7
+    stxa    %g7, [%g0] 0x5C         ! ASI_DTLB_DATA_IN
+    ! Enable LSU_DM (bit 3)
+    mov     0x08, %g6
+    stxa    %g6, [%g0] 0x45         ! ASI_LSU_CONTROL_REG
+    lduw    [%g5], %g1
+    ! Disable LSU_DM
+    stxa    %g0, [%g0] 0x45
+    hcall   2
+"""
+    def check_mmu(name, rc, out, err):
+        assert rc == 0
+        g1 = parse_reg(out, "G1")
+        assert g1 == 0xCAFEBABE, f"g1={g1:#x}"
+        print(f"[PASS] {name}")
+
+    run_asm_test(args.simh, "mmu_tlb", mmu_src, check_mmu)
+
+    # 7. CIF finddevice("/") + getprop("name")
+    cif_src = """
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate
+    set     0x00300000, %o0         ! args_va
+    ! Build CIF args for finddevice("/")
+    sethi   %hi(0x1FFF0000), %g6
+    sllx    %g6, 12, %g6
+    set     svc_finddev, %g5
+    or      %g5, %g6, %g5
+    stx     %g5, [%o0 + 0]
+    mov     1, %g5
+    stx     %g5, [%o0 + 8]          ! nargs = 1
+    stx     %g5, [%o0 + 16]         ! nrets = 1
+    set     str_root, %g5
+    or      %g5, %g6, %g5
+    stx     %g5, [%o0 + 24]         ! arg0 = "/"
+    mov     %o0, %g7
+    hcall   1
+    ldx     [%g7 + 32], %g1         ! phandle
+    hcall   2
+svc_finddev:
+    .asciz "finddevice"
+str_root:
+    .asciz "/"
+"""
+    def check_cif(name, rc, out, err):
+        assert rc == 0
+        g1 = parse_reg(out, "G1")
+        assert g1 == 0xF0000000, f"phandle={g1:#x}"
+        print(f"[PASS] {name}")
+
+    run_asm_test(args.simh, "cif_finddevice", cif_src, check_cif)
+
+    # 8. Multi-machine profile checks (ultra1, ultra1e, ultra2, ultra5, blade100, blade150)
+    bin_dir = os.path.dirname(args.simh)
+    machines = [
+        ("ultra1",   "Sun Ultra 1 (sun4u)",   0x10, "501-3082", "S/N 735F1001"),
+        ("ultra1e",  "Sun Ultra 1E (sun4u)",  0x10, "501-2486", "S/N 742F101E"),
+        ("ultra2",   "Sun Ultra 2 (sun4u)",   0x11, "501-3132", "S/N 812F2002"),
+        ("ultra5",   "Sun Ultra 5 (sun4u)",   0x12, "375-0066", "S/N 928H5005"),
+        ("blade100", "Sun Blade 100 (sun4u)", 0x13, "375-3061", "S/N 0145B100"),
+        ("blade150", "Sun Blade 150 (sun4u)", 0x13, "375-3084", "S/N 0238B150"),
+    ]
+    ver_src = """
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate
+    rdpr    %ver, %g1
+    srlx    %g1, 32, %g1
+    and     %g1, 0xFF, %g1
+    hcall   2
+"""
+    for exe, banner, expected_impl, pn, sn in machines:
+        m_bin = os.path.join(bin_dir, exe)
+        if not os.path.exists(m_bin):
+            continue
+        rc, out, err = run_simh(m_bin, [
+            "show devices",
+            f"attach rom {args.prom_bin}",
+            "reset all",
+            "run",
+            "quit",
+        ])
+        assert rc == 0 and f"{banner} Clean-Room Open Firmware" in out, f"{exe} banner failed:\n{out}"
+        assert pn in out and sn in out, f"{exe} missing {pn}/{sn} in show devices:\n{out}"
+        def check_ver(name, rc, out, err, exp=expected_impl):
+            assert rc == 0
+            assert parse_reg(out, "G1") == exp, f"{name} impl={parse_reg(out, 'G1'):#x} != {exp:#x}"
+            print(f"[PASS] {name}")
+        run_asm_test(m_bin, f"machine_{exe}", ver_src, check_ver)
+
+    print("All SPARC / sun4u tests PASSED.")
+
+
+if __name__ == "__main__":
+    main()

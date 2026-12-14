@@ -1,6 +1,6 @@
 # Upstream Open SIMH Modifications Log
 
-This file tracks **all** modifications made to upstream Open SIMH (`upstream/master`, base `87eb7d5e`) outside of our clean-room `alpha/`, `MIPS/`, and `UPSTREAM_CHANGES.md` additions.
+This file tracks **all** modifications made to upstream Open SIMH (`upstream/master`, base `87eb7d5e`) outside of our clean-room `alpha/`, `MIPS/`, `sparc/`, and `UPSTREAM_CHANGES.md` additions.
 
 When rebasing or merging a new upstream Open SIMH release, re-apply or verify each item below.
 
@@ -17,17 +17,17 @@ When rebasing or merging a new upstream Open SIMH release, re-apply or verify ea
 
 ## 3. Build System & Packaging (4 files)
 - **`makefile`**:
-  - Added `miata` (`alpha`) and MIPS targets (`ds5900`, `3maxplus`, `3min`, `maxine`, `3max`, `pmax`, `mipsmate`, `mipsfair`, `isis`, `news5000`, `mips`) plus `NETWORK_USEFUL` / `VIDEO_USEFUL` wiring.
+  - Added `miata` (`alpha`), `clipper` (`alpha/clipper`), MIPS targets (`ds5900`, `3maxplus`, `3min`, `maxine`, `3max`, `pmax`, `mipsmate`, `mipsfair`, `isis`, `news5000`, `mips`), and SPARC `sun4u` targets (`ultra1`, `ultra1e`, `ultra2`, `ultra5`, `blade100`, `blade150`, `sparc`) plus `NETWORK_USEFUL` / `VIDEO_USEFUL` wiring.
   - `KN210_OPT = ${DS5900_OPT} -I ${KN210D} -I ${PDP11D} -DVM_VAX`.
 - **`cmake/simh-simulators.cmake`**, **`cmake/simh-packaging.cmake`**, **`cmake/simgen/packaging.py`**:
   - Updated `alpha` -> `miata` (`alpha/miata`) target registration.
 
 ## 4. Repository Metadata (2 files)
 - **`.gitignore`**: Added Alpha/MIPS firmware build & test artifact ignores.
-- **`LICENSE.txt`**: Added clean-room `BSD-3-Clause` attribution for `alpha/` and `MIPS/`.
+- **`LICENSE.txt`**: Added clean-room `BSD-3-Clause` attribution for `alpha/`, `MIPS/`, and `sparc/`, plus SPARC/Oracle trademark & clean-room firmware notice.
 
 ## Rebasing Checklist
 ```sh
-git diff --stat upstream/master -- ':!MIPS' ':!alpha' ':!UPSTREAM_CHANGES.md'
+git diff --stat upstream/master -- ':!MIPS' ':!alpha' ':!sparc' ':!UPSTREAM_CHANGES.md'
 ```
 Only the 9 files listed above should appear.

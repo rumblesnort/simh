@@ -1,5 +1,5 @@
 ================================================================================
-ARM64 / DEC Alpha / DEC MIPS (DECstation & DECsystem) Additions and Modifications
+ARM64 / DEC Alpha / DEC MIPS (DECstation & DECsystem) / Sun SPARC (Ultra 1/1E/2/5, Sun Blade 100/150) Additions and Modifications
 Copyright (c) 2026 Richard Fogle
 All rights reserved.
 
@@ -54,3 +54,18 @@ Except as contained in this notice, the names of Robert M. Supnik and the
 Open SIMH Contributors shall not be used in advertising or otherwise to
 promote the sale, use or other dealings in this Software without prior
 written authorization.
+
+================================================================================
+Trademarks & Clean-Room Firmware Notice
+
+SPARC is a registered trademark of SPARC International, Inc.
+Sun, Sun Microsystems, UltraSPARC, Ultra 5, OpenBoot, SunOS, and Solaris are
+trademarks or registered trademarks of Oracle America, Inc. and/or its
+affiliates. All other product names and trademarks are the property of their
+respective owners. This project is an independent clean-room simulator and is
+not endorsed by or affiliated with SPARC International, Inc. or Oracle America,
+Inc.
+
+No proprietary Sun/Oracle OpenBoot PROM (OBP) firmware binaries or GPL-licensed
+code (such as OpenBIOS, Linux, or QEMU source) are included or redistributed
+in this repository.

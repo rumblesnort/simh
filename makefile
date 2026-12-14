@@ -190,9 +190,9 @@ ifneq (,$(findstring pdp8,${MAKECMDGOALS}))
   VIDEO_USEFUL = true
 endif
 # building miata (DEC 21143 Tulip NIC + PCI VGA), pdp11, any pdp10, any 3b2, or any vax simulator could use networking support
-ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
+ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring clipper,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS})$(findstring ultra1,${MAKECMDGOALS})$(findstring ultra1e,${MAKECMDGOALS})$(findstring ultra2,${MAKECMDGOALS})$(findstring ultra5,${MAKECMDGOALS})$(findstring blade100,${MAKECMDGOALS})$(findstring blade150,${MAKECMDGOALS})$(findstring sparc,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
   NETWORK_USEFUL = true
-  ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS}))
+  ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring clipper,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS}))
     VIDEO_USEFUL = true
   endif
   ifneq (,$(findstring all,${MAKECMDGOALS}))
@@ -2259,6 +2259,13 @@ MIATA = ${MIATAD}/miata_syslist.c ${MIATAD}/miata_io.c \
     ${ALPHA_CORE} ${ALPHA_EV5} ${ALPHA_DEV}
 MIATA_OPT = -I ${MIATAD} -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
 
+ALPHA_EV6 = ${ALPHAD}/alpha_ev6_cons.c ${ALPHAD}/alpha_ev6_pal.c \
+    ${ALPHAD}/alpha_ev6_tlb.c
+CLIPPERD = ${ALPHAD}/clipper
+CLIPPER = ${CLIPPERD}/clipper_syslist.c ${CLIPPERD}/clipper_io.c \
+    ${ALPHA_CORE} ${ALPHA_EV6} ${ALPHA_DEV}
+CLIPPER_OPT = -I ${CLIPPERD} -I ${ALPHAD} -DALPHA_EV6 -DALPHA_CLIPPER -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
+
 MIPSD = ${SIMHD}/MIPS
 MIPS_CPU_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
     ${MIPSD}/mips_sys.c ${MIPSD}/mips_rtc.c ${MIPSD}/mips_asc.c \
@@ -2294,6 +2301,12 @@ NEWS5000 = ${KN05D}/kn05_syslist.c ${NEWSD}/news5000_io.c ${NEWSD}/news_spifi.c 
 DS5900_OPT = -I ${KN05D} -I ${MIPSD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
 KN210_OPT = ${DS5900_OPT} -I ${KN210D} -I ${PDP11D} -DVM_VAX
 
+SPARCD = ${SIMHD}/sparc
+SPARC_CORE = ${SPARCD}/sparc_cpu.c ${SPARCD}/sparc_fpu.c ${SPARCD}/sparc_mmu.c ${SPARCD}/sparc_sys.c
+ULTRA5D = ${SPARCD}/ultra5
+ULTRA5 = ${ULTRA5D}/ultra5_syslist.c ${ULTRA5D}/ultra5_io.c ${ULTRA5D}/ultra5_prom.c ${SPARC_CORE}
+ULTRA5_OPT = -I ${ULTRA5D} -I ${SPARCD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${AIO_CCDEFS}
+
 SAGED = ${SIMHD}/SAGE
 SAGE = ${SAGED}/sage_cpu.c ${SAGED}/sage_sys.c ${SAGED}/sage_stddev.c \
     ${SAGED}/sage_cons.c ${SAGED}/sage_fd.c ${SAGED}/sage_lp.c \
@@ -2325,7 +2338,7 @@ ALL = pdp1 pdp4 pdp7 pdp8 pdp9 pdp15 pdp11 pdp10 \
 
 all : ${ALL}
 
-EXPERIMENTAL = miata pdq3 sage
+EXPERIMENTAL = miata clipper pdq3 sage
 
 experimental : ${EXPERIMENTAL}
 
@@ -2961,6 +2974,15 @@ ifneq (,$(call find_test,${MIATAD},miata))
 	$@ $(call find_test,${MIATAD},miata) ${TEST_ARG}
 endif
 
+clipper : ${BIN}clipper${EXE}
+
+${BIN}clipper${EXE} : ${CLIPPER} ${SIM}
+	${CC} ${CLIPPER} ${SIM} ${CLIPPER_OPT} -o $@ ${LDFLAGS}
+	$@ RegisterSanityCheck ${SANITY_CHECK_ARG} </dev/null
+ifneq (,$(call find_test,${CLIPPERD},clipper))
+	$@ $(call find_test,${CLIPPERD},clipper) ${TEST_ARG}
+endif
+
 ds5900 kn05 : ${BIN}ds5900${EXE}
 
 ${BIN}ds5900${EXE} : ${DS5900} ${SIM}
@@ -3034,6 +3056,50 @@ ${BIN}news5000${EXE} : ${NEWS5000} ${SIM}
 	${CC} ${NEWS5000} ${SIM} ${DS5900_OPT} -DMIPS_MACH_NEWS5000 -DMIPS_BIG_ENDIAN ${CC_OUTSPEC} ${LDFLAGS}
 
 mips : ds5900 pmax maxine 3min 3max 3maxplus mipsmate mipsfair isis news5000
+
+# Sun Ultra 1 (sun4u / UltraSPARC-I, SBus)
+ultra1 : ${BIN}ultra1${EXE}
+
+${BIN}ultra1${EXE} : ${ULTRA5} ${SIM}
+	${MKDIRBIN}
+	${CC} ${ULTRA5} ${SIM} ${ULTRA5_OPT} -DSPARC_MACH_ULTRA1 ${CC_OUTSPEC} ${LDFLAGS}
+
+# Sun Ultra 1E (sun4u / UltraSPARC-I, SBus, FAS + HME)
+ultra1e : ${BIN}ultra1e${EXE}
+
+${BIN}ultra1e${EXE} : ${ULTRA5} ${SIM}
+	${MKDIRBIN}
+	${CC} ${ULTRA5} ${SIM} ${ULTRA5_OPT} -DSPARC_MACH_ULTRA1E ${CC_OUTSPEC} ${LDFLAGS}
+
+# Sun Ultra 2 (sun4u / UltraSPARC-II, SBus, FAS + HME)
+ultra2 : ${BIN}ultra2${EXE}
+
+${BIN}ultra2${EXE} : ${ULTRA5} ${SIM}
+	${MKDIRBIN}
+	${CC} ${ULTRA5} ${SIM} ${ULTRA5_OPT} -DSPARC_MACH_ULTRA2 ${CC_OUTSPEC} ${LDFLAGS}
+
+# Sun Ultra 5 (sun4u / UltraSPARC-IIi, Sabre + Simba + EBus2)
+ultra5 : ${BIN}ultra5${EXE}
+
+${BIN}ultra5${EXE} : ${ULTRA5} ${SIM}
+	${MKDIRBIN}
+	${CC} ${ULTRA5} ${SIM} ${ULTRA5_OPT} -DSPARC_MACH_ULTRA5 ${CC_OUTSPEC} ${LDFLAGS}
+
+# Sun Blade 100 (sun4u / UltraSPARC-IIe, Hummingbird + ALi + RIO/ERI)
+blade100 : ${BIN}blade100${EXE}
+
+${BIN}blade100${EXE} : ${ULTRA5} ${SIM}
+	${MKDIRBIN}
+	${CC} ${ULTRA5} ${SIM} ${ULTRA5_OPT} -DSPARC_MACH_BLADE100 ${CC_OUTSPEC} ${LDFLAGS}
+
+# Sun Blade 150 (sun4u / UltraSPARC-IIi, Hummingbird + ALi + RIO/ERI)
+blade150 : ${BIN}blade150${EXE}
+
+${BIN}blade150${EXE} : ${ULTRA5} ${SIM}
+	${MKDIRBIN}
+	${CC} ${ULTRA5} ${SIM} ${ULTRA5_OPT} -DSPARC_MACH_BLADE150 ${CC_OUTSPEC} ${LDFLAGS}
+
+sparc : ultra1 ultra1e ultra2 ultra5 blade100 blade150
 
 sage : ${BIN}sage${EXE}
 
