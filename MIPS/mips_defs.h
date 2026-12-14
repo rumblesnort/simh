@@ -38,6 +38,7 @@
 #define _MIPS_DEFS_H_ 0
 
 #include "sim_defs.h"
+#include "mips_caps.h"
 
 /* Simulator stops */
 #define STOP_HALT       1
@@ -197,6 +198,25 @@ typedef struct {
     uint8 global;
 } MIPS_TLB_ENTRY;
 
+#define MIPS_UTLB_SIZE  256u
+#define MIPS_UTLB_MASK  (MIPS_UTLB_SIZE - 1u)
+
+typedef struct {
+    t_uint64 vpn_tag;
+    uint8 *host_page;
+    t_uint64 phys_page;
+    uint32 gen;
+    uint16 asid_ctx;
+} MIPS_UTLB_ENTRY;
+
+typedef struct {
+    t_uint64 vpage_base;
+    t_uint64 ppage_base;
+    const uint8 *host_page;
+    uint32 gen;
+    t_bool valid;
+} MIPS_IFETCH_PAGE;
+
 typedef struct {
     t_uint64 pc;
     t_uint64 gpr[32];
@@ -213,8 +233,17 @@ typedef struct {
     t_uint64 ll_addr;
     uint32 hw_irq;
     uint32 count_sub;
+    t_bool compare_armed;
     t_bool halted;
     t_bool is_r3000;
+    uint8 *ram_host_base;
+    t_uint64 ram_phys_base;
+    t_addr ram_size_bytes;
+    uint32 utlb_gen;
+    MIPS_IFETCH_PAGE ifetch_page;
+    MIPS_UTLB_ENTRY utlb_ifetch[MIPS_UTLB_SIZE];
+    MIPS_UTLB_ENTRY utlb_read[MIPS_UTLB_SIZE];
+    MIPS_UTLB_ENTRY utlb_write[MIPS_UTLB_SIZE];
     uint8 r3k_dcache[65536];
     uint8 r3k_icache[65536];
     uint32 r3k_dtag[16384];
@@ -232,6 +261,10 @@ extern DEVICE tlb_dev;
 extern REG cpu_reg[];
 
 /* Platform bus callbacks */
+uint8 *mips_ram_ptr(t_addr *ram_size);
+void mips_board_ram_set(uint8 *host_base, t_uint64 phys_base, t_addr size_bytes);
+void mips_ifetch_invalidate_all(void);
+void mips_ifetch_invalidate_phys(t_uint64 pa, t_uint64 len);
 t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val);
 t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val);
 void mips_phys_read_debug(t_uint64 pa, uint32 width, t_uint64 *val);
@@ -243,6 +276,7 @@ void mips_irq_clr(uint32 cpu_id, uint32 ip_bit);
 t_bool mips_vtop(MIPS_CPU *c, t_uint64 va, uint32 access, t_uint64 *pa,
                  uint32 *exc_code, t_bool *is_tlb_refill, t_bool *is_xtlb);
 void mips_tlb_reset(MIPS_CPU *c);
+void mips_utlb_invalidate(MIPS_CPU *c);
 void mips_tlbr(MIPS_CPU *c);
 void mips_tlbwi(MIPS_CPU *c);
 void mips_tlbwr(MIPS_CPU *c);

@@ -36,6 +36,7 @@ import subprocess
 import tempfile
 import time
 from test_netbsd_boot import extract_miniroot, close_proc, NETBSD_ISO, REPO_ROOT
+from test_timeout import install_watchdog, popen_tracked
 
 FW_BUILD = os.path.join(REPO_ROOT, "MIPS", "kn05", "firmware", "build")
 
@@ -51,7 +52,7 @@ def run_case(name: str, bin_name: str, rex_name: str, mem_cmd: str, expected_ban
     simh = os.path.join(REPO_ROOT, "BIN", bin_name)
     rex = os.path.join(FW_BUILD, rex_name)
     master, slave = pty.openpty()
-    proc = subprocess.Popen([simh], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    proc = popen_tracked([simh], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
     os.close(slave)
     buf = bytearray()
 
@@ -118,6 +119,7 @@ def run_case(name: str, bin_name: str, rex_name: str, mem_cmd: str, expected_ban
 
 
 def main():
+    install_watchdog(120.0, os.path.basename(__file__))
     tmp_fd, tmp_img = tempfile.mkstemp(prefix="netbsd111_sii_", suffix=".img")
     os.close(tmp_fd)
     try:

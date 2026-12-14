@@ -75,16 +75,7 @@ test-fb: $(REX_BIN) $(KN02_BIN) $(KN01_BIN) $(XINE_BIN)
 	$(PYTHON) tests/test_mips_fb.py
 
 test-regress: all
-	$(PYTHON) tests/run_mips_tests.py --simh $(SIMH) --rex-bin $(REX_BIN)
-	$(PYTHON) tests/test_mips_fb.py
-	$(PYTHON) tests/test_netbsd_boot.py
-	$(PYTHON) tests/test_ultrix_boot.py
-	$(PYTHON) tests/test_3max_boot.py
-	$(PYTHON) tests/test_ioasic_family.py
-	$(PYTHON) tests/test_pmax_mipsmate_boot.py
-	$(PYTHON) tests/test_mipsfair_boot.py
-	$(PYTHON) tests/test_isis_boot.py
-	$(PYTHON) tests/test_news5000_boot.py
+	$(PYTHON) tests/run_regress.py --simh $(SIMH) --rex-bin $(REX_BIN)
 
 clean:
 	rm -rf $(BUILD_DIR)

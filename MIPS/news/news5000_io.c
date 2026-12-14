@@ -87,22 +87,22 @@ static UNIT news5000_unit = { UDATA(&news5000_clk_svc, UNIT_IDLE, 0), 10000 };
 static const char *rom_description(DEVICE *dptr)
 {
     (void)dptr;
-    return "Sony NEWS NWS-5000 256KB Clean-Room PROM, PA 0x1FC00000";
+    return "Sony NWS-5000 256KB Clean-Room PROM, PA 0x1FC00000 (S/N NW50ROM1)";
 }
 
 static MTAB rom_mod[] = {
-    { MTAB_XTD|MTAB_VDV, 0, "Sony NEWS NWS-5000 256KB Clean-Room PROM, PA 0x1FC00000", NULL, NULL, NULL, NULL, "Display ROM window" },
+    { MTAB_XTD|MTAB_VDV, 0, "Sony NWS-5000 256KB Clean-Room PROM, PA 0x1FC00000 (S/N NW50ROM1)", NULL, NULL, NULL, NULL, "Display ROM window" },
     { 0 }
 };
 
 static const char *news5000_description(DEVICE *dptr)
 {
     (void)dptr;
-    return "Sony NEWS NWS-5000 APbus Interconnect, Interrupts, 100Hz Timer, MK48T02 RTC, IDROM";
+    return "Sony NWS-5000 APbus Interconnect, 100Hz Timer, MK48T02 RTC, IDROM (S/N NW500001)";
 }
 
 static MTAB news5000_mod[] = {
-    { MTAB_XTD|MTAB_VDV, 0, "APBUS", NULL, NULL, NULL, NULL, "Display APbus info" },
+    { MTAB_XTD|MTAB_VDV, 0, "Sony NWS-5000 APbus Interconnect, 100Hz Timer, MK48T02 RTC, IDROM (S/N NW500001)", NULL, NULL, NULL, NULL, "Display APbus info" },
     { 0 }
 };
 
@@ -242,6 +242,7 @@ static void ensure_ram(void)
         free(news5000_ram);
         news5000_ram_size = cpu_unit.capac;
         news5000_ram = (uint8 *)calloc(1, (size_t)news5000_ram_size);
+        mips_board_ram_set(news5000_ram, 0ULL, news5000_ram_size);
         news5000_build_tables();
     }
 }
@@ -378,6 +379,14 @@ static uint32 mk48t02_read(uint32 idx)
         }
     }
     return news5000_nvram[idx & 0x7FFu];
+}
+
+uint8 *mips_ram_ptr(t_addr *ram_size)
+{
+    ensure_ram();
+    if (ram_size)
+        *ram_size = news5000_ram_size;
+    return news5000_ram;
 }
 
 t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
@@ -528,6 +537,7 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
 
     if (pa < news5000_ram_size) {
         be_store(news5000_ram, (uint32)pa, width, val);
+        mips_ifetch_invalidate_phys(pa, width);
         return TRUE;
     }
 

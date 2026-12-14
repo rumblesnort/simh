@@ -67,6 +67,7 @@ static void rtc_irq_clr(void)
 }
 
 static uint8 rtc_ram[64];
+static uint32 rtc_cal_ticks = 0;
 static uint32 rtc_uip_toggle = 0;
 
 static t_stat rtc_svc(UNIT *uptr);
@@ -140,6 +141,7 @@ static t_stat rtc_reset(DEVICE *dptr)
     rtc_ram[0x0C] = 0x00;
     rtc_ram[0x0D] = 0x80; /* VRT = 1 */
     rtc_irq_clr();
+    rtc_cal_ticks = 0;
     sim_rtcn_init(rtc_unit.wait, TMR_CLK);
     sim_activate(&rtc_unit, rtc_unit.wait);
     return SCPE_OK;
@@ -157,9 +159,27 @@ static int32 rtc_hz(void)
     return hz;
 }
 
+static int32 rtc_cal_interval(void)
+{
+    int32 hz = rtc_hz();
+    uint32 insts_per_sec = mips_cpu[0].is_r3000 ? 25344000u : 76544000u;
+    int32 t = (int32)(insts_per_sec / (uint32)hz);
+    if (t < 1000)
+        t = 1000;
+    return t;
+}
+
 static t_stat rtc_svc(UNIT *uptr)
 {
-    int32 t = sim_rtcn_calb(rtc_hz(), TMR_CLK);
+    int32 t;
+    if (rtc_cal_ticks > 0u) {
+        rtc_cal_ticks--;
+        t = rtc_cal_interval();
+        if (rtc_cal_ticks == 0u)
+            sim_rtcn_init(rtc_unit.wait, TMR_CLK);
+    } else {
+        t = sim_rtcn_calb(rtc_hz(), TMR_CLK);
+    }
     if (rtc_ram[0x0B] & 0x40) { /* PIE */
         rtc_ram[0x0C] |= 0xC0;  /* IRQF | PF */
         rtc_irq_set();
@@ -195,8 +215,13 @@ void mips_rtc_write(uint32 offset, uint32 data)
     if (reg == 0x0C || reg == 0x0D)
         return;
     rtc_ram[reg] = val;
-    if (reg == 0x0A)
+    if (reg == 0x0A) {
+        int32 cal_t = rtc_cal_interval();
+        rtc_cal_ticks = 3u;
         sim_rtcn_init(rtc_unit.wait, TMR_CLK);
+        sim_cancel(&rtc_unit);
+        sim_activate(&rtc_unit, cal_t);
+    }
     if (reg == 0x0B && !(val & 0x40)) {
         rtc_ram[0x0C] = 0;
         rtc_irq_clr();

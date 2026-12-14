@@ -17,7 +17,7 @@ When rebasing or merging a new upstream Open SIMH release, re-apply or verify ea
 
 ## 3. Build System & Packaging (4 files)
 - **`makefile`**:
-  - Added `miata` (`alpha`), `clipper` (`alpha/clipper`), MIPS targets (`ds5900`, `3maxplus`, `3min`, `maxine`, `3max`, `pmax`, `mipsmate`, `mipsfair`, `isis`, `news5000`, `mips`), and SPARC `sun4u` targets (`ultra1`, `ultra1e`, `ultra2`, `ultra5`, `blade100`, `blade150`, `sparc`) plus `NETWORK_USEFUL` / `VIDEO_USEFUL` wiring.
+  - Added `miata` (`alpha`), `clipper` (`alpha/clipper`), MIPS targets (`ds5900`, `3maxplus`, `3min`, `maxine`, `3max`, `pmax`, `mipsmate`, `mipsfair`, `isis`, `news5000`, `mips`) including `${MIPSD}/mips_jit.c` and `MIPS_JIT_ENABLE`, and SPARC `sun4u` targets (`ultra1`, `ultra1e`, `ultra2`, `ultra5`, `blade100`, `blade150`, `sparc`) plus `NETWORK_USEFUL` / `VIDEO_USEFUL` wiring.
   - `KN210_OPT = ${DS5900_OPT} -I ${KN210D} -I ${PDP11D} -DVM_VAX`.
 - **`cmake/simh-simulators.cmake`**, **`cmake/simh-packaging.cmake`**, **`cmake/simgen/packaging.py`**:
   - Updated `alpha` -> `miata` (`alpha/miata`) target registration.

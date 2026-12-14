@@ -150,6 +150,7 @@ static void ensure_ram(void)
         free(kn210_ram);
         kn210_ram_size = cpu_unit.capac;
         kn210_ram = (uint8 *)calloc(1, (size_t)kn210_ram_size);
+        mips_board_ram_set(kn210_ram, 0ULL, kn210_ram_size);
     }
 }
 
@@ -324,6 +325,7 @@ int32 Map_WriteB(uint32 ba, int32 bc, const uint8 *buf)
         if (!cqbic_translate(ba + (uint32)i, &pa))
             return bc - i;
         kn210_ram[pa] = buf[i];
+        mips_ifetch_invalidate_phys(pa, 1u);
     }
     return 0;
 }
@@ -339,6 +341,8 @@ int32 Map_WriteW(uint32 ba, int32 bc, const uint16 *buf)
             return bc - i;
         kn210_ram[pa0] = (uint8)(w & 0xFFu);
         kn210_ram[pa1] = (uint8)((w >> 8) & 0xFFu);
+        mips_ifetch_invalidate_phys(pa0, 1u);
+        mips_ifetch_invalidate_phys(pa1, 1u);
     }
     return 0;
 }
@@ -489,6 +493,14 @@ static uint32 kn210_iack(uint32 off)
         return 0;
     }
     return 0;
+}
+
+uint8 *mips_ram_ptr(t_addr *ram_size)
+{
+    ensure_ram();
+    if (ram_size)
+        *ram_size = kn210_ram_size;
+    return kn210_ram;
 }
 
 t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
@@ -671,6 +683,7 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
 
     if (pa < kn210_ram_size) {
         memcpy(kn210_ram + pa, &val, width);
+        mips_ifetch_invalidate_phys(pa, width);
         return TRUE;
     }
     if (pa < 0x10000000ULL)
@@ -730,6 +743,7 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
             uint32 mpa = (cqbic_mbr & 0x1FFF8000u) + (uint32)(pa - 0x10088000ULL);
             if (mpa + width <= kn210_ram_size)
                 memcpy(kn210_ram + mpa, &val, width);
+            mips_ifetch_invalidate_phys(mpa, width);
         }
         return TRUE;
     }
@@ -750,6 +764,7 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
         uint32 mpa = 0;
         if (cqbic_translate(qba, &mpa) && mpa + width <= kn210_ram_size) {
             memcpy(kn210_ram + mpa, &val, width);
+            mips_ifetch_invalidate_phys(mpa, width);
             return TRUE;
         }
         return FALSE;

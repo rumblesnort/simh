@@ -39,6 +39,8 @@ extern void ioasic_irq_set(uint32 bit);
 extern void ioasic_irq_clr(uint32 bit);
 extern t_bool ioasic_scsi_dma_enabled(void);
 extern t_bool ioasic_scsi_dma_is_read(void);
+extern uint32 ioasic_scsi_dma_page_rem(void);
+extern t_bool ioasic_scsi_dma_ptr_ld_pending(void);
 extern void ioasic_scsi_dma_to_mem(const uint8 *buf, uint32 len, uint8 *odd_byte, t_bool *has_odd);
 extern void ioasic_scsi_dma_from_mem(uint8 *buf, uint32 len);
 
@@ -220,8 +222,82 @@ static void rz_fifo_reset(void)
     rz_fifo[0] = 0;
 }
 
+static t_bool rz_dma_cont = FALSE;
+static uint32 rz_dma_phase = 0;
+static uint32 rz_dma_wait = 0;
+
+static void rz_dma_finish(uint32 tgt)
+{
+    rz_seq = 0;
+    if (scsi_state(&rz_bus, tgt) == SCSI_DISC) {
+        rz_int |= INT_DIS;
+    } else {
+        if (rz_bus.req)
+            rz_int |= INT_BUSSV;
+        if (rz_bus.phase == SCSI_MSGI)
+            rz_int |= INT_FC;
+    }
+    sim_activate(&rz_unit[8], 50);
+}
+
+static void rz_dma_step(uint32 tgt)
+{
+    uint32 old_phase = rz_bus.phase;
+    uint32 page_rem = ioasic_scsi_dma_page_rem();
+    uint32 step = rz_txc;
+    uint32 txc;
+
+    if (page_rem > 0 && step > page_rem)
+        step = page_rem;
+
+    if (old_phase == SCSI_DATO || old_phase == SCSI_CMD) {
+        ioasic_scsi_dma_from_mem(rz_buf, step);
+        txc = scsi_write(&rz_bus, rz_buf, step);
+        rz_txc -= txc;
+    } else if (old_phase == SCSI_DATI || old_phase == SCSI_STS || old_phase == SCSI_MSGI) {
+        uint32 total = 0;
+        while ((rz_bus.phase == old_phase) && (total < step)) {
+            txc = scsi_read(&rz_bus, rz_buf + total, step - total);
+            if (txc == 0)
+                break;
+            total += txc;
+        }
+        if (total > 0) {
+            uint8 odd_b = 0;
+            t_bool has_odd = FALSE;
+            ioasic_scsi_dma_to_mem(rz_buf, total, &odd_b, &has_odd);
+            if (has_odd)
+                rz_fifo_wr(odd_b);
+        }
+        rz_txc -= total;
+    }
+
+    if (rz_txc == 0)
+        rz_stat |= STS_TC;
+
+    if (rz_txc > 0 && rz_bus.phase == old_phase && page_rem > 0) {
+        rz_dma_cont = TRUE;
+        rz_dma_phase = old_phase;
+        rz_dma_wait = 0;
+        sim_activate(&rz_unit[8], 200);
+        return;
+    }
+
+    rz_dma_cont = FALSE;
+    rz_dma_finish(tgt);
+}
+
 static t_stat rz_svc(UNIT *uptr)
 {
+    if (rz_dma_cont) {
+        if (ioasic_scsi_dma_ptr_ld_pending() && rz_dma_wait < 50u) {
+            rz_dma_wait++;
+            sim_activate(uptr, 200);
+            return SCPE_OK;
+        }
+        rz_dma_step(rz_dest);
+        return SCPE_OK;
+    }
     rz_stat |= STS_INT;
     ioasic_irq_set(IO_INR_SCSI);
     return SCPE_OK;
@@ -402,6 +478,10 @@ static void rz_cmd(uint32 cmd)
         if (cmd & 0x80u) {
             rz_stat &= ~STS_TC;
             rz_txc = (rz_txi == 0) ? RZ_MAXFR : rz_txi;
+            if (rz_bus.phase == SCSI_DATO || rz_bus.phase == SCSI_DATI) {
+                rz_dma_step(tgt);
+                break;
+            }
         }
         old_phase = rz_bus.phase;
         switch (rz_bus.phase) {

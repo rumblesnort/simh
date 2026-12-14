@@ -148,6 +148,7 @@ static void ensure_ram(void)
         free(kn01_ram);
         kn01_ram_size = cpu_unit.capac;
         kn01_ram = (uint8 *)calloc(1, (size_t)kn01_ram_size);
+        mips_board_ram_set(kn01_ram, 0ULL, kn01_ram_size);
     }
 }
 
@@ -308,6 +309,14 @@ static uint32 esar_read(uint32 offset)
     return 0;
 }
 
+uint8 *mips_ram_ptr(t_addr *ram_size)
+{
+    ensure_ram();
+    if (ram_size)
+        *ram_size = kn01_ram_size;
+    return kn01_ram;
+}
+
 t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
 {
     ensure_ram();
@@ -403,6 +412,7 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
     pa &= 0x1FFFFFFFULL;
     if (pa < kn01_ram_size) {
         memcpy(kn01_ram + pa, &val, width);
+        mips_ifetch_invalidate_phys(pa, width);
         return TRUE;
     }
     if (pa < 0x18000000ULL) {

@@ -36,9 +36,12 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_timeout import install_watchdog, popen_tracked, safe_close_proc
+
 def run_session(simh_bin: str, rex_bin: str, verify_bin: str, mem_arg: str, run_verify: bool):
     master, slave = pty.openpty()
-    proc = subprocess.Popen(
+    proc = popen_tracked(
         [simh_bin],
         stdin=slave,
         stdout=slave,
@@ -103,14 +106,10 @@ def run_session(simh_bin: str, rex_bin: str, verify_bin: str, mem_arg: str, run_
             proc.wait(timeout=3)
             return out
     finally:
-        try:
-            os.close(master)
-        except OSError:
-            pass
-        if proc.poll() is None:
-            proc.kill()
+        safe_close_proc(proc, master)
 
 def main():
+    install_watchdog(60.0, os.path.basename(__file__))
     ap = argparse.ArgumentParser()
     ap.add_argument("--simh", required=True)
     ap.add_argument("--rex-bin", required=True)
@@ -121,7 +120,7 @@ def main():
     verify_src = os.path.join(fw_dir, "tests", "mips_verify.S")
     verify_bin = os.path.join(fw_dir, "build", "mips_verify.bin")
 
-    subprocess.check_call([sys.executable, asm, verify_src, "-o", verify_bin, "--base", "0x80100000"])
+    subprocess.check_call([sys.executable, asm, verify_src, "-o", verify_bin, "--base", "0x80100000"], timeout=30)
     print("Running 128M Phase 1 & Phase 2 verification...")
     run_session(args.simh, args.rex_bin, verify_bin, "128M", True)
     print("128M verification PASSED!")

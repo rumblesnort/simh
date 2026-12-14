@@ -52,16 +52,16 @@ extern t_bool mips_lk201_mouse_pop(uint8 *out);
 #define IOASIC_INTR_SCC0    (1u << 6)
 #define IOASIC_INTR_SCC1    (1u << 7)
 
-#define SCC_RX_FIFO_SIZE    16
+#define SCC_RX_FIFO_SIZE    256
 
 typedef struct {
     uint8 wr[16];
     uint8 rr[16];
     uint8 reg_ptr;
     uint8 rx_fifo[SCC_RX_FIFO_SIZE];
-    uint8 rx_head;
-    uint8 rx_tail;
-    uint8 rx_count;
+    uint16 rx_head;
+    uint16 rx_tail;
+    uint16 rx_count;
     t_bool tx_pending;
 } SCC_CHAN;
 

@@ -2267,17 +2267,17 @@ CLIPPER = ${CLIPPERD}/clipper_syslist.c ${CLIPPERD}/clipper_io.c \
 CLIPPER_OPT = -I ${CLIPPERD} -I ${ALPHAD} -DALPHA_EV6 -DALPHA_CLIPPER -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
 
 MIPSD = ${SIMHD}/MIPS
-MIPS_CPU_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
+MIPS_CPU_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c ${MIPSD}/mips_jit.c \
     ${MIPSD}/mips_sys.c ${MIPSD}/mips_rtc.c ${MIPSD}/mips_asc.c \
     ${MIPSD}/mips_lance.c ${MIPSD}/mips_tc.c ${MIPSD}/mips_tc_fb.c \
     ${MIPSD}/mips_tc_lance.c ${MIPSD}/mips_tc_asc.c ${MIPSD}/mips_lk201.c \
     ${MIPSD}/mips_periph.c ${SCSI}
 MIPS_CORE = ${MIPS_CPU_CORE} ${MIPSD}/mips_scc.c
 MIPS_KN02_CORE = ${MIPS_CPU_CORE} ${MIPSD}/mips_dz.c
-MIPS_KN01_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
+MIPS_KN01_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c ${MIPSD}/mips_jit.c \
     ${MIPSD}/mips_sys.c ${MIPSD}/mips_rtc.c ${MIPSD}/mips_dz.c \
     ${MIPSD}/mips_sii.c ${MIPSD}/mips_lance.c ${MIPSD}/mips_lk201.c ${MIPSD}/mips_periph.c ${SCSI}
-MIPS_KN210_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
+MIPS_KN210_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c ${MIPSD}/mips_jit.c \
     ${MIPSD}/mips_sys.c ${MIPSD}/mips_ssc.c ${PDP11D}/pdp11_rq.c \
     ${PDP11D}/pdp11_tq.c ${PDP11D}/pdp11_xq.c ${PDP11D}/pdp11_vh.c \
     ${MIPSD}/mips_lance.c ${MIPSD}/mips_periph.c
@@ -2290,15 +2290,15 @@ DS5900 = ${KN05D}/kn05_syslist.c ${KN05D}/kn05_io.c ${MIPS_CORE}
 KN02 = ${KN05D}/kn05_syslist.c ${KN02D}/kn02_io.c ${MIPS_KN02_CORE}
 KN01 = ${KN05D}/kn05_syslist.c ${KN01D}/kn01_io.c ${MIPS_KN01_CORE}
 KN210 = ${KN05D}/kn05_syslist.c ${KN210D}/kn210_io.c ${MIPS_KN210_CORE}
-MIPS_KN5800_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
+MIPS_KN5800_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c ${MIPSD}/mips_jit.c \
     ${MIPSD}/mips_sys.c ${MIPSD}/mips_ssc.c ${PDP11D}/pdp11_rq.c \
     ${MIPSD}/mips_periph.c
 KN5800 = ${KN05D}/kn05_syslist.c ${KN5800D}/kn5800_io.c ${MIPS_KN5800_CORE}
 NEWSD = ${MIPSD}/news
-MIPS_NEWS5000_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c \
+MIPS_NEWS5000_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c ${MIPSD}/mips_jit.c \
 	${MIPSD}/mips_sys.c ${MIPSD}/mips_scc.c ${MIPSD}/mips_periph.c
 NEWS5000 = ${KN05D}/kn05_syslist.c ${NEWSD}/news5000_io.c ${NEWSD}/news_spifi.c ${NEWSD}/news_sonic.c ${SIMHD}/sim_scsi.c ${MIPS_NEWS5000_CORE}
-DS5900_OPT = -I ${KN05D} -I ${MIPSD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
+DS5900_OPT = -I ${KN05D} -I ${MIPSD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS} $(if $(MIPS_JIT_ENABLE),-DMIPS_JIT_ENABLE=$(MIPS_JIT_ENABLE),)
 KN210_OPT = ${DS5900_OPT} -I ${KN210D} -I ${PDP11D} -DVM_VAX
 
 SPARCD = ${SIMHD}/sparc

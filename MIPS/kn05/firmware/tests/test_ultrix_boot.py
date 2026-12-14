@@ -35,9 +35,13 @@ import select
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_timeout import install_watchdog, popen_tracked, safe_close_proc
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 SIMH = os.path.join(REPO_ROOT, "BIN", "ds5900")
@@ -63,7 +67,7 @@ ULTRIX_IMG = find_image("Ultrix", "Ultrix_RISC_4.5.img")
 
 def boot_ultrix(disk_img: str, attach_nat: bool):
     master, slave = pty.openpty()
-    proc = subprocess.Popen(
+    proc = popen_tracked(
         [SIMH],
         stdin=slave,
         stdout=slave,
@@ -90,19 +94,11 @@ def boot_ultrix(disk_img: str, attach_nat: bool):
 
 
 def close_proc(proc, master):
-    try:
-        os.close(master)
-    except OSError:
-        pass
-    proc.terminate()
-    try:
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+    safe_close_proc(proc, master)
 
 
 def main():
+    install_watchdog(180.0, os.path.basename(__file__))
     tmp_fd, tmp_disk = tempfile.mkstemp(prefix="ultrix45_rz1_", suffix=".dsk")
     os.close(tmp_fd)
     with open(tmp_disk, "wb") as f:

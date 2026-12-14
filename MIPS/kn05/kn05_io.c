@@ -164,6 +164,7 @@ static void ensure_ram(void)
         free(kn05_ram);
         kn05_ram_size = cpu_unit.capac;
         kn05_ram = (uint8 *)calloc(1, (size_t)kn05_ram_size);
+        mips_board_ram_set(kn05_ram, 0ULL, kn05_ram_size);
     }
 }
 
@@ -336,6 +337,20 @@ t_bool ioasic_scsi_dma_is_read(void)
     return (ioasic_csr & IO_SSR_SCSI_DMA_DIR) != 0;
 }
 
+uint32 ioasic_scsi_dma_page_rem(void)
+{
+    uint32 pa = ioasic_scsi_dmaptr >> 3;
+    uint32 start_off = (ioasic_scsi_scr & 3u) * 2u;
+    uint32 off = (pa & 0xFFFu) + start_off;
+    return (off < 0x1000u) ? (0x1000u - off) : 0x1000u;
+}
+
+t_bool ioasic_scsi_dma_ptr_ld_pending(void)
+{
+    return ((ioasic_intr & IO_INR_SCSI_DMA_PTR_LD) != 0u) &&
+           ((ioasic_imsk & IO_INR_SCSI_DMA_PTR_LD) != 0u);
+}
+
 void ioasic_scsi_dma_to_mem(const uint8 *buf, uint32 len, uint8 *odd_byte, t_bool *has_odd)
 {
     uint32 even_len = len & ~1u;
@@ -360,8 +375,10 @@ void ioasic_scsi_dma_to_mem(const uint8 *buf, uint32 len, uint8 *odd_byte, t_boo
         pos += chunk;
         i += chunk;
         if (pos == 8u) {
-            if (pa + 8u <= kn05_ram_size)
+            if (pa + 8u <= kn05_ram_size) {
                 memcpy(kn05_ram + pa, blk, 8u);
+                mips_ifetch_invalidate_phys(pa, 8u);
+            }
             pa += 8u;
             if ((pa & 0xFFFu) == 0) {
                 ioasic_scsi_dmaptr = ioasic_scsi_nextptr;
@@ -401,7 +418,7 @@ void ioasic_scsi_dma_from_mem(uint8 *buf, uint32 len)
             memset(buf + i, 0, chunk);
         i += chunk;
         pa += chunk;
-        if ((pa & 0xFFFu) == 0 && i < len) {
+        if ((pa & 0xFFFu) == 0) {
             ioasic_scsi_dmaptr = ioasic_scsi_nextptr;
             pa = (t_uint64)(ioasic_scsi_dmaptr >> 3);
             ioasic_irq_set(IO_INR_SCSI_DMA_PTR_LD);
@@ -423,6 +440,7 @@ t_bool ioasic_scc1_rx_dma_put(uint8 ch)
         kn05_ram[pa + 1] = ch;
         kn05_ram[pa + 2] = 0;
         kn05_ram[pa + 3] = 0;
+        mips_ifetch_invalidate_phys(pa, 4u);
     }
     pa += 4;
     ioasic_scc_r1_ptr = (uint32)(pa << 3);
@@ -439,6 +457,7 @@ t_bool ioasic_scc1_rx_dma_put(uint8 ch)
         kn05_ram[pa + 1] = ch;
         kn05_ram[pa + 2] = 0;
         kn05_ram[pa + 3] = 0;
+        mips_ifetch_invalidate_phys(pa, 4u);
     }
     pa += 4;
     ioasic_scc_r2_ptr = (uint32)(pa << 3);
@@ -470,10 +489,14 @@ void kn05_ram_read_bytes(t_uint64 pa, uint8 *buf, uint32 len)
 void kn05_ram_write_bytes(t_uint64 pa, const uint8 *buf, uint32 len)
 {
     ensure_ram();
-    if (pa + len <= kn05_ram_size)
+    if (pa + len <= kn05_ram_size) {
         memcpy(kn05_ram + pa, buf, len);
-    else if (pa < kn05_ram_size)
-        memcpy(kn05_ram + pa, buf, (uint32)(kn05_ram_size - pa));
+        mips_ifetch_invalidate_phys(pa, len);
+    } else if (pa < kn05_ram_size) {
+        uint32 avail = (uint32)(kn05_ram_size - pa);
+        memcpy(kn05_ram + pa, buf, avail);
+        mips_ifetch_invalidate_phys(pa, avail);
+    }
 }
 
 static uint32 esar_read(uint32 offset)
@@ -487,6 +510,14 @@ static uint32 esar_read(uint32 offset)
     if (idx == 26) return 0x55;
     if (idx == 27) return 0xAA;
     return 0;
+}
+
+uint8 *mips_ram_ptr(t_addr *ram_size)
+{
+    ensure_ram();
+    if (ram_size)
+        *ram_size = kn05_ram_size;
+    return kn05_ram;
 }
 
 t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
@@ -630,6 +661,7 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
     pa &= 0x1FFFFFFFULL;
     if (pa < kn05_ram_size) {
         memcpy(kn05_ram + pa, &val, width);
+        mips_ifetch_invalidate_phys(pa, width);
         return TRUE;
     }
     if (pa < KN05_PHYS_TC0) {

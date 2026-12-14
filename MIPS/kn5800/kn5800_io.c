@@ -147,6 +147,7 @@ static void ensure_ram(void)
         free(kn5800_ram);
         kn5800_ram_size = cpu_unit.capac;
         kn5800_ram = (uint8 *)calloc(1, (size_t)kn5800_ram_size);
+        mips_board_ram_set(kn5800_ram, 0ULL, kn5800_ram_size);
     }
 }
 
@@ -296,6 +297,7 @@ int32 Map_WriteB(uint32 ba, int32 bc, const uint8 *buf)
     if ((t_addr)ba + (t_addr)bc > kn5800_ram_size)
         return bc;
     memcpy(kn5800_ram + ba, buf, (size_t)bc);
+    mips_ifetch_invalidate_phys(ba, (t_uint64)bc);
     return 0;
 }
 
@@ -306,6 +308,7 @@ int32 Map_WriteW(uint32 ba, int32 bc, const uint16 *buf)
     if ((t_addr)ba + (t_addr)bc > kn5800_ram_size)
         return bc;
     memcpy(kn5800_ram + ba, buf, (size_t)bc);
+    mips_ifetch_invalidate_phys(ba, (t_uint64)bc);
     return 0;
 }
 
@@ -453,6 +456,14 @@ static t_bool xmi_write(uint32 node, uint32 off, uint32 width, t_uint64 val)
     return TRUE;
 }
 
+uint8 *mips_ram_ptr(t_addr *ram_size)
+{
+    ensure_ram();
+    if (ram_size)
+        *ram_size = kn5800_ram_size;
+    return kn5800_ram;
+}
+
 t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
 {
     ensure_ram();
@@ -531,6 +542,7 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
 
     if (pa < kn5800_ram_size) {
         memcpy(kn5800_ram + pa, &val, width);
+        mips_ifetch_invalidate_phys(pa, width);
         return TRUE;
     }
     if (pa < 0x10000000ULL)

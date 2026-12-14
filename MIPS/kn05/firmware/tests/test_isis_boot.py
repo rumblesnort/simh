@@ -33,8 +33,12 @@ import os
 import pty
 import select
 import subprocess
+import sys
 import tempfile
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_timeout import install_watchdog, popen_tracked, safe_close_proc
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 SIMH = os.path.join(REPO_ROOT, "BIN", "isis")
@@ -61,21 +65,12 @@ ULTRIX_IMG = find_image("Ultrix", "Ultrix_RISC_4.5.img")
 
 
 def close_proc(proc, master):
-    try:
-        os.close(master)
-    except OSError:
-        pass
-    proc.terminate()
-    try:
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+    safe_close_proc(proc, master)
 
 
 def run_case(name: str, cpu_cmds: str, expected_xmi: str, tmp_disk: str):
     master, slave = pty.openpty()
-    proc = subprocess.Popen([SIMH], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    proc = popen_tracked([SIMH], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
     os.close(slave)
     buf = bytearray()
 
@@ -124,7 +119,7 @@ def run_ultrix_boot():
     if not os.path.exists(ULTRIX_IMG):
         raise FileNotFoundError(f"ULTRIX image not found: {ULTRIX_IMG}")
     master, slave = pty.openpty()
-    proc = subprocess.Popen([SIMH], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    proc = popen_tracked([SIMH], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
     os.close(slave)
     buf = bytearray()
 
@@ -193,6 +188,7 @@ def run_ultrix_boot():
 
 
 def main():
+    install_watchdog(180.0, os.path.basename(__file__))
     tmp_fd, tmp_disk = tempfile.mkstemp(prefix="isis_kdm70_", suffix=".dsk")
     os.close(tmp_fd)
     with open(tmp_disk, "wb") as f:

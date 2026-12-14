@@ -72,17 +72,19 @@ extern void news5000_sonic_irq_clr(void);
 #define SN_CDP          38u
 #define SN_CDC          39u
 #define SN_SR           40u
+#define SN_RSC          43u
 #define SN_DCR2         63u
 
 /* CR bits */
 #define SN_CR_HTX       0x0001u
 #define SN_CR_TXP       0x0002u
-#define SN_CR_RXDIS     0x0010u
-#define SN_CR_RXEN      0x0020u
+#define SN_CR_RXDIS     0x0004u
+#define SN_CR_RXEN      0x0008u
+#define SN_CR_STP       0x0010u
+#define SN_CR_ST        0x0020u
 #define SN_CR_RST       0x0080u
 #define SN_CR_RRRA      0x0100u
 #define SN_CR_LCAM      0x0200u
-#define SN_CR_ST        0x0400u
 
 /* ISR bits */
 #define SN_ISR_RDE      0x0010u
@@ -100,6 +102,7 @@ static uint8  sn_cam_mac[16][6];
 static uint16 sn_cam_en = 0;
 static uint8  sn_rba_seq = 0;
 static uint8  sn_pkt_seq = 0;
+static t_bool sn_rba_loaded = FALSE;
 static uint32 sn_cur_rba = 0;
 static uint32 sn_cur_rba_rem = 0;
 static ETH_DEV sn_eth;
@@ -149,10 +152,11 @@ static t_stat sn_show_eth(FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 static const char *sn_description(DEVICE *dptr)
 {
     (void)dptr;
-    return "National Semiconductor DP83932 SONIC Ethernet (PA 0x1E000000, 128KB SRAM)";
+    return "Sony NWB-5000 DP83932 SONIC Ethernet, PA 0x1E000000, 128KB SRAM (S/N NW50EN01)";
 }
 
 static MTAB sn_mod[] = {
+    { MTAB_XTD|MTAB_VDV,           0, "Sony NWB-5000 DP83932 SONIC Ethernet, PA 0x1E000000, 128KB SRAM (S/N NW50EN01)", NULL, NULL, NULL, NULL, "Display SONIC adapter" },
     { MTAB_XTD|MTAB_VDV|MTAB_VALR, 0, "MAC", "MAC", &sn_set_mac, &sn_show_mac, NULL, "MAC address" },
     { MTAB_XTD|MTAB_VDV|MTAB_NMO,  0, "ETH", NULL, NULL, &sn_show_eth, NULL, "Display attachable devices" },
     { 0 }
@@ -246,13 +250,16 @@ static void sn_load_rra(void)
     sn_regs[SN_RRP] = (uint16)(sn_regs[SN_RRP] + 16u);
     if (sn_regs[SN_RRP] >= sn_regs[SN_REA])
         sn_regs[SN_RRP] = sn_regs[SN_RSA];
-    sn_rba_seq++;
+    if (sn_rba_loaded)
+        sn_rba_seq++;
+    else
+        sn_rba_loaded = TRUE;
     sn_pkt_seq = 0;
 }
 
 static void sn_update_filter(void)
 {
-    ETH_MAC filt[18];
+    ETH_MAC filt[19];
     uint32 count = 0;
     uint32 i;
     t_bool promisc = (sn_regs[SN_RCR] & 0x1000u) != 0;
@@ -261,6 +268,7 @@ static void sn_update_filter(void)
         return;
 
     memcpy(filt[count++], sn_mac, 6);
+    memset(filt[count++], 0xFF, 6);
     for (i = 0; i < 16u; i++) {
         if (sn_cam_en & (1u << i))
             memcpy(filt[count++], sn_cam_mac[i], 6);
@@ -318,6 +326,8 @@ uint32 news5000_sonic_reg_read(uint32 off)
     uint32 reg = (off >> 3) & 0x3Fu;
     if (reg == SN_SR)
         return 0x0004u;
+    if (reg == SN_RSC)
+        return ((uint32)sn_rba_seq << 8) | sn_pkt_seq;
     return sn_regs[reg];
 }
 
@@ -332,10 +342,19 @@ void news5000_sonic_reg_write(uint32 off, uint32 val)
         return;
     }
 
+    if (reg == SN_RSC) {
+        sn_rba_seq = (uint8)((v >> 8) & 0xFFu);
+        sn_pkt_seq = (uint8)(v & 0xFFu);
+        sn_rba_loaded = FALSE;
+        return;
+    }
+
     if (reg == SN_CR) {
         if (v & SN_CR_RST) {
             sn_regs[SN_CR] = 0x0094u;
             sn_regs[SN_ISR] = 0;
+            sn_rba_loaded = FALSE;
+            sn_cur_rba_rem = 0;
             sn_update_irq();
             return;
         }
@@ -347,6 +366,7 @@ void news5000_sonic_reg_write(uint32 off, uint32 val)
         }
         if (v & SN_CR_RXDIS) {
             sn_regs[SN_CR] &= (uint16)~SN_CR_RXEN;
+            sn_regs[SN_CR] |= SN_CR_RXDIS;
         }
         if (v & SN_CR_RRRA) {
             sn_load_rra();
@@ -397,8 +417,11 @@ static t_stat sn_svc(UNIT *uptr)
     while (n++ < 8u) {
         ETH_PACK pkt;
         uint32 rda;
-        uint32 status = 0x0801u; /* PRX | LPKT */
+        uint32 status = 0x0001u; /* PRX */
+        uint32 frame_len;
         uint32 tot_len;
+        uint32 eobc_bytes;
+        uint32 link;
         uint32 i;
 
         if (eth_read(&sn_eth, &pkt, NULL) <= 0)
@@ -411,7 +434,8 @@ static t_stat sn_svc(UNIT *uptr)
             break;
         }
 
-        tot_len = pkt.len + 4u;
+        frame_len = (pkt.len < 60u) ? 60u : pkt.len;
+        tot_len = frame_len + 4u;
         if (sn_cur_rba_rem < tot_len) {
             if (sn_regs[SN_RRP] == sn_regs[SN_RWP]) {
                 sn_regs[SN_ISR] |= SN_ISR_RBE;
@@ -430,27 +454,36 @@ static t_stat sn_svc(UNIT *uptr)
 
         if (pkt.msg[0] == 0xFFu && pkt.msg[1] == 0xFFu && pkt.msg[2] == 0xFFu &&
             pkt.msg[3] == 0xFFu && pkt.msg[4] == 0xFFu && pkt.msg[5] == 0xFFu)
-            status |= 0x0200u; /* BC */
+            status |= 0x0080u; /* BC */
         else if (pkt.msg[0] & 0x01u)
             status |= 0x0100u; /* MC */
 
-        sram_wr32(rda + 0u, status);
         sram_wr32(rda + 4u, tot_len);
         sram_wr32(rda + 8u, sn_cur_rba & 0xFFFFu);
         sram_wr32(rda + 12u, (sn_cur_rba >> 16) & 0xFFFFu);
         sram_wr32(rda + 16u, ((uint32)sn_rba_seq << 8) | sn_pkt_seq);
-        sram_wr32(rda + 24u, 0u); /* hand to driver */
 
         {
             uint32 adv = (tot_len + 3u) & ~3u;
             sn_cur_rba = (sn_cur_rba + adv) & SN_SRAM_MASK;
             sn_cur_rba_rem = (sn_cur_rba_rem > adv) ? (sn_cur_rba_rem - adv) : 0u;
-            sn_pkt_seq++;
         }
-        {
-            uint32 link = sram_rd32(rda + 20u) & 0xFFFFu;
-            sn_regs[SN_CRDA] = (uint16)(link & 0xFFFEu);
+        eobc_bytes = (sn_regs[SN_EOBC] != 0u) ? ((uint32)sn_regs[SN_EOBC] * 2u) : 1520u;
+        if (sn_cur_rba_rem < eobc_bytes) {
+            status |= 0x0040u; /* LPKT */
+            sn_cur_rba_rem = 0u;
         }
+        sn_pkt_seq++;
+
+        sram_wr32(rda + 0u, status);
+        sram_wr32(rda + 24u, 0u); /* hand to driver */
+
+        link = sram_rd32(rda + 20u) & 0xFFFFu;
+        if ((link & 1u) == 0u)
+            sn_regs[SN_CRDA] = (uint16)link;
+        else
+            sn_regs[SN_ISR] |= SN_ISR_RDE;
+
         sn_regs[SN_ISR] |= SN_ISR_PKTRX;
         sn_update_irq();
     }
@@ -470,6 +503,7 @@ static t_stat sn_reset(DEVICE *dptr)
     sn_cam_en = 0;
     sn_rba_seq = 0;
     sn_pkt_seq = 0;
+    sn_rba_loaded = FALSE;
     sn_cur_rba = 0;
     sn_cur_rba_rem = 0;
     sn_regs[SN_CR] = 0x0094u;
@@ -483,7 +517,11 @@ static t_stat sn_attach(UNIT *uptr, CONST char *cptr)
     t_stat r = eth_open(&sn_eth, cptr, &sn_dev, 0);
     if (r != SCPE_OK)
         return r;
+    eth_setcrc(&sn_eth, 0);
     uptr->flags |= UNIT_ATT;
+    uptr->filename = (char *)calloc(1, strlen(cptr) + 1);
+    if (uptr->filename)
+        strcpy(uptr->filename, cptr);
     sn_update_filter();
     if (sn_regs[SN_CR] & SN_CR_RXEN)
         sim_activate_after(uptr, 2000);
@@ -497,5 +535,7 @@ static t_stat sn_detach(UNIT *uptr)
         eth_close(&sn_eth);
         uptr->flags &= ~UNIT_ATT;
     }
+    free(uptr->filename);
+    uptr->filename = NULL;
     return SCPE_OK;
 }

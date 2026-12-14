@@ -35,6 +35,7 @@
 */
 
 #include "mips_defs.h"
+#include "mips_jit.h"
 
 #if defined(MIPS_BIG_ENDIAN)
 #define MIPS_LANE4(va)  (3u - ((uint32)(va) & 3u))
@@ -147,6 +148,15 @@ static t_stat cpu_show_cfg(FILE *st, UNIT *uptr, int32 val, CONST void *desc)
     fprintf(st, "ncpus=%u, %uMB RAM, %s (PRId=0x%08X)",
             mips_ncpus, (uint32)(cpu_unit.capac >> 20),
             mips_cfg_r3000 ? "MIPS-I" : "MIPS-III", mips_cfg_prid);
+#if MIPS_HAS_ARM64_JIT
+    {
+        t_uint64 bc, be, ie, inv;
+        mips_jit_stats(&bc, &be, &ie, &inv);
+        fprintf(st, ", ARM64-JIT(compiled=%llu, exec=%llu, insns=%llu, inval=%llu)",
+                (unsigned long long)bc, (unsigned long long)be,
+                (unsigned long long)ie, (unsigned long long)inv);
+    }
+#endif
     return SCPE_OK;
 }
 
@@ -244,6 +254,7 @@ void mips_exception(MIPS_CPU *c, uint32 exc_code, t_uint64 badva,
                             ((exc_code & 0x1Fu) << CAUSE_EXC_SHIFT) |
                             ((ce & 3u) << CAUSE_CE_SHIFT);
         c->cp0[CP0_STATUS] = (st & ~0x3Fu) | ((st & 0x0Fu) << 2);
+        c->ifetch_page.valid = FALSE;
         if (exc_code == EXC_MOD || exc_code == EXC_TLBL || exc_code == EXC_TLBS ||
             exc_code == EXC_ADEL || exc_code == EXC_ADES) {
             c->cp0[CP0_BADVADDR] = badva;
@@ -278,6 +289,7 @@ void mips_exception(MIPS_CPU *c, uint32 exc_code, t_uint64 badva,
                         ((exc_code & 0x1Fu) << CAUSE_EXC_SHIFT) |
                         ((ce & 3u) << CAUSE_CE_SHIFT);
     c->cp0[CP0_STATUS] |= ST_EXL;
+    c->ifetch_page.valid = FALSE;
 
     if (exc_code == EXC_MOD || exc_code == EXC_TLBL || exc_code == EXC_TLBS ||
         exc_code == EXC_ADEL || exc_code == EXC_ADES) {
@@ -314,6 +326,161 @@ static t_bool cp0_priv_ok(MIPS_CPU *c)
     return FALSE;
 }
 
+void mips_ifetch_invalidate_all(void)
+{
+    uint32 i;
+    for (i = 0; i < MIPS_MAX_CPUS; i++)
+        mips_cpu[i].ifetch_page.valid = FALSE;
+    mips_jit_invalidate_all();
+}
+
+void mips_ifetch_invalidate_phys(t_uint64 pa, t_uint64 len)
+{
+    uint32 i;
+    t_uint64 first_page, last_page;
+    if (len == 0)
+        return;
+    first_page = pa & ~0xFFFULL;
+    last_page = (pa + len - 1ULL) & ~0xFFFULL;
+    for (i = 0; i < MIPS_MAX_CPUS; i++) {
+        MIPS_IFETCH_PAGE *ip = &mips_cpu[i].ifetch_page;
+        if (ip->valid && ip->ppage_base >= first_page && ip->ppage_base <= last_page)
+            ip->valid = FALSE;
+    }
+    mips_jit_invalidate_phys(pa, len);
+}
+
+static inline void ifetch_check_store_pa(MIPS_CPU *c, t_uint64 pa, uint32 width)
+{
+    t_uint64 p0 = pa & ~0xFFFULL;
+    t_uint64 p1 = (pa + width - 1u) & ~0xFFFULL;
+    if (c->ifetch_page.valid &&
+        (c->ifetch_page.ppage_base == p0 || c->ifetch_page.ppage_base == p1))
+        c->ifetch_page.valid = FALSE;
+    if (mips_ncpus > 1u)
+        mips_ifetch_invalidate_phys(pa, width);
+    else
+        mips_jit_invalidate_phys(pa, width);
+}
+
+void mips_board_ram_set(uint8 *host_base, t_uint64 phys_base, t_addr size_bytes)
+{
+    uint32 i;
+    for (i = 0; i < MIPS_MAX_CPUS; i++) {
+        MIPS_CPU *c = &mips_cpu[i];
+        if (c->ram_host_base != host_base ||
+            c->ram_phys_base != phys_base ||
+            c->ram_size_bytes != size_bytes) {
+            c->ram_host_base = host_base;
+            c->ram_phys_base = phys_base;
+            c->ram_size_bytes = size_bytes;
+            mips_utlb_invalidate(c);
+        }
+    }
+}
+
+static inline t_bool pa_in_ram(const MIPS_CPU *c, t_uint64 pa, uint32 width, uint8 **host_out)
+{
+    if (c->ram_host_base != NULL && pa >= c->ram_phys_base) {
+        t_uint64 off = pa - c->ram_phys_base;
+        if (off + width <= (t_uint64)c->ram_size_bytes) {
+            *host_out = c->ram_host_base + off;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static inline void ifetch_page_populate(MIPS_CPU *c, t_uint64 pc, t_uint64 pa)
+{
+    t_uint64 ppage = pa & ~0xFFFULL;
+    uint8 *hpage = NULL;
+    if (pa_in_ram(c, ppage, 0x1000u, &hpage)) {
+        c->ifetch_page.vpage_base = c->is_r3000
+            ? (t_uint64)((uint32)pc & 0xFFFFF000u)
+            : (pc & ~0xFFFULL);
+        c->ifetch_page.ppage_base = ppage;
+        c->ifetch_page.host_page = hpage;
+        c->ifetch_page.gen = c->utlb_gen;
+        c->ifetch_page.valid = TRUE;
+    } else {
+        c->ifetch_page.valid = FALSE;
+    }
+}
+
+static inline uint32 ram_read32(const uint8 *p)
+{
+#if defined(MIPS_BIG_ENDIAN)
+    return ((uint32)p[0] << 24) | ((uint32)p[1] << 16) |
+           ((uint32)p[2] << 8) | (uint32)p[3];
+#else
+    uint32 v;
+    memcpy(&v, p, 4);
+    return v;
+#endif
+}
+
+static inline t_uint64 ram_read_w(const uint8 *p, uint32 width)
+{
+#if defined(MIPS_BIG_ENDIAN)
+    t_uint64 v = 0;
+    uint32 i;
+    for (i = 0; i < width; i++)
+        v = (v << 8) | p[i];
+    return v;
+#else
+    t_uint64 v = 0;
+    memcpy(&v, p, width);
+    return v;
+#endif
+}
+
+static inline void ram_write_w(uint8 *p, uint32 width, t_uint64 val)
+{
+#if defined(MIPS_BIG_ENDIAN)
+    uint32 i;
+    for (i = 0; i < width; i++)
+        p[i] = (uint8)(val >> ((width - 1u - i) * 8u));
+#else
+    memcpy(p, &val, width);
+#endif
+}
+
+static inline t_bool va_is_kseg01_kernel(const MIPS_CPU *c, t_uint64 va, t_uint64 *pa_out)
+{
+    uint32 st = (uint32)c->cp0[CP0_STATUS];
+    if (c->is_r3000) {
+        uint32 va32 = (uint32)va;
+        if ((st & ST_R3K_KUC) == 0 && va32 >= 0x80000000u && va32 < 0xC0000000u) {
+            *pa_out = (t_uint64)(va32 & 0x1FFFFFFFu);
+            return TRUE;
+        }
+        return FALSE;
+    }
+    if (((st & (ST_EXL | ST_ERL)) || ((st & ST_KSU_MASK) == 0)) &&
+        ((va >> 30) == 0x3FFFFFFFEULL)) {
+        *pa_out = va & 0x1FFFFFFFULL;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static inline uint16 utlb_ctx(const MIPS_CPU *c)
+{
+    uint32 st = (uint32)c->cp0[CP0_STATUS];
+    if (c->is_r3000) {
+        uint32 kuc = (st & ST_R3K_KUC) ? 0x100u : 0u;
+        uint32 pid = ((uint32)c->cp0[CP0_ENTRYHI] >> 6) & 0x3Fu;
+        return (uint16)(kuc | pid);
+    } else {
+        uint32 ksu = (st & (ST_EXL | ST_ERL)) ? KSU_K : ((st >> ST_KSU_SHIFT) & 3u);
+        uint32 asid = (uint32)(c->cp0[CP0_ENTRYHI] & 0xFFu);
+        uint32 erl = (st & ST_ERL) ? 0x400u : 0u;
+        uint32 x64 = (st & (ST_KX | ST_SX | ST_UX)) << 6; /* bits 11..13 */
+        return (uint16)(x64 | erl | (ksu << 8) | asid);
+    }
+}
+
 static t_bool mem_read_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 *val)
 {
     t_uint64 pa;
@@ -322,6 +489,24 @@ static t_bool mem_read_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 *val)
     if (width > 1 && (va & (width - 1))) {
         mips_exception(c, EXC_ADEL, va, FALSE, FALSE, 0);
         return FALSE;
+    }
+    if (va_is_kseg01_kernel(c, va, &pa)) {
+        uint8 *hp = NULL;
+        if (!(c->is_r3000 && (c->cp0[CP0_STATUS] & ST_R3K_ISC)) &&
+            pa_in_ram(c, pa, width, &hp)) {
+            *val = ram_read_w(hp, width);
+            return TRUE;
+        }
+    } else {
+        t_uint64 va_page = c->is_r3000 ? (t_uint64)((uint32)va & 0xFFFFF000u) : (va & ~0xFFFULL);
+        uint32 uidx = (uint32)((va_page >> 12) & MIPS_UTLB_MASK);
+        uint16 ctx = utlb_ctx(c);
+        MIPS_UTLB_ENTRY *e = &c->utlb_read[uidx];
+        if (e->gen == c->utlb_gen && e->vpn_tag == va_page &&
+            e->asid_ctx == ctx && e->host_page != NULL) {
+            *val = ram_read_w(e->host_page + (va & 0xFFFu), width);
+            return TRUE;
+        }
     }
     if (!mips_vtop(c, va, ACC_LOAD, &pa, &exc, &refill, &xtlb)) {
         mips_exception(c, exc, va, refill, xtlb, 0);
@@ -348,6 +533,25 @@ static t_bool mem_read_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 *val)
             c->cp0[CP0_STATUS] |= ST_R3K_CM;
         return TRUE;
     }
+    {
+        uint8 *hp = NULL;
+        if (pa_in_ram(c, pa, width, &hp)) {
+            t_uint64 phys_page = pa & ~0xFFFULL;
+            uint8 *hpage = NULL;
+            if (pa_in_ram(c, phys_page, 0x1000u, &hpage) &&
+                !(!c->is_r3000 && (c->cp0[CP0_STATUS] & ST_ERL))) {
+                t_uint64 va_page = c->is_r3000 ? (t_uint64)((uint32)va & 0xFFFFF000u) : (va & ~0xFFFULL);
+                MIPS_UTLB_ENTRY *e = &c->utlb_read[(uint32)((va_page >> 12) & MIPS_UTLB_MASK)];
+                e->vpn_tag = va_page;
+                e->phys_page = phys_page;
+                e->host_page = hpage;
+                e->asid_ctx = utlb_ctx(c);
+                e->gen = c->utlb_gen;
+            }
+            *val = ram_read_w(hp, width);
+            return TRUE;
+        }
+    }
     if (!mips_phys_read(pa, width, val)) {
         mips_exception(c, EXC_DBE, va, FALSE, FALSE, 0);
         return FALSE;
@@ -363,6 +567,31 @@ static t_bool mem_write_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 val)
     if (width > 1 && (va & (width - 1))) {
         mips_exception(c, EXC_ADES, va, FALSE, FALSE, 0);
         return FALSE;
+    }
+    if (va_is_kseg01_kernel(c, va, &pa)) {
+        uint8 *hp = NULL;
+        if (!(c->is_r3000 && (c->cp0[CP0_STATUS] & ST_R3K_ISC)) &&
+            pa_in_ram(c, pa, width, &hp)) {
+            ram_write_w(hp, width, val);
+            ifetch_check_store_pa(c, pa, width);
+            if (c->ll_bit && (pa & ~3ULL) == (c->ll_addr & ~3ULL))
+                c->ll_bit = FALSE;
+            return TRUE;
+        }
+    } else {
+        t_uint64 va_page = c->is_r3000 ? (t_uint64)((uint32)va & 0xFFFFF000u) : (va & ~0xFFFULL);
+        uint32 uidx = (uint32)((va_page >> 12) & MIPS_UTLB_MASK);
+        uint16 ctx = utlb_ctx(c);
+        MIPS_UTLB_ENTRY *e = &c->utlb_write[uidx];
+        if (e->gen == c->utlb_gen && e->vpn_tag == va_page &&
+            e->asid_ctx == ctx && e->host_page != NULL) {
+            uint32 off = (uint32)(va & 0xFFFu);
+            ram_write_w(e->host_page + off, width, val);
+            ifetch_check_store_pa(c, e->phys_page + off, width);
+            if (c->ll_bit && ((e->phys_page + off) & ~3ULL) == (c->ll_addr & ~3ULL))
+                c->ll_bit = FALSE;
+            return TRUE;
+        }
     }
     if (!mips_vtop(c, va, ACC_STORE, &pa, &exc, &refill, &xtlb)) {
         mips_exception(c, exc, va, refill, xtlb, 0);
@@ -383,10 +612,33 @@ static t_bool mem_write_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 val)
         tags[off >> 2] = ((uint32)pa & 0xFFFF0000u) | 1u;
         return TRUE;
     }
+    {
+        uint8 *hp = NULL;
+        if (pa_in_ram(c, pa, width, &hp)) {
+            t_uint64 phys_page = pa & ~0xFFFULL;
+            uint8 *hpage = NULL;
+            if (pa_in_ram(c, phys_page, 0x1000u, &hpage) &&
+                !(!c->is_r3000 && (c->cp0[CP0_STATUS] & ST_ERL))) {
+                t_uint64 va_page = c->is_r3000 ? (t_uint64)((uint32)va & 0xFFFFF000u) : (va & ~0xFFFULL);
+                MIPS_UTLB_ENTRY *e = &c->utlb_write[(uint32)((va_page >> 12) & MIPS_UTLB_MASK)];
+                e->vpn_tag = va_page;
+                e->phys_page = phys_page;
+                e->host_page = hpage;
+                e->asid_ctx = utlb_ctx(c);
+                e->gen = c->utlb_gen;
+            }
+            ram_write_w(hp, width, val);
+            ifetch_check_store_pa(c, pa, width);
+            if (c->ll_bit && (pa & ~3ULL) == (c->ll_addr & ~3ULL))
+                c->ll_bit = FALSE;
+            return TRUE;
+        }
+    }
     if (!mips_phys_write(pa, width, val)) {
         mips_exception(c, EXC_DBE, va, FALSE, FALSE, 0);
         return FALSE;
     }
+    ifetch_check_store_pa(c, pa, width);
     if (c->ll_bit && (pa & ~3ULL) == (c->ll_addr & ~3ULL))
         c->ll_bit = FALSE;
     return TRUE;
@@ -396,6 +648,13 @@ t_stat sim_instr(void)
 {
     t_stat reason;
     MIPS_CPU *c = CPU;
+
+    if (c->ram_host_base == NULL) {
+        t_addr sz = 0;
+        uint8 *ram = mips_ram_ptr(&sz);
+        if (ram != NULL && sz > 0)
+            mips_board_ram_set(ram, 0ULL, sz);
+    }
 
     for (;;) {
         AIO_CHECK_EVENT;
@@ -424,7 +683,7 @@ t_stat sim_instr(void)
             if (++c->count_sub >= 2) {
                 c->count_sub = 0;
                 c->cp0[CP0_COUNT] = (c->cp0[CP0_COUNT] + 1) & 0xFFFFFFFFULL;
-                if ((uint32)c->cp0[CP0_COUNT] == (uint32)c->cp0[CP0_COMPARE])
+                if (c->compare_armed && (uint32)c->cp0[CP0_COUNT] == (uint32)c->cp0[CP0_COMPARE])
                     c->cp0[CP0_CAUSE] |= CAUSE_IP7;
             }
         }
@@ -454,26 +713,108 @@ t_stat sim_instr(void)
             continue;
         }
 
+#if MIPS_HAS_ARM64_JIT
+        if (!sim_brk_summ && !c->in_delay_slot && sim_interval >= (int32)MIPS_JIT_MAX_INSNS &&
+            !(c->is_r3000 && (c->cp0[CP0_STATUS] & ST_R3K_ISC)) &&
+            !(!c->is_r3000 && (c->cp0[CP0_STATUS] & ST_ERL)) &&
+            !(c->compare_armed && !c->is_r3000 &&
+              (((uint32)c->cp0[CP0_COMPARE] - (uint32)c->cp0[CP0_COUNT]) <= MIPS_JIT_MAX_INSNS))) {
+            uint32 jn = mips_jit_exec(c, utlb_ctx(c));
+            if (jn > 0u) {
+                uint32 adv = jn - 1u;
+                if (adv > 0u) {
+                    if (!c->is_r3000) {
+                        uint32 tot = c->count_sub + adv;
+                        c->count_sub = tot & 1u;
+                        c->cp0[CP0_COUNT] = (c->cp0[CP0_COUNT] + (tot >> 1)) & 0xFFFFFFFFULL;
+                    }
+                    sim_interval -= (int32)adv;
+                }
+                sim_interval--;
+                continue;
+            }
+        }
+#endif
+
         /* Fetch */
         uint32 inst = 0;
         {
             t_uint64 pa, val64 = 0;
             uint32 exc;
             t_bool refill, xtlb;
-            if (c->pc & 3ULL) {
-                mips_exception(c, EXC_ADEL, c->pc, FALSE, FALSE, 0);
+            t_uint64 pc = c->pc;
+            if (pc & 3ULL) {
+                mips_exception(c, EXC_ADEL, pc, FALSE, FALSE, 0);
                 continue;
             }
-            if (!mips_vtop(c, c->pc, ACC_IFETCH, &pa, &exc, &refill, &xtlb)) {
-                mips_exception(c, exc, c->pc, refill, xtlb, 0);
+            {
+                t_uint64 vpage = c->is_r3000 ? (t_uint64)((uint32)pc & 0xFFFFF000u) : (pc & ~0xFFFULL);
+                uint32 off = (uint32)(pc & 0xFFFu);
+                if (c->ifetch_page.valid &&
+                    c->ifetch_page.gen == c->utlb_gen &&
+                    c->ifetch_page.vpage_base == vpage &&
+                    off <= 0xFFCu) {
+                    inst = ram_read32(c->ifetch_page.host_page + off);
+                    goto fetch_done;
+                }
+            }
+            if (va_is_kseg01_kernel(c, pc, &pa)) {
+                uint8 *hp = NULL;
+                if (pa_in_ram(c, pa, 4u, &hp)) {
+                    ifetch_page_populate(c, pc, pa);
+                    inst = ram_read32(hp);
+                    goto fetch_done;
+                }
+            } else {
+                t_uint64 va_page = c->is_r3000 ? (t_uint64)((uint32)pc & 0xFFFFF000u) : (pc & ~0xFFFULL);
+                uint32 uidx = (uint32)((va_page >> 12) & MIPS_UTLB_MASK);
+                uint16 ctx = utlb_ctx(c);
+                MIPS_UTLB_ENTRY *e = &c->utlb_ifetch[uidx];
+                if (e->gen == c->utlb_gen && e->vpn_tag == va_page &&
+                    e->asid_ctx == ctx && e->host_page != NULL) {
+                    c->ifetch_page.vpage_base = va_page;
+                    c->ifetch_page.ppage_base = e->phys_page;
+                    c->ifetch_page.host_page = e->host_page;
+                    c->ifetch_page.gen = c->utlb_gen;
+                    c->ifetch_page.valid = TRUE;
+                    inst = ram_read32(e->host_page + (pc & 0xFFFu));
+                    goto fetch_done;
+                }
+            }
+            if (!mips_vtop(c, pc, ACC_IFETCH, &pa, &exc, &refill, &xtlb)) {
+                mips_exception(c, exc, pc, refill, xtlb, 0);
                 continue;
             }
+            {
+                uint8 *hp = NULL;
+                if (pa_in_ram(c, pa, 4u, &hp)) {
+                    t_uint64 phys_page = pa & ~0xFFFULL;
+                    uint8 *hpage = NULL;
+                    if (pa_in_ram(c, phys_page, 0x1000u, &hpage) &&
+                        !(!c->is_r3000 && (c->cp0[CP0_STATUS] & ST_ERL))) {
+                        t_uint64 va_page = c->is_r3000 ? (t_uint64)((uint32)pc & 0xFFFFF000u) : (pc & ~0xFFFULL);
+                        MIPS_UTLB_ENTRY *e = &c->utlb_ifetch[(uint32)((va_page >> 12) & MIPS_UTLB_MASK)];
+                        e->vpn_tag = va_page;
+                        e->phys_page = phys_page;
+                        e->host_page = hpage;
+                        e->asid_ctx = utlb_ctx(c);
+                        e->gen = c->utlb_gen;
+                        ifetch_page_populate(c, pc, pa);
+                    } else {
+                        c->ifetch_page.valid = FALSE;
+                    }
+                    inst = ram_read32(hp);
+                    goto fetch_done;
+                }
+            }
+            c->ifetch_page.valid = FALSE;
             if (!mips_phys_read(pa, 4, &val64)) {
-                mips_exception(c, EXC_IBE, c->pc, FALSE, FALSE, 0);
+                mips_exception(c, EXC_IBE, pc, FALSE, FALSE, 0);
                 continue;
             }
             inst = (uint32)val64;
         }
+fetch_done:;
 
         t_bool was_delay = c->in_delay_slot;
         t_uint64 next_pc = was_delay ? c->delay_pc : (c->pc + 4);
@@ -869,6 +1210,7 @@ t_stat sim_instr(void)
                     if (rd == CP0_COMPARE) {
                         c->cp0[CP0_COMPARE] = c->gpr[rt] & 0xFFFFFFFFULL;
                         c->cp0[CP0_CAUSE] &= ~CAUSE_IP7;
+                        c->compare_armed = TRUE;
                     } else if (rd == CP0_CAUSE) {
                         c->cp0[CP0_CAUSE] = (c->cp0[CP0_CAUSE] & ~(CAUSE_IP0 | CAUSE_IP1)) |
                                             (c->gpr[rt] & (CAUSE_IP0 | CAUSE_IP1));
@@ -878,14 +1220,19 @@ t_stat sim_instr(void)
                         c->cp0[rd] = c->gpr[rt];
                         if (rd == CP0_WIRED && !c->is_r3000)
                             c->cp0[CP0_RANDOM] = MIPS_R4400_TLB_ENTRIES - 1;
+                        if (rd == CP0_ENTRYHI || rd == CP0_STATUS)
+                            mips_utlb_invalidate(c);
                     }
                     break;
                 case 0x05: /* DMTC0 */
                     if (rd == CP0_COMPARE) {
                         c->cp0[CP0_COMPARE] = c->gpr[rt] & 0xFFFFFFFFULL;
                         c->cp0[CP0_CAUSE] &= ~CAUSE_IP7;
+                        c->compare_armed = TRUE;
                     } else if (rd != CP0_PRID && rd != CP0_RANDOM) {
                         c->cp0[rd] = c->gpr[rt];
+                        if (rd == CP0_ENTRYHI || rd == CP0_STATUS)
+                            mips_utlb_invalidate(c);
                     }
                     break;
                 case 0x08: /* BC0F/BC0T/BC0FL/BC0TL (CpCond0=1: write buffer always empty) */
@@ -922,6 +1269,7 @@ t_stat sim_instr(void)
                 case 0x10: { /* RFE */
                     uint32 st = (uint32)c->cp0[CP0_STATUS];
                     c->cp0[CP0_STATUS] = (st & ~0x0Fu) | ((st >> 2) & 0x0Fu);
+                    c->ifetch_page.valid = FALSE;
                     break;
                 }
                 case 0x18: /* ERET */
@@ -935,6 +1283,7 @@ t_stat sim_instr(void)
                     c->ll_bit = FALSE;
                     c->in_delay_slot = FALSE;
                     c->nullify_delay = FALSE;
+                    c->ifetch_page.valid = FALSE;
                     exc_raised = TRUE; /* skip normal PC advance */
                     break;
                 default:
@@ -1137,6 +1486,8 @@ t_stat sim_instr(void)
         }
 
         case 0x2F: /* CACHE */
+            c->ifetch_page.valid = FALSE;
+            mips_jit_invalidate_all();
             break;
 
         case 0x30: { /* LL */
@@ -1296,8 +1647,17 @@ static t_stat cpu_reset(DEVICE *dptr)
 #endif
         c->cp0[CP0_RANDOM] = c->is_r3000 ? (63ULL << 8) : (MIPS_R4400_TLB_ENTRIES - 1);
         c->fir = mips_cfg_fir;
+        c->ifetch_page.valid = FALSE;
         mips_tlb_reset(c);
     }
+    {
+        t_addr sz = 0;
+        uint8 *ram = mips_ram_ptr(&sz);
+        if (ram != NULL && sz > 0)
+            mips_board_ram_set(ram, 0ULL, sz);
+    }
+    mips_jit_init();
+    mips_jit_invalidate_all();
     sim_brk_types = SWMASK('E');
     sim_brk_dflt = SWMASK('E');
     return SCPE_OK;

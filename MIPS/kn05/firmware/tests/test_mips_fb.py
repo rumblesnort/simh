@@ -34,8 +34,12 @@ import pty
 import re
 import select
 import subprocess
+import sys
 import tempfile
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_timeout import install_watchdog, popen_tracked, safe_close_proc
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 BIN_DIR = os.path.join(REPO_ROOT, "BIN")
@@ -103,7 +107,7 @@ def extract_miniroot(iso_path: str, out_path: str):
 
 def run_pty(bin_name: str, setup_cmds: str, rex_cmds: list[str], wait_pat: bytes, timeout: float = 25.0):
     master, slave = pty.openpty()
-    proc = subprocess.Popen([os.path.join(BIN_DIR, bin_name)], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    proc = popen_tracked([os.path.join(BIN_DIR, bin_name)], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
     os.close(slave)
     buf = bytearray()
 
@@ -136,30 +140,12 @@ def run_pty(bin_name: str, setup_cmds: str, rex_cmds: list[str], wait_pat: bytes
         ok = wait_for(wait_pat, timeout, mark)
         return ok, buf[mark:].decode("latin1", "replace"), proc, master, buf, wait_for
     except Exception:
-        try:
-            os.close(master)
-        except OSError:
-            pass
-        proc.terminate()
-        try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        safe_close_proc(proc, master)
         raise
 
 
 def cleanup_pty(proc, master):
-    try:
-        os.close(master)
-    except OSError:
-        pass
-    proc.terminate()
-    try:
-        proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+    safe_close_proc(proc, master)
 
 
 def test_ds5900_pmag_ba(tmp_img: str):
@@ -259,6 +245,7 @@ def test_ultrix_pmag_ba():
 
 
 def main():
+    install_watchdog(180.0, os.path.basename(__file__))
     tmp_fd, tmp_img = tempfile.mkstemp(prefix="netbsd_fb_", suffix=".img")
     os.close(tmp_fd)
     try:

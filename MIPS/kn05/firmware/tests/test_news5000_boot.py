@@ -35,8 +35,12 @@ import pty
 import select
 import struct
 import subprocess
+import sys
 import tempfile
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_timeout import install_watchdog, popen_tracked, safe_close_proc
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 SIMH = os.path.join(REPO_ROOT, "BIN", "news5000")
@@ -95,21 +99,12 @@ def extract_iso_file(iso_path: str, parts: list, out_path: str):
 
 
 def close_proc(proc, master):
-    try:
-        os.close(master)
-    except OSError:
-        pass
-    proc.terminate()
-    try:
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+    safe_close_proc(proc, master)
 
 
 def run_rom_test():
     master, slave = pty.openpty()
-    proc = subprocess.Popen([SIMH], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    proc = popen_tracked([SIMH], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
     os.close(slave)
     buf = bytearray()
 
@@ -148,7 +143,7 @@ def run_netbsd_boot():
     extract_iso_file(NETBSD_ISO, ["NEWSMIPS", "BINARY", "KERNEL", "NETBSD_INSTALL.GZ"], tmp_elf)
 
     master, slave = pty.openpty()
-    proc = subprocess.Popen([SIMH], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    proc = popen_tracked([SIMH], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
     os.close(slave)
     buf = bytearray()
 
@@ -223,7 +218,14 @@ def run_netbsd_boot():
             )
         mark = len(buf)
         time.sleep(0.1)
-        os.write(master, b"ifconfig sn0 10.0.2.15 netmask 255.255.255.0 up && ping -c 1 10.0.2.2\r")
+        os.write(master, b"ifconfig sn0 10.0.2.15 netmask 255.255.255.0 up\r")
+        if not read_until(b"# ", 10.0, mark):
+            raise AssertionError(
+                f"[news5000-netbsd-11.1] Timed out waiting for ifconfig sn0:\n{buf[mark:].decode('latin1', 'replace')[-800:]}"
+            )
+        mark = len(buf)
+        time.sleep(1.5)
+        os.write(master, b"ping -c 1 10.0.2.2\r")
         if not read_until(b"1 packets received", 12.0, mark):
             raise AssertionError(
                 f"[news5000-netbsd-11.1] Timed out waiting for sn0 ping:\n{buf[mark:].decode('latin1', 'replace')[-800:]}"
@@ -236,6 +238,7 @@ def run_netbsd_boot():
 
 
 def main():
+    install_watchdog(180.0, os.path.basename(__file__))
     run_rom_test()
     run_netbsd_boot()
     print("All Sony NEWS NWS-5000 (news5000) checks PASSED!")

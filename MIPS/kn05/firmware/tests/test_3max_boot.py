@@ -35,6 +35,7 @@ import subprocess
 import tempfile
 import time
 from test_netbsd_boot import extract_miniroot, close_proc, NETBSD_ISO, REPO_ROOT
+from test_timeout import install_watchdog, popen_tracked
 
 SIMH_3MAX = os.path.join(REPO_ROOT, "BIN", "3max")
 REX_KN02 = os.path.join(REPO_ROOT, "MIPS", "kn05", "firmware", "build", "kn02_rex.bin")
@@ -48,6 +49,7 @@ def send_dz(master: int, data: bytes):
 
 
 def main():
+    install_watchdog(120.0, os.path.basename(__file__))
     tmp_fd, tmp_img = tempfile.mkstemp(prefix="netbsd111_3max_", suffix=".img")
     os.close(tmp_fd)
     master, slave = pty.openpty()
@@ -69,7 +71,7 @@ def main():
 
     try:
         extract_miniroot(NETBSD_ISO, tmp_img)
-        proc = subprocess.Popen([SIMH_3MAX], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+        proc = popen_tracked([SIMH_3MAX], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
         os.close(slave)
 
         if not read_until(b"sim>", 5.0):

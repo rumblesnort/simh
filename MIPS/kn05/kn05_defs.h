@@ -132,6 +132,8 @@ void ioasic_irq_set(uint32 bit);
 void ioasic_irq_clr(uint32 bit);
 t_bool ioasic_scsi_dma_enabled(void);
 t_bool ioasic_scsi_dma_is_read(void);
+uint32 ioasic_scsi_dma_page_rem(void);
+t_bool ioasic_scsi_dma_ptr_ld_pending(void);
 void ioasic_scsi_dma_to_mem(const uint8 *buf, uint32 len, uint8 *odd_byte, t_bool *has_odd);
 void ioasic_scsi_dma_from_mem(uint8 *buf, uint32 len);
 t_bool ioasic_scc1_rx_dma_put(uint8 ch);

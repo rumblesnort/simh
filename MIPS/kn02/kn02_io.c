@@ -120,6 +120,7 @@ static void ensure_ram(void)
         free(kn02_ram);
         kn02_ram_size = cpu_unit.capac;
         kn02_ram = (uint8 *)calloc(1, (size_t)kn02_ram_size);
+        mips_board_ram_set(kn02_ram, 0ULL, kn02_ram_size);
     }
 }
 
@@ -205,6 +206,16 @@ t_bool ioasic_scsi_dma_is_read(void)
     return (pmaz_dmar & 0x80000000u) == 0;
 }
 
+uint32 ioasic_scsi_dma_page_rem(void)
+{
+    return 0;
+}
+
+t_bool ioasic_scsi_dma_ptr_ld_pending(void)
+{
+    return FALSE;
+}
+
 void ioasic_scsi_dma_to_mem(const uint8 *buf, uint32 len, uint8 *odd_byte, t_bool *has_odd)
 {
     uint32 off = pmaz_dmar & 0x1FFFFu;
@@ -252,8 +263,10 @@ void kn05_ram_read_bytes(t_uint64 pa, uint8 *buf, uint32 len)
 void kn05_ram_write_bytes(t_uint64 pa, const uint8 *buf, uint32 len)
 {
     ensure_ram();
-    if (pa + len <= kn02_ram_size)
+    if (pa + len <= kn02_ram_size) {
         memcpy(kn02_ram + pa, buf, len);
+        mips_ifetch_invalidate_phys(pa, len);
+    }
 }
 
 static uint32 esar_read(uint32 offset)
@@ -267,6 +280,14 @@ static uint32 esar_read(uint32 offset)
     if (idx == 26) return 0x55;
     if (idx == 27) return 0xAA;
     return 0;
+}
+
+uint8 *mips_ram_ptr(t_addr *ram_size)
+{
+    ensure_ram();
+    if (ram_size)
+        *ram_size = kn02_ram_size;
+    return kn02_ram;
 }
 
 t_bool mips_phys_read(t_uint64 pa, uint32 width, t_uint64 *val)
@@ -382,6 +403,7 @@ t_bool mips_phys_write(t_uint64 pa, uint32 width, t_uint64 val)
     pa &= 0x1FFFFFFFULL;
     if (pa < kn02_ram_size) {
         memcpy(kn02_ram + pa, &val, width);
+        mips_ifetch_invalidate_phys(pa, width);
         return TRUE;
     }
     if (pa < KN02_PHYS_TC0)

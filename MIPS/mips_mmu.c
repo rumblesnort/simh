@@ -34,6 +34,7 @@
 */
 
 #include "mips_defs.h"
+#include "mips_jit.h"
 
 static UNIT tlb_unit = { UDATA(NULL, 0, 0) };
 
@@ -64,9 +65,23 @@ DEVICE tlb_dev = {
     NULL, NULL, NULL, NULL, NULL, &tlb_description
 };
 
+void mips_utlb_invalidate(MIPS_CPU *c)
+{
+    c->ifetch_page.valid = FALSE;
+    mips_jit_invalidate_gen();
+    c->utlb_gen++;
+    if (c->utlb_gen == 0u) {
+        memset(c->utlb_ifetch, 0, sizeof(c->utlb_ifetch));
+        memset(c->utlb_read, 0, sizeof(c->utlb_read));
+        memset(c->utlb_write, 0, sizeof(c->utlb_write));
+        c->utlb_gen = 1u;
+    }
+}
+
 void mips_tlb_reset(MIPS_CPU *c)
 {
     uint32 i;
+    mips_utlb_invalidate(c);
     if (c->is_r3000) {
         for (i = 0; i < MIPS_R3000_TLB_ENTRIES; i++) {
             c->tlb[i].pagemask = 0;
@@ -94,6 +109,7 @@ void mips_tlbr(MIPS_CPU *c)
         MIPS_TLB_ENTRY *e = &c->tlb[idx];
         c->cp0[CP0_ENTRYHI] = e->entryhi;
         c->cp0[CP0_ENTRYLO0] = e->entrylo0;
+        mips_utlb_invalidate(c);
         return;
     }
     uint32 idx = (uint32)(c->cp0[CP0_INDEX] & 0x3Fu);
@@ -104,6 +120,7 @@ void mips_tlbr(MIPS_CPU *c)
     c->cp0[CP0_ENTRYHI] = e->entryhi;
     c->cp0[CP0_ENTRYLO0] = (e->entrylo0 & ~1ULL) | (e->global ? 1ULL : 0ULL);
     c->cp0[CP0_ENTRYLO1] = (e->entrylo1 & ~1ULL) | (e->global ? 1ULL : 0ULL);
+    mips_utlb_invalidate(c);
 }
 
 static void tlb_write_idx(MIPS_CPU *c, uint32 idx)
@@ -117,6 +134,7 @@ static void tlb_write_idx(MIPS_CPU *c, uint32 idx)
         e->entrylo0 = c->cp0[CP0_ENTRYLO0] & 0xFFFFFF00ULL;
         e->entrylo1 = 0;
         e->global = (uint8)((e->entrylo0 & 0x100u) != 0);
+        mips_utlb_invalidate(c);
         return;
     }
     if (idx >= MIPS_R4400_TLB_ENTRIES)
@@ -128,6 +146,7 @@ static void tlb_write_idx(MIPS_CPU *c, uint32 idx)
     e->entrylo0 = c->cp0[CP0_ENTRYLO0] & 0x3FFFFFFFULL;
     e->entrylo1 = c->cp0[CP0_ENTRYLO1] & 0x3FFFFFFFULL;
     e->global = (uint8)((c->cp0[CP0_ENTRYLO0] & c->cp0[CP0_ENTRYLO1]) & 1u);
+    mips_utlb_invalidate(c);
 }
 
 void mips_tlbwi(MIPS_CPU *c)

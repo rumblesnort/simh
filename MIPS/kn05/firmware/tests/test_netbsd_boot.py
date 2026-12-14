@@ -34,8 +34,12 @@ import os
 import pty
 import select
 import subprocess
+import sys
 import tempfile
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_timeout import install_watchdog, popen_tracked, safe_close_proc
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 SIMH = os.path.join(REPO_ROOT, "BIN", "ds5900")
@@ -100,7 +104,7 @@ def extract_miniroot(iso_path: str, out_path: str):
 
 def start_simh():
     master, slave = pty.openpty()
-    proc = subprocess.Popen(
+    proc = popen_tracked(
         [SIMH],
         stdin=slave,
         stdout=slave,
@@ -127,16 +131,7 @@ def start_simh():
 
 
 def close_proc(proc, master):
-    try:
-        os.close(master)
-    except OSError:
-        pass
-    proc.terminate()
-    try:
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+    safe_close_proc(proc, master)
 
 
 def boot_to_shell(proc, master, buf, read_until, tmp_img: str, attach_nat: bool):
@@ -185,6 +180,7 @@ def boot_to_shell(proc, master, buf, read_until, tmp_img: str, attach_nat: bool)
 
 
 def main():
+    install_watchdog(180.0, os.path.basename(__file__))
     tmp_fd, tmp_img = tempfile.mkstemp(prefix="netbsd111_", suffix=".img")
     os.close(tmp_fd)
     try:

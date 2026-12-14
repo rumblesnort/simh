@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# test_timeout.py: Hard Wall-Clock Watchdog & Process-Group Cleanup Helper
+#
+# Copyright (c) 2026, Richard Fogle
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice,
+#    this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright notice,
+#    this list of conditions and the following disclaimer in the documentation
+#    and/or other materials provided with the distribution.
+# 3. Neither the name of the copyright holder nor the names of its
+#    contributors may be used to endorse or promote products derived from
+#    this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+# POSSIBILITY OF SUCH DAMAGE.
+
+import os
+import signal
+import subprocess
+import sys
+import threading
+
+_procs_lock = threading.Lock()
+_active_procs: set[subprocess.Popen] = set()
+
+
+def kill_proc_tree(proc: subprocess.Popen) -> None:
+    """Forcefully terminate a tracked child process and its process group."""
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def popen_tracked(cmd, **kwargs) -> subprocess.Popen:
+    """Launch a subprocess in its own session and register it for watchdog cleanup."""
+    kwargs.setdefault("start_new_session", True)
+    proc = subprocess.Popen(cmd, **kwargs)
+    with _procs_lock:
+        _active_procs.add(proc)
+    return proc
+
+
+def safe_close_proc(proc: subprocess.Popen, master: int | None = None) -> None:
+    """Close PTY master (if any) and terminate/reap a tracked subprocess without hanging."""
+    with _procs_lock:
+        _active_procs.discard(proc)
+    if master is not None:
+        try:
+            os.close(master)
+        except OSError:
+            pass
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            kill_proc_tree(proc)
+            try:
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def install_watchdog(default_seconds: float, label: str = "") -> threading.Timer:
+    """Start a daemon wall-clock timer that kills all tracked children and exits 124."""
+    timeout_s = default_seconds
+    env_val = os.environ.get("MIPS_TEST_TIMEOUT", "").strip()
+    if env_val:
+        try:
+            parsed = float(env_val)
+            if parsed > 0:
+                timeout_s = parsed
+        except ValueError:
+            pass
+
+    tag = label or "test"
+
+    def _on_timeout() -> None:
+        try:
+            sys.stdout.flush()
+        except Exception:
+            pass
+        try:
+            sys.stderr.write(
+                f"\n[TIMEOUT] {tag}: exceeded {timeout_s:.1f}s hard wall-clock limit; killing child processes\n"
+            )
+            sys.stderr.flush()
+        except Exception:
+            pass
+        with _procs_lock:
+            procs = list(_active_procs)
+        for p in procs:
+            kill_proc_tree(p)
+        os._exit(124)
+
+    timer = threading.Timer(timeout_s, _on_timeout)
+    timer.daemon = True
+    timer.start()
+    return timer
