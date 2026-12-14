@@ -62,10 +62,10 @@ _start:
         lda     $16, -2($31)
         call_pal 0x33                   ; /* tbi(-2) */
 
-        ; /* 7. Test wrent(entSys, 4) + callsys + retsys */
+        ; /* 7. Test wrent(entSys, 5) + callsys + retsys */
         bsr     $16, 1f
 1:      lda     $16, (sys_handler - 1b)($16)
-        lda     $17, 4($31)             ; /* SCR_ENT_SYS = 4 * 8 = 0x20 */
+        lda     $17, 5($31)             ; /* OSF_WRENT_SYS = 5 -> 0x28 */
         call_pal 0x34                   ; /* wrent */
         lda     $0, 0($31)
         call_pal 0x83                   ; /* callsys */

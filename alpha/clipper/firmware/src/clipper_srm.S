@@ -82,8 +82,23 @@ clipper_print_prompt:
         lda     $30, 16($30)
         ret     $31, ($26), 1
 
-; /* Boot DKA0 via QLogic ISP1020 at PCI0 I/O 0x8000 */
+; /* Boot DKA0..DKA7 via QLogic ISP1020 at PCI0 I/O 0x8000 */
 clipper_boot_dka0:
+        ; /* Scan command line at $16 (0x70000) for digit '0'..'7' -> $14 (default 0) */
+        lda     $14, 0($31)
+        lda     $1, 0($16)
+1:      ldbu    $2, 0($1)
+        beq     $2, 2f
+        cmpult  $2, 0x30, $3
+        bne     $3, 3f
+        cmpult  $2, 0x38, $3
+        beq     $3, 3f
+        subq    $2, 0x30, $14
+        br      $31, 2f
+3:      addq    $1, 1, $1
+        br      $31, 1b
+2:      lda     $1, 0xF8($16)
+        hw_st/pq $14, 0($1)             ; /* Save boot target ID at PA 0x700F8 for CCB */
         ; /* Probe sector size via READ CAPACITY(10) -> $19 = 11 (2048B) or 9 (512B) */
         bsr     $26, isp_read_capacity
 
@@ -309,6 +324,7 @@ isp_read_sectors:
         lda     $1, 1($31)
         stb     $1, 0($10)              ; /* type = 0x01 COMMAND */
         stb     $1, 1($10)              ; /* entry_count = 1 */
+        stb     $14, 9($10)             ; /* target ID */
         stb     $1, 18($10)             ; /* seg_cnt = 1 */
         lda     $1, 0x28($31)
         stb     $1, 20($10)             ; /* CDB[0] = READ(10) */
@@ -362,6 +378,7 @@ isp_read_capacity:
         lda     $1, 1($31)
         stb     $1, 0($10)
         stb     $1, 1($10)
+        stb     $14, 9($10)             ; /* target ID */
         stb     $1, 14($10)
         lda     $1, 0x25($31)           ; /* READ CAPACITY(10) */
         stb     $1, 20($10)

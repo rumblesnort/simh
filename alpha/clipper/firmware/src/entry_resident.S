@@ -33,10 +33,12 @@ _resident_entry:
         hw_st/pq $31, 0x000($8)         ; /* WSBA0 = 0 (disabled) */
         hw_st/pq $31, 0x100($8)         ; /* WSM0 = 0 */
         hw_st/pq $31, 0x200($8)         ; /* TBA0 = 0 */
-        lda     $9, 0x4000($31)
-        sll     $9, 16, $9
+        ; /* OS QUIRK (Digital UNIX / Tru64): Real ES40/Tsunami SRM places the 1GB direct
+        ;  * DMA window at 2GB (0x80000001..0xBFFFFFFF), unlike Miata's 1GB (0x40000001). */
+        lda     $9, 1($31)
+        sll     $9, 31, $9
         bis     $9, 1, $9
-        hw_st/pq $9, 0x040($8)          ; /* WSBA1 = 0x40000001 (1GB @ 1GB) */
+        hw_st/pq $9, 0x040($8)          ; /* WSBA1 = 0x80000001 (1GB direct @ 2GB) */
         lda     $9, 0x3FF0($31)
         sll     $9, 16, $9
         hw_st/pq $9, 0x140($8)          ; /* WSM1 = 0x3FF00000 */

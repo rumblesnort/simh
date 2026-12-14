@@ -581,9 +581,9 @@ return 0;
 static t_stat com_tx_svc (UNIT *uptr);
 static t_stat tti_svc (UNIT *uptr);
 static UNIT tti_units[3] = {
-    { UDATA (&tti_svc, 0, 0), 10000 },
-    { UDATA (&com_tx_svc, UNIT_DIS, 0), 1000 },
-    { UDATA (&com_tx_svc, UNIT_DIS, 0), 1000 }
+    { UDATA (&tti_svc, UNIT_IDLE, 0), 5000 },
+    { UDATA (&com_tx_svc, 0, 0), 2000 },
+    { UDATA (&com_tx_svc, 0, 0), 2000 }
     };
 
 static void uart_wr (uint32 idx, uint32 off, uint8 val)
@@ -640,6 +640,8 @@ return SCPE_OK;
 static t_stat tti_reset (DEVICE *dptr)
 {
 (void) dptr;
+sim_cancel (&tti_units[1]);
+sim_cancel (&tti_units[2]);
 memset (uart, 0, sizeof (uart));
 uart[0].lsr = uart[1].lsr = 0x60u;
 uart[0].msr = uart[1].msr = 0xB0u;
@@ -989,24 +991,33 @@ switch (cdb[0]) {
         uint8 *buf = (bytes > 0u) ? (uint8 *) malloc (bytes) : NULL;
         if (buf) {
             uint32 rd = 0;
-            alpha_disk_read_bytes (u, (t_offset) lba * sec_sz, buf, bytes, &rd);
+            memset (buf, 0, bytes);
+            alpha_disk_read_bytes (u, (t_offset) (((t_uint64) lba) * sec_sz), buf, bytes, &rd);
             isp_dma_xfer (iocb, buf, bytes, TRUE, 0);
             free (buf);
             }
         isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
         break;
         }
-    case 0x0Au: case 0x2Au: {                           /* WRITE(6) / WRITE(10) */
-        uint32 lba = (cdb[0] == 0x0Au)
+    case 0x0Au: case 0x2Au: case 0x2Eu: {                /* WRITE(6/10) / WRITE AND VERIFY(10) */
+        uint32 lba, cnt, bytes;
+        uint8 *buf;
+        if (u->flags & UNIT_RO) {
+            memset (isp_sense, 0, sizeof (isp_sense));
+            isp_sense[0] = 0x70u; isp_sense[2] = 0x07u; isp_sense[7] = 10u; isp_sense[12] = 0x27u;
+            isp_write_status_iocb (handle, 0x02u, 0, 0x0E00u, 0);
+            break;
+            }
+        lba = (cdb[0] == 0x0Au)
             ? ((((uint32) (cdb[1] & 0x1Fu)) << 16) | (((uint32) cdb[2]) << 8) | cdb[3])
             : ((((uint32) cdb[2]) << 24) | (((uint32) cdb[3]) << 16) | (((uint32) cdb[4]) << 8) | cdb[5]);
-        uint32 cnt = (cdb[0] == 0x0Au) ? (cdb[4] ? cdb[4] : 256u) : ((((uint32) cdb[7]) << 8) | cdb[8]);
-        uint32 bytes = cnt * sec_sz;
-        uint8 *buf = (bytes > 0u) ? (uint8 *) malloc (bytes) : NULL;
+        cnt = (cdb[0] == 0x0Au) ? (cdb[4] ? cdb[4] : 256u) : ((((uint32) cdb[7]) << 8) | cdb[8]);
+        bytes = cnt * sec_sz;
+        buf = (bytes > 0u) ? (uint8 *) malloc (bytes) : NULL;
         if (buf) {
             uint32 wr = 0;
             isp_dma_xfer (iocb, buf, bytes, FALSE, 0);
-            alpha_disk_write_bytes (u, (t_offset) lba * sec_sz, buf, bytes, &wr);
+            alpha_disk_write_bytes (u, (t_offset) (((t_uint64) lba) * sec_sz), buf, bytes, &wr);
             free (buf);
             }
         isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
@@ -1062,9 +1073,13 @@ return v;
 static void isp_run_req_queue (void)
 {
 uint32 guard = 0;
+/* OS QUIRK (ISP1020 continuation IOCBs): advance isp_req_out BEFORE calling
+   isp_exec_iocb() so isp_dma_xfer() reads continuation IOCBs for seg_cnt > 4
+   rather than re-reading the Command IOCB itself. */
 while (isp_req_len > 0 && isp_req_out != isp_req_in && guard++ < 256u) {
-    isp_exec_iocb (isp_req_addr + (isp_req_out * 64u));
+    uint32 pa = isp_req_addr + (isp_req_out * 64u);
     isp_req_out = (isp_req_out + 1u) % isp_req_len;
+    isp_exec_iocb (pa);
     }
 }
 
@@ -1658,8 +1673,13 @@ else if (ccb_op == 0x22u) {                             /* CCB_GET_ENV */
     uint32 env_id = (uint32) (R[17] & M32);
     t_uint64 va = R[18];
     uint32 maxlen = (uint32) (R[19] & M32), k;
+    uint32 boot_tid = (uint32) (ReadPB (0x700F8ULL) & 7u);
+    char booted_dev[64];
     const char *val_str = "";
-    if (env_id == 0x04u) val_str = "SCSI 0 2 0 0 0 0 0";
+    if (env_id == 0x04u) {
+        snprintf (booted_dev, sizeof (booted_dev), "SCSI 0 2 0 %u %u 0 0", boot_tid, boot_tid * 100u);
+        val_str = booted_dev;
+        }
     else if (env_id == 0x0Fu) val_str = alpha_vga_enabled () ? "1" : "0";
     else if (env_id == 0x12u) val_str = "serial";
     {
@@ -1671,7 +1691,8 @@ else if (ccb_op == 0x22u) {                             /* CCB_GET_ENV */
     }
     }
 else if (ccb_op == 0x10u) {                             /* CCB_OPEN */
-    R[0] = 1;
+    uint32 boot_tid = (uint32) (ReadPB (0x700F8ULL) & 7u);
+    R[0] = (t_uint64) (boot_tid + 1u);
     }
 else if (ccb_op == 0x11u || ccb_op == 0x03u || ccb_op == 0x04u || ccb_op == 0x05u ||
          ccb_op == 0x21u || ccb_op == 0x23u) {
@@ -1681,7 +1702,9 @@ else if (ccb_op == 0x13u) {                             /* CCB_READ */
     uint32 bytes = (uint32) (R[18] & M32);
     t_uint64 buf_va = R[19];
     uint32 lbn = (uint32) (R[20] & M32);
-    UNIT *u = &dka_units[0];
+    uint32 boot_tid = (uint32) (ReadPB (0x700F8ULL) & 7u);
+    uint32 tid = (R[17] >= 1u && R[17] <= 8u) ? (uint32) (R[17] - 1u) : boot_tid;
+    UNIT *u = &dka_units[tid];
     if (u->flags & UNIT_ATT) {
         uint8 *tmp = (uint8 *) malloc (bytes);
         uint32 rd = 0;

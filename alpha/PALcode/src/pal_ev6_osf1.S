@@ -17,8 +17,8 @@
         .equ    SCR_ENT_ARITH,      0x08
         .equ    SCR_ENT_MM,         0x10
         .equ    SCR_ENT_IF,         0x18
-        .equ    SCR_ENT_SYS,        0x20
-        .equ    SCR_ENT_UNA,        0x28
+        .equ    SCR_ENT_UNA,        0x20    ; /* OSF_WRENT_UNA = 4 */
+        .equ    SCR_ENT_SYS,        0x28    ; /* OSF_WRENT_SYS = 5 */
         .equ    SCR_SYSVAL,         0x30
         .equ    SCR_UNIQUE,         0x38
         .equ    SCR_MCES,           0x40
@@ -57,6 +57,7 @@ ev6_reset:
         .org    PALO_IACV
 ev6_iacv:
         hw_mfpr $6, EV6_EXC_ADDR
+        hw_mtpr $6, EV6_ITB_IS          ; /* invalidate stale ITB entry */
         hw_mfpr $4, EV6_PAL_BASE
         lda     $4, PAL_SCRATCH_OFF($4)
         hw_st/pq $6, SCR_NEW_A0($4)
@@ -121,7 +122,7 @@ ev6_rsvi:
         hw_mfpr $6, EV6_EXC_ADDR
         hw_mfpr $4, EV6_PAL_BASE
         lda     $4, PAL_SCRATCH_OFF($4)
-        lda     $5, 1($31)              ; /* opdec */
+        lda     $5, 4($31)              ; /* OSF_IF_OPCDEC = 4 */
         hw_st/pq $5, SCR_NEW_A0($4)
         hw_st/pq $31, SCR_NEW_A1($4)
         hw_st/pq $31, SCR_NEW_A2($4)
@@ -135,7 +136,9 @@ ev6_trap:
         lda     $4, PAL_SCRATCH_OFF($4)
         hw_mfpr $5, EV6_EXC_SUM
         hw_st/pq $5, SCR_NEW_A0($4)
-        hw_st/pq $31, SCR_NEW_A1($4)
+        hw_mfpr $5, EV6_EXC_MASK
+        hw_st/pq $5, SCR_NEW_A1($4)
+        hw_mtpr $31, EV6_EXC_SUM
         hw_st/pq $31, SCR_NEW_A2($4)
         hw_ld/pq $5, SCR_ENT_ARITH($4)
         br      $31, ev6_deliver_kern
@@ -492,15 +495,36 @@ pal_rti_cont:
         hw_ld/vq $18, 40($30)
         lda     $30, 48($30)
         lda     $7, 0($4)               ; /* save ps in $7 (apply_ipl clobbers $4,$5) */
-        bsr     $20, ev6_apply_ipl      ; /* sets IPL = ps & 7 */
-        and     $7, 8, $7
-        beq     $7, 1f
+        and     $7, 8, $5
+        beq     $5, 1f
+        lda     $4, 0($31)              ; /* User mode always runs at IPL 0 */
+        bsr     $20, ev6_apply_ipl
         hw_st/pq $30, PCB_KSP($23)
         hw_ld/pq $30, PCB_USP($23)
         lda     $4, 24($31)             ; /* CM = user (3 << 3) */
         hw_mtpr $4, EV6_CM
         hw_ret  ($6)
-1:      hw_mtpr $31, EV6_CM
+1:      bsr     $20, ev6_apply_ipl      ; /* Kernel mode: sets IPL = ps & 7 */
+        hw_mtpr $31, EV6_CM
+        hw_ret  ($6)
+
+; /* OS QUIRK (Tru64 UNIX 5.1B libpthread): CALL_PAL 0x92 (urti) is a user-mode
+;  * fast return with an 8-qword stack frame:
+;  *   0x00(sp)=r28, 0x08(sp)=new_sp, 0x10(sp)=ps, 0x18(sp)=pc,
+;  *   0x20(sp)=gp,  0x28(sp)=a0,     0x30(sp)=a1, 0x38(sp)=a2.
+;  * Keep current privilege mode (user) and IPL unchanged. */
+pal_urti_cont:
+        hw_ld/vq $7, 0($30)             ; /* pre-touch frame (DTBM-safe) */
+        hw_ld/vq $7, 56($30)
+        hw_ld/vq $28, 0($30)            ; /* r28 */
+        hw_ld/vq $5, 8($30)             ; /* target sp */
+        hw_ld/vq $6, 24($30)            ; /* target pc */
+        hw_ld/vq $29, 32($30)           ; /* gp */
+        hw_ld/vq $16, 40($30)           ; /* a0 */
+        hw_ld/vq $17, 48($30)           ; /* a1 */
+        hw_ld/vq $18, 56($30)           ; /* a2 */
+        lda     $30, 0($5)              ; /* sp = target sp */
+        bic     $6, 3, $6               ; /* ensure non-PAL return PC */
         hw_ret  ($6)
 
 pal_wrfen_cont:
@@ -996,7 +1020,7 @@ pal_bugchk:
         hw_mfpr $6, EV6_EXC_ADDR
         hw_mfpr $4, EV6_PAL_BASE
         lda     $4, PAL_SCRATCH_OFF($4)
-        lda     $5, 2($31)
+        lda     $5, 1($31)              ; /* OSF_IF_BUGCHK = 1 */
         hw_st/pq $5, SCR_NEW_A0($4)
         hw_st/pq $31, SCR_NEW_A1($4)
         hw_st/pq $31, SCR_NEW_A2($4)
@@ -1021,7 +1045,7 @@ pal_imb:
 
         .org    PALO_CALLUNPR + ((0x92 & 0x3F) << 6)   ; /* urti */
 pal_urti:
-        br      $31, pal_rti_cont
+        br      $31, pal_urti_cont
 
         .org    PALO_CALLUNPR + ((0x9E & 0x3F) << 6)   ; /* rdunique */
 pal_rdunique:

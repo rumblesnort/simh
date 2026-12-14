@@ -427,7 +427,7 @@ t_stat pal_proc_excp (uint32 type)
 uint32 rw = type & 3u;
 uint32 kind = type & ~3u;
 uint32 mm_sta = (rw == EXC_W) ? 1u : 0u;
-if (kind == EXC_ACV) mm_sta |= 2u;
+if (kind == EXC_ACV || kind == EXC_BVA) mm_sta |= 2u;
 else if (kind == EXC_FOX) {
     if (rw == EXC_R) mm_sta |= 4u;
     else mm_sta |= 8u;

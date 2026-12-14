@@ -1781,7 +1781,8 @@ uint32 ide_pci_cfg_rd (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 
 {
 *hit = FALSE;
 #ifdef ALPHA_CLIPPER
-if ((ide_dev.flags & DEV_DIS) || bus != 0 || slot != 3 || func != 0)
+/* OS QUIRK (Clipper PCI0 slot map): tu0 occupies PCI0 slot 3; place CMD646 IDE at slot 6. */
+if ((ide_dev.flags & DEV_DIS) || bus != 0 || slot != 6 || func != 0)
 #else
 if ((ide_dev.flags & DEV_DIS) || bus != 1 || slot != 10 || func != 0)
 #endif
@@ -1814,7 +1815,8 @@ void ide_pci_cfg_wr (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 va
 {
 *hit = FALSE;
 #ifdef ALPHA_CLIPPER
-if ((ide_dev.flags & DEV_DIS) || bus != 0 || slot != 3 || func != 0)
+/* OS QUIRK (Clipper PCI0 slot map): tu0 occupies PCI0 slot 3; place CMD646 IDE at slot 6. */
+if ((ide_dev.flags & DEV_DIS) || bus != 0 || slot != 6 || func != 0)
 #else
 if ((ide_dev.flags & DEV_DIS) || bus != 1 || slot != 10 || func != 0)
 #endif
