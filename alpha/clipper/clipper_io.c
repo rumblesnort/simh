@@ -1024,11 +1024,94 @@ switch (cdb[0]) {
         break;
         }
     case 0x1Au: case 0x5Au: {                           /* MODE SENSE(6/10) */
-        uint8 ms[16];
-        uint32 alen = (cdb[0] == 0x1Au) ? cdb[4] : ((((uint32) cdb[7]) << 8) | cdb[8]);
+        /* OS QUIRK (Digital UNIX V4.0E disklabel): requires valid Mode Sense page 0x03/0x04
+           geometry + block descriptor; all-zeros causes "invented_geometry: bad flag". */
+        t_bool m10 = (cdb[0] == 0x5Au);
+        uint32 pc = (cdb[2] >> 6) & 3u;
+        uint32 page = cdb[2] & 0x3Fu;
+        uint32 dbd = cdb[1] & 0x08u;
+        uint32 alen = m10 ? ((((uint32) cdb[7]) << 8) | cdb[8]) : cdb[4];
+        uint32 pos = m10 ? 8u : 4u;
+        uint32 xfer;
+        uint8 ms[256];
+        t_bool valid_page = is_cd
+            ? (page == 0x00u || page == 0x01u || page == 0x2Au || page == 0x3Fu)
+            : (page == 0x00u || page == 0x01u || page == 0x02u || page == 0x03u ||
+               page == 0x04u || page == 0x08u || page == 0x0Au || page == 0x3Fu);
+        if (!valid_page) {
+            memset (isp_sense, 0, sizeof (isp_sense));
+            isp_sense[0] = 0x70u; isp_sense[2] = 0x05u; isp_sense[7] = 10u; isp_sense[12] = 0x24u;
+            isp_write_status_iocb (handle, 0x02u, 0, 0x0E00u, 0);
+            break;
+            }
         memset (ms, 0, sizeof (ms));
-        if (alen > sizeof (ms)) alen = sizeof (ms);
-        if (alen > 0u) isp_dma_xfer (iocb, ms, alen, TRUE, 0);
+        if (m10) {
+            ms[3] = (is_cd || (u->flags & UNIT_RO)) ? 0x80u : 0x00u;
+            ms[7] = dbd ? 0u : 8u;
+            }
+        else {
+            ms[2] = (is_cd || (u->flags & UNIT_RO)) ? 0x80u : 0x00u;
+            ms[3] = dbd ? 0u : 8u;
+            }
+        if (!dbd) {
+            uint32 nblks_bd = (total_secs > 0xFFFFFFu) ? 0xFFFFFFu : total_secs;
+            ms[pos + 1u] = (uint8) (nblks_bd >> 16);
+            ms[pos + 2u] = (uint8) (nblks_bd >> 8);
+            ms[pos + 3u] = (uint8) nblks_bd;
+            ms[pos + 5u] = (uint8) (sec_sz >> 16);
+            ms[pos + 6u] = (uint8) (sec_sz >> 8);
+            ms[pos + 7u] = (uint8) sec_sz;
+            pos += 8u;
+            }
+        if (page == 0x01u || page == 0x3Fu) {           /* Read-Write Error Recovery */
+            ms[pos + 0u] = 0x01u; ms[pos + 1u] = 0x0Au;
+            if (pc != 1u) { ms[pos + 3u] = 0x03u; ms[pos + 8u] = 0x03u; }
+            pos += 12u;
+            }
+        if (!is_cd && (page == 0x02u || page == 0x3Fu)) { /* Disconnect-Reconnect */
+            ms[pos + 0u] = 0x02u; ms[pos + 1u] = 0x0Eu;
+            pos += 16u;
+            }
+        if (!is_cd && (page == 0x03u || page == 0x3Fu)) { /* Format Device */
+            uint32 spt = 64u;
+            ms[pos + 0u] = 0x03u; ms[pos + 1u] = 0x16u;
+            if (pc != 1u) {
+                ms[pos + 10u] = (uint8) (spt >> 8); ms[pos + 11u] = (uint8) spt;
+                ms[pos + 12u] = (uint8) (sec_sz >> 8); ms[pos + 13u] = (uint8) sec_sz;
+                ms[pos + 15u] = 1u; ms[pos + 20u] = 0x40u;
+                }
+            pos += 24u;
+            }
+        if (!is_cd && (page == 0x04u || page == 0x3Fu)) { /* Rigid Disk Geometry */
+            uint32 heads = 16u, spt = 64u;
+            uint32 ncyl = total_secs / (heads * spt);
+            if (ncyl == 0u) ncyl = 1u;
+            ms[pos + 0u] = 0x04u; ms[pos + 1u] = 0x16u;
+            if (pc != 1u) {
+                ms[pos + 2u] = (uint8) (ncyl >> 16); ms[pos + 3u] = (uint8) (ncyl >> 8);
+                ms[pos + 4u] = (uint8) ncyl; ms[pos + 5u] = (uint8) heads;
+                ms[pos + 20u] = 0x15u; ms[pos + 21u] = 0x18u;
+                }
+            pos += 24u;
+            }
+        if (!is_cd && (page == 0x08u || page == 0x3Fu)) { /* Caching */
+            ms[pos + 0u] = 0x08u; ms[pos + 1u] = 0x0Au;
+            if (pc != 1u) ms[pos + 2u] = 0x04u;         /* WCE=1 */
+            pos += 12u;
+            }
+        if (!is_cd && (page == 0x0Au || page == 0x3Fu)) { /* Control Mode */
+            ms[pos + 0u] = 0x0Au; ms[pos + 1u] = 0x06u;
+            pos += 8u;
+            }
+        if (m10) {
+            ms[0] = (uint8) (((pos - 2u) >> 8) & 0xFFu);
+            ms[1] = (uint8) ((pos - 2u) & 0xFFu);
+            }
+        else {
+            ms[0] = (uint8) (pos - 1u);
+            }
+        xfer = (alen < pos) ? alen : pos;
+        if (xfer > 0u) isp_dma_xfer (iocb, ms, xfer, TRUE, 0);
         isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
         break;
         }
