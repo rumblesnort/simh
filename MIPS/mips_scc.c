@@ -42,7 +42,7 @@ extern void ioasic_irq_set(uint32 bit);
 extern t_bool ioasic_scc1_rx_dma_put(uint8 ch);
 extern void ioasic_irq_clr(uint32 bit);
 extern void mips_lp_putchar(uint8 ch);
-#if !defined(MIPS_MACH_NEWS5000) && !defined(MIPS_MACH_NEWS3400)
+#if !defined(MIPS_MACH_NEWS5000) && !defined(MIPS_MACH_NEWS3400) && !defined(MIPS_MACH_IP22)
 extern void mips_lk201_reset(void);
 extern void mips_lk201_kbd_tx(uint8 byte);
 extern void mips_lk201_mouse_tx(uint8 byte);
@@ -97,6 +97,8 @@ static const char *scc0_description(DEVICE *dptr)
     return "Zilog Z8530 Dual SCC0, PA 0x1C100000, Ch B LK201 keyboard / Ch A VSXXX mouse & aux serial";
 #elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
     return "Zilog Z85230/Z8530 ESCC, Ch A serial console / Ch B aux serial";
+#elif defined(MIPS_MACH_IP22)
+    return "Zilog Z8530 Dual SCC (IOC2), PA 0x1FBD9830, Ch A serial console / Ch B aux serial";
 #else
     return "Zilog Z8530 Dual SCC0, PA 0x1F900000, Ch B LK201 keyboard / Ch A VSXXX mouse & aux serial";
 #endif
@@ -195,7 +197,7 @@ static t_stat scc_reset(DEVICE *dptr)
         scc[chip].ch[c].rr[0] = 0x2C; /* TxEmpty | DCD | CTS */
         scc[chip].ch[c].rr[1] = 0x01; /* All Sent */
     }
-#if defined(MIPS_MACH_MAXINE) || defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
+#if defined(MIPS_MACH_MAXINE) || defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400) || defined(MIPS_MACH_IP22)
     if (chip == 0)
         sim_activate(&scc0_unit[0], scc0_unit[0].wait);
 #else
@@ -227,7 +229,7 @@ static t_stat scc0_rx_svc(UNIT *uptr)
         }
     }
     sim_activate(uptr, uptr->wait);
-#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
+#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400) || defined(MIPS_MACH_IP22)
     int32 ch = sim_poll_kbd();
     if (ch >= SCPE_KFLAG) {
         uint8 c = (uint8)(ch & 0xFF);
@@ -259,7 +261,7 @@ static t_stat scc1_rx_svc(UNIT *uptr)
             scc_push_rx(1, 0, c); /* SCC1 Ch B = serial console */
         }
     }
-#if !defined(MIPS_MACH_MAXINE) && !defined(MIPS_MACH_NEWS5000) && !defined(MIPS_MACH_NEWS3400)
+#if !defined(MIPS_MACH_MAXINE) && !defined(MIPS_MACH_NEWS5000) && !defined(MIPS_MACH_NEWS3400) && !defined(MIPS_MACH_IP22)
     {
         uint8 b;
         while (mips_lk201_kbd_pop(&b))
@@ -348,7 +350,7 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
             sim_putchar(val);
         else if (chip == 1 && ch_idx == 1)
             mips_lp_putchar(val);
-#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
+#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400) || defined(MIPS_MACH_IP22)
         if (chip == 0 && ch_idx == 1)
             sim_putchar(val);
 #else
@@ -387,7 +389,7 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
                 sim_putchar(val);
             else if (chip == 1 && ch_idx == 1)
                 mips_lp_putchar(val);
-#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
+#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400) || defined(MIPS_MACH_IP22)
             if (chip == 0 && ch_idx == 1)
                 sim_putchar(val);
 #else

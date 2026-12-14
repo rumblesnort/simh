@@ -125,6 +125,12 @@ static t_stat cpu_set_ncpus(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
     return SCPE_OK;
 }
 
+#if defined(MIPS_MACH_IP22)
+extern t_stat ip22_set_model(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
+extern t_stat ip22_show_model(FILE *st, UNIT *uptr, int32 val, CONST void *desc);
+extern void ip22_cpu_config_init(MIPS_CPU *c);
+#endif
+
 static t_stat cpu_set_model(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
 {
     (void)uptr; (void)cptr; (void)desc;
@@ -135,6 +141,10 @@ static t_stat cpu_set_model(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
         mips_cfg_r3000 = TRUE;  mips_cfg_prid = MIPS_PRID_R3000; mips_cfg_fir = MIPS_FIR_R3010; break;
     case 4000:
         mips_cfg_r3000 = FALSE; mips_cfg_prid = MIPS_PRID_R4000; mips_cfg_fir = MIPS_FIR_R4400; break;
+    case 4600:
+        mips_cfg_r3000 = FALSE; mips_cfg_prid = MIPS_PRID_R4600; mips_cfg_fir = MIPS_FIR_R4600; break;
+    case 5000:
+        mips_cfg_r3000 = FALSE; mips_cfg_prid = MIPS_PRID_R5000; mips_cfg_fir = MIPS_FIR_R5000; break;
     case 4400:
     default:
         mips_cfg_r3000 = FALSE; mips_cfg_prid = MIPS_PRID_R4400; mips_cfg_fir = MIPS_FIR_R4400; break;
@@ -178,6 +188,20 @@ static MTAB cpu_mod[] = {
     { MTAB_XTD|MTAB_VDV, 3000, NULL, "R3000", &cpu_set_model, NULL, NULL, "Select MIPS-I R3000 CPU" },
     { MTAB_XTD|MTAB_VDV, 4000, NULL, "R4000", &cpu_set_model, NULL, NULL, "Select MIPS-III R4000 CPU" },
     { MTAB_XTD|MTAB_VDV, 4400, NULL, "R4400", &cpu_set_model, NULL, NULL, "Select MIPS-III R4400 CPU" },
+    { MTAB_XTD|MTAB_VDV, 4600, NULL, "R4600", &cpu_set_model, NULL, NULL, "Select MIPS-III R4600 CPU" },
+    { MTAB_XTD|MTAB_VDV, 5000, NULL, "R5000", &cpu_set_model, NULL, NULL, "Select MIPS-III R5000 CPU" },
+#if defined(MIPS_MACH_IP22)
+    { MTAB_XTD|MTAB_VDV, 0, "MODEL", NULL, NULL, &ip22_show_model, NULL, "Display SGI IP22/IP24 model" },
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "INDY-R4400",       &ip22_set_model, NULL, NULL, "SGI Indy R4400SC 200MHz (IP24)" },
+    { MTAB_XTD|MTAB_VDV, 1, NULL, "INDY-R4600",       &ip22_set_model, NULL, NULL, "SGI Indy R4600SC 133MHz (IP24)" },
+    { MTAB_XTD|MTAB_VDV, 2, NULL, "INDY-R5000",       &ip22_set_model, NULL, NULL, "SGI Indy R5000SC 180MHz (IP24)" },
+    { MTAB_XTD|MTAB_VDV, 3, NULL, "INDY-R4000",       &ip22_set_model, NULL, NULL, "SGI Indy R4000SC 100MHz (IP24)" },
+    { MTAB_XTD|MTAB_VDV, 4, NULL, "INDIGO2-R4400",    &ip22_set_model, NULL, NULL, "SGI Indigo2 R4400SC 250MHz (IP22)" },
+    { MTAB_XTD|MTAB_VDV, 5, NULL, "INDIGO2-R4000",    &ip22_set_model, NULL, NULL, "SGI Indigo2 R4000SC 100MHz (IP22)" },
+    { MTAB_XTD|MTAB_VDV, 6, NULL, "CHALLENGES-R4400", &ip22_set_model, NULL, NULL, "SGI Challenge S R4400SC 200MHz (IP24)" },
+    { MTAB_XTD|MTAB_VDV, 7, NULL, "CHALLENGES-R4600", &ip22_set_model, NULL, NULL, "SGI Challenge S R4600SC 133MHz (IP24)" },
+    { MTAB_XTD|MTAB_VDV, 8, NULL, "CHALLENGES-R5000", &ip22_set_model, NULL, NULL, "SGI Challenge S R5000SC 180MHz (IP24)" },
+#endif
     { MTAB_XTD|MTAB_VDV, 0, "IDLE", "IDLE", &sim_set_idle, &sim_show_idle },
     { MTAB_XTD|MTAB_VDV, 0, NULL, "NOIDLE", &sim_clr_idle, NULL },
     { MTAB_XTD|MTAB_VDV, 16u*1024u*1024u,  NULL, "16M",  &cpu_set_size, NULL },
@@ -189,6 +213,7 @@ static MTAB cpu_mod[] = {
     { MTAB_XTD|MTAB_VDV, 256u*1024u*1024u, NULL, "256M", &cpu_set_size, NULL },
     { MTAB_XTD|MTAB_VDV, 384u*1024u*1024u, NULL, "384M", &cpu_set_size, NULL },
     { MTAB_XTD|MTAB_VDV, 480u*1024u*1024u, NULL, "480M", &cpu_set_size, NULL },
+    { MTAB_XTD|MTAB_VDV, 512u*1024u*1024u, NULL, "512M", &cpu_set_size, NULL },
     { 0 }
 };
 
@@ -653,7 +678,7 @@ t_stat sim_instr(void)
         t_addr sz = 0;
         uint8 *ram = mips_ram_ptr(&sz);
         if (ram != NULL && sz > 0)
-            mips_board_ram_set(ram, 0ULL, sz);
+            mips_board_ram_set(ram, MIPS_MACH_RAM_BASE, sz);
     }
 
     for (;;) {
@@ -1647,6 +1672,9 @@ static t_stat cpu_reset(DEVICE *dptr)
 #endif
         c->cp0[CP0_RANDOM] = c->is_r3000 ? (63ULL << 8) : (MIPS_R4400_TLB_ENTRIES - 1);
         c->fir = mips_cfg_fir;
+#if defined(MIPS_MACH_IP22)
+        ip22_cpu_config_init(c);
+#endif
         c->ifetch_page.valid = FALSE;
         mips_tlb_reset(c);
     }
@@ -1654,7 +1682,7 @@ static t_stat cpu_reset(DEVICE *dptr)
         t_addr sz = 0;
         uint8 *ram = mips_ram_ptr(&sz);
         if (ram != NULL && sz > 0)
-            mips_board_ram_set(ram, 0ULL, sz);
+            mips_board_ram_set(ram, MIPS_MACH_RAM_BASE, sz);
     }
     mips_jit_init();
     mips_jit_invalidate_all();

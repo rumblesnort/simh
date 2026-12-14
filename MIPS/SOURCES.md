@@ -102,3 +102,9 @@ All source files, definitions, REX PROM firmware, assembler tooling, and tests u
 - **[NETBSD-NEWS]**: NetBSD 11.1 `newsmips` (`news5000.c`, `apbus.c`, `zsc_ap.c`, `mkclock_ap.c`, `dmac3.c`, `spifi.c`, `if_sn_ap.c`, `if_sn.c`) — factual register and `bootinfo` cross-reference.
 - **[NEWSOS421]**: Sony *NEWS-OS 4.2.1R* (`vmunix_50`, `scsi_spifi.c`) — factual cross-reference.
 - **[BRICEONK-NEWS]**: Brice Onken, *Sony NEWS / NEWS-OS preservation & setup documentation* (`https://github.com/briceonk/news-os/`) — NWS-3400/5000 hardware, ROM monitor `bo scsi(,60)` boot conventions, and NEWS-OS 4.2.1RD / 6.x release lineage.
+- **[SGI-IP22]** / **[SGI-MC]** / **[SGI-HPC3]** / **[SGI-ARCS]**: Silicon Graphics, Inc., *Indy / Indigo2 / Challenge S (IP22 / IP24) Hardware Architecture*, *MC / IMC (Indy Memory Controller) Specification*, *HPC3 (High-Performance Peripheral Controller 3) Specification*, and *ARCS (Advanced RISC Computing) Firmware Specification* (`SPB 0x53435241`, `FirmwareVector`, SGI Volume Header `0x0BE5A941`).
+- **[WD33C93B]**: Western Digital *WD33C93B SCSI-2 Bus Interface Controller* Data Sheet.
+- **[SEEQ8003]**: SEEQ Technology *8003 / 80C03 Ethernet Data Link Controller* Data Sheet.
+- **[DS1286]**: Dallas Semiconductor *DS1286 Watchdog Timekeeper* Data Sheet.
+- **[NETBSD-SGI]**: NetBSD 11.1 `sgimips` (`ip22.c`, `imcreg.h`, `hpcreg.h`, `int2reg.h`, `iocreg.h`, `arcbios.h`, `wdsc.c`, `if_sq.c`) — factual register offsets, bitmasks, and ARCS ABI verification only; no code copied.
+- **[IRIX65]**: SGI *IRIX 6.5.22* (`sashARCS`) — black-box boot testing only.

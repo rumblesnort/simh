@@ -190,9 +190,9 @@ ifneq (,$(findstring pdp8,${MAKECMDGOALS}))
   VIDEO_USEFUL = true
 endif
 # building miata (DEC 21143 Tulip NIC + PCI VGA), pdp11, any pdp10, any 3b2, or any vax simulator could use networking support
-ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring clipper,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS})$(findstring ultra1,${MAKECMDGOALS})$(findstring ultra1e,${MAKECMDGOALS})$(findstring ultra2,${MAKECMDGOALS})$(findstring ultra5,${MAKECMDGOALS})$(findstring blade100,${MAKECMDGOALS})$(findstring blade150,${MAKECMDGOALS})$(findstring sparc,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
+ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring clipper,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring ip22,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS})$(findstring ultra1,${MAKECMDGOALS})$(findstring ultra1e,${MAKECMDGOALS})$(findstring ultra2,${MAKECMDGOALS})$(findstring ultra5,${MAKECMDGOALS})$(findstring blade100,${MAKECMDGOALS})$(findstring blade150,${MAKECMDGOALS})$(findstring sparc,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
   NETWORK_USEFUL = true
-  ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring clipper,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS}))
+  ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring clipper,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring ip22,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS}))
     VIDEO_USEFUL = true
   endif
   ifneq (,$(findstring all,${MAKECMDGOALS}))
@@ -2298,6 +2298,10 @@ NEWSD = ${MIPSD}/news
 MIPS_NEWS5000_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c ${MIPSD}/mips_jit.c \
 	${MIPSD}/mips_sys.c ${MIPSD}/mips_scc.c ${MIPSD}/mips_periph.c
 NEWS5000 = ${KN05D}/kn05_syslist.c ${NEWSD}/news5000_io.c ${NEWSD}/news_spifi.c ${NEWSD}/news_sonic.c ${SIMHD}/sim_scsi.c ${MIPS_NEWS5000_CORE}
+IP22D = ${MIPSD}/ip22
+MIPS_IP22_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c ${MIPSD}/mips_jit.c \
+	${MIPSD}/mips_sys.c ${MIPSD}/mips_scc.c ${MIPSD}/mips_periph.c
+IP22 = ${KN05D}/kn05_syslist.c ${IP22D}/ip22_io.c ${IP22D}/ip22_wdsc.c ${IP22D}/ip22_sq.c ${SIMHD}/sim_scsi.c ${MIPS_IP22_CORE}
 DS5900_OPT = -I ${KN05D} -I ${MIPSD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS} $(if $(MIPS_JIT_ENABLE),-DMIPS_JIT_ENABLE=$(MIPS_JIT_ENABLE),)
 KN210_OPT = ${DS5900_OPT} -I ${KN210D} -I ${PDP11D} -DVM_VAX
 
@@ -3055,7 +3059,14 @@ ${BIN}news5000${EXE} : ${NEWS5000} ${SIM}
 	${MKDIRBIN}
 	${CC} ${NEWS5000} ${SIM} ${DS5900_OPT} -DMIPS_MACH_NEWS5000 -DMIPS_BIG_ENDIAN ${CC_OUTSPEC} ${LDFLAGS}
 
-mips : ds5900 pmax maxine 3min 3max 3maxplus mipsmate mipsfair isis news5000
+# SGI Indy / Indigo2 / Challenge S (IP22 / IP24, R4000/R4400/R4600/R5000 Big-Endian)
+ip22 : ${BIN}ip22${EXE}
+
+${BIN}ip22${EXE} : ${IP22} ${SIM}
+	${MKDIRBIN}
+	${CC} ${IP22} ${SIM} ${DS5900_OPT} -I ${IP22D} -DMIPS_MACH_IP22 -DMIPS_BIG_ENDIAN ${CC_OUTSPEC} ${LDFLAGS}
+
+mips : ds5900 pmax maxine 3min 3max 3maxplus mipsmate mipsfair isis news5000 ip22
 
 # Sun Ultra 1 (sun4u / UltraSPARC-I, SBus)
 ultra1 : ${BIN}ultra1${EXE}

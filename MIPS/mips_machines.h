@@ -151,6 +151,19 @@
 #define MIPS_MACH_INITMEM       (64u * 1024u * 1024u)
 #define MIPS_MACH_MAXMEM        (256u * 1024u * 1024u)
 
+#elif defined(MIPS_MACH_IP22)
+/* SGI Indy / Indigo2 / Challenge S (IP22 / IP24, R4000/R4400/R4600/R5000 Big-Endian) */
+#define MIPS_MACH_SIM_NAME      "IP22"
+#define MIPS_MACH_BANNER        "SGI Indy / Indigo2 / Challenge S (IP22 / IP24)"
+#define MIPS_MACH_CPU_BANNER    "MIPS R4000 / R4400 / R4600 / R5000 Big-Endian"
+#define MIPS_MACH_CPU_DESC      "SGI Indy / Indigo2 / Challenge S (IP22/IP24) MIPS R4x00/R5000 Big-Endian, IMC, HPC3, IOC2/INT2/INT3"
+#define MIPS_MACH_PRID          0x00000450u
+#define MIPS_MACH_FIR           0x00000500u
+#define MIPS_MACH_IS_R3000      FALSE
+#define MIPS_MACH_RAM_BASE      0x08000000ULL
+#define MIPS_MACH_INITMEM       (64u * 1024u * 1024u)
+#define MIPS_MACH_MAXMEM        (512u * 1024u * 1024u)
+
 #else
 /* Default: DECsystem 5900/260 (KN05-AA / 3MAX+) */
 #define MIPS_MACH_DS5900        1
@@ -167,6 +180,10 @@
 
 #ifndef MIPS_MACH_IS_R3000
 #define MIPS_MACH_IS_R3000      TRUE
+#endif
+
+#ifndef MIPS_MACH_RAM_BASE
+#define MIPS_MACH_RAM_BASE      0ULL
 #endif
 
 #endif /* _MIPS_MACHINES_H_ */

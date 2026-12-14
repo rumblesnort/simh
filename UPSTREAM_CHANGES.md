@@ -31,3 +31,7 @@ When rebasing or merging a new upstream Open SIMH release, re-apply or verify ea
 git diff --stat upstream/master -- ':!MIPS' ':!alpha' ':!sparc' ':!UPSTREAM_CHANGES.md'
 ```
 Only the 9 files listed above should appear.
+
+### `makefile` (SGI IP22 / IP24 target)
+- Added `ip22` to `NETWORK_USEFUL` and `VIDEO_USEFUL` match lines.
+- Added `IP22D`, `MIPS_IP22_CORE`, `IP22`, `ip22 : ${BIN}ip22${EXE}` (`-DMIPS_MACH_IP22 -DMIPS_BIG_ENDIAN`), and added `ip22` to the `mips :` aggregate target.
