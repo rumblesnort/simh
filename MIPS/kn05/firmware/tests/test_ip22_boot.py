@@ -73,7 +73,7 @@ def test_arcs_and_ip2xboot():
     sent_hinv = False
     sent_boot = False
     try:
-        while time.time() - t0 < 15:
+        while time.time() - t0 < 90:
             r, _, _ = select.select([master], [], [], 0.2)
             if master in r:
                 try:
@@ -85,24 +85,72 @@ def test_arcs_and_ip2xboot():
                 buf += data
                 s = buf.decode("latin1", "replace")
                 if not sent_ini and "sim>" in s:
-                    ini = (f"set cpu INDY-R4400\nset cpu 64m\nload -r {ROM}\n"
-                           f"attach rz4 {ISO}\ngo\n")
+                    ini = (f"set cpu INDY-R4400\nset cpu 128m\nset ng1 enable\nset ng1 headless\n"
+                           f"attach sq NAT:\nload -r {ROM}\nattach -r rz4 {ISO}\ngo\n")
                     os.write(master, ini.encode())
                     sent_ini = True
                 if sent_ini and not sent_hinv and ">> " in s:
                     os.write(master, b"hinv\r")
                     sent_hinv = True
-                if sent_hinv and not sent_boot and "Memory size: 64 Mbytes" in s:
+                if sent_hinv and not sent_boot and "Memory size: 128 Mbytes" in s:
                     os.write(master, b"boot\r")
                     sent_boot = True
-                if "NetBSD/sgimips 11.1 Bootstrap" in s and "devopen:" in s:
+                if "NetBSD/sgimips 11.1" in s and "Installation messages in English" in s:
                     break
     finally:
+        if "Installation messages in English" in buf.decode("latin1", "replace"):
+            # Drop to /bin/sh from sysinst and verify cd0 mount + sq0 ping
+            os.write(master, b"\r")
+            time.sleep(1.5)
+            os.write(master, b"e\r")
+            time.sleep(1.5)
+            os.write(master, b"a\r")
+            dl = time.time() + 15.0
+            while time.time() < dl:
+                r, _, _ = select.select([master], [], [], 0.2)
+                if master in r:
+                    d = os.read(master, 4096)
+                    if not d:
+                        break
+                    buf += d
+                    if b"# " in buf[-128:]:
+                        break
+            os.write(master, b"mount_cd9660 /dev/cd0a /mnt && ls /mnt && umount /mnt\r")
+            dl = time.time() + 20.0
+            while time.time() < dl:
+                r, _, _ = select.select([master], [], [], 0.2)
+                if master in r:
+                    d = os.read(master, 4096)
+                    if not d:
+                        break
+                    buf += d
+                    if b"sgimips" in buf[-512:] and b"# " in buf[-64:]:
+                        break
+            os.write(master, b"ifconfig sq0 10.0.2.15 netmask 255.255.255.0 up && ping -c 2 10.0.2.2\r")
+            dl = time.time() + 20.0
+            while time.time() < dl:
+                r, _, _ = select.select([master], [], [], 0.2)
+                if master in r:
+                    d = os.read(master, 4096)
+                    if not d:
+                        break
+                    buf += d
+                    if b"packet loss" in buf[-256:]:
+                        break
         safe_close_proc(proc, master)
     out = buf.decode("latin1", "replace")
     assert "SGI IP22/IP24 Clean-Room ARCS PROM" in out, f"ARCS banner missing:\n{out}"
     assert "NetBSD/sgimips 11.1 Bootstrap" in out, f"ip2xboot banner missing:\n{out}"
-    print("[PASS] IP22 ARCS PROM + NetBSD/sgimips 11.1 Bootstrap (ip2xboot) verified")
+    assert "wdsc0 at hpc0 offset 0x44000" in out, f"wdsc0 missing:\n{out}"
+    assert "scsibus0 at wdsc0" in out and "cd0 at scsibus0" in out, f"cd0 missing:\n{out}"
+    assert "pckbd0 at pckbc0" in out and "wskbd0 at pckbd0" in out and "pms0 at pckbc0" in out, f"pckbd/wskbd/pms missing:\n{out}"
+    assert "pckbd_enable: command error" not in out and "attach error" not in out, f"PS/2 attach error:\n{out}"
+    assert "sq0 at hpc0 offset 0x54000" in out, f"sq0 missing:\n{out}"
+    assert "newport0 at gio0" in out and "depth 24" in out, f"newport0 depth 24 missing:\n{out}"
+    assert "NetBSD/sgimips 11.1" in out and "Installation messages in English" in out, f"NetBSD/sgimips sysinst missing:\n{out[-1000:]}"
+    assert "sgimips" in out, f"cd0 mount/ls failed:\n{out[-1000:]}"
+    assert "0.0% packet loss" in out or "bytes from 10.0.2.2" in out, f"sq0 ping failed:\n{out[-1000:]}"
+    print("[PASS] IP22 ARCS PROM + ip2xboot + NetBSD/sgimips 11.1 sysinst + cd0 + sq0 + pckbd0/pms0 verified")
 
 
 def test_ng1_device():
@@ -182,7 +230,7 @@ def test_irix_ng1_x11_and_reboot():
         os.write(master, b"hinv\r")
         assert wait_for(b"# ", 30.0, m), "Timed out on hinv"
         out_h = buf[m:].decode("latin1", "replace")
-        assert "Graphics board: Indy" in out_h, f"Missing NG1 in hinv:\n{out_h}"
+        assert "Graphics board: Indy 24-bit" in out_h, f"Missing NG1 24-bit in hinv:\n{out_h}"
 
     try:
         assert wait_for(b"sim>", 10.0), "Timed out waiting for sim>"

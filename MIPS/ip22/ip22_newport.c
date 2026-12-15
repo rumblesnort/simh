@@ -386,9 +386,12 @@ static uint32 ng1_dcb_read(void)
     if (addr == DCB_VC2) {
         if (crs == 0)
             v = ng1.vc2_reg_idx;
-        else if (crs == 1)
-            v = ng1.vc2_regs[ng1.vc2_reg_idx & 0x3Fu];
-        else if (crs == 3) {
+        else if (crs == 1) {
+            uint8 r = ng1.vc2_reg_idx & 0x3Fu;
+            v = ng1.vc2_regs[r];
+            if (r == 0x1Fu)
+                v = (v & ~0x00E0u) | 0x0020u;
+        } else if (crs == 3) {
             uint16 raddr = ng1.vc2_regs[0x1Fu];
             v = ((uint32)ng1.vc2_ram[(raddr * 2u) & 0x7FFEu] << 8) |
                  (uint32)ng1.vc2_ram[(raddr * 2u + 1u) & 0x7FFFu];
@@ -396,7 +399,7 @@ static uint32 ng1_dcb_read(void)
         }
     } else if (addr == DCB_CMAP0 || addr == DCB_CMAP1 || addr == DCB_CMAPALL) {
         if (crs == 0 || crs == 4) v = 0x08u; /* CMAP_STATUS_READY */
-        else if (crs == 6) v = 0x05u; /* Rev 5 */
+        else if (crs == 6) v = ng1.is_8bit ? 0xB5u : 0x35u; /* Board rev 3, bit7=8bit, CMAP rev 5 */
         else if (crs == 3) v = ng1.cmap[ng1.cmap_idx & 0x1FFFu];
     } else if (addr == DCB_XMAP0 || addr == DCB_XMAP1 || addr == DCB_XMAPALL) {
         if (crs == 0)      v = ng1.xmap_cfg;
@@ -405,6 +408,16 @@ static uint32 ng1_dcb_read(void)
         else if (crs >= 4) v = ng1.xmap_modes[ng1.xmap_mode_idx & 0x1Fu];
     } else if (addr == DCB_BT445) {
         v = ng1.bt445_regs[ng1.bt445_addr];
+    }
+    {
+        uint32 dw = ng1.dcbmode & 3u;
+        if (dw == 1u) {
+            uint32 b = v & 0xFFu;
+            v = (b << 24) | (b << 16) | (b << 8) | b;
+        } else if (dw == 2u) {
+            uint32 h = v & 0xFFFFu;
+            v = (h << 16) | h;
+        }
     }
     return v;
 }
@@ -418,8 +431,10 @@ static void ng1_dcb_write(uint32 val, uint32 access_width)
 
     if (addr == DCB_VC2) {
         if (crs == 0) {
-            if (access_width == 1u || width == 1u)
+            if (access_width == 1u)
                 ng1.vc2_reg_idx = (uint8)(val & 0x3Fu);
+            else if (width == 1u)
+                ng1.vc2_reg_idx = (uint8)(((val & 0xFF000000u) ? (val >> 24) : val) & 0x3Fu);
             else if (width == 3u) {
                 ng1.vc2_reg_idx = (uint8)((val >> 24) & 0x3Fu);
                 ng1.vc2_regs[ng1.vc2_reg_idx & 0x3Fu] = (uint16)((val >> 8) & 0xFFFFu);
@@ -427,8 +442,15 @@ static void ng1_dcb_write(uint32 val, uint32 access_width)
                 ng1.vc2_reg_idx = (uint8)((val >> 16) & 0x3Fu);
                 ng1.vc2_regs[ng1.vc2_reg_idx & 0x3Fu] = (uint16)(val & 0xFFFFu);
             }
+            if ((ng1.vc2_reg_idx & 0x3Fu) == 0x1Fu)
+                ng1.vc2_regs[0x1Fu] = (ng1.vc2_regs[0x1Fu] & ~0x00E0u) | 0x0020u;
         } else if (crs == 1) {
-            ng1.vc2_regs[ng1.vc2_reg_idx & 0x3Fu] = (uint16)(val & 0xFFFFu);
+            uint8 r = ng1.vc2_reg_idx & 0x3Fu;
+            uint16 wv = (access_width == 4u && width == 2u && (val & 0xFFFF0000u) != 0u)
+                ? (uint16)((val >> 16) & 0xFFFFu) : (uint16)(val & 0xFFFFu);
+            if (r == 0x1Fu)
+                wv = (wv & ~0x00E0u) | 0x0020u;
+            ng1.vc2_regs[r] = wv;
         } else if (crs == 3) {
             uint16 raddr = ng1.vc2_regs[0x1Fu];
             uint32 a = (raddr * 2u) & 0x7FFEu;
@@ -615,9 +637,9 @@ static t_stat ng1_svc(UNIT *uptr)
         SIM_MOUSE_EVENT mev;
 
         while (vid_poll_kb(&kev) == SCPE_OK)
-            (void)kev;
+            ip22_kbc_key_event(kev.key, kev.state);
         while (vid_poll_mouse(&mev) == SCPE_OK)
-            (void)mev;
+            ip22_kbc_mouse_event(mev.x_rel, mev.y_rel, mev.b1_state, mev.b2_state, mev.b3_state);
 
         for (y = 0; y < NG1_H; y++) {
             if (ng1.dirty[y]) {
@@ -680,7 +702,7 @@ static t_stat ng1_reset(DEVICE *dptr)
     memset(ng1.dirty, 1, sizeof(ng1.dirty));
     ng1.xywin = 0x10001000u;
     ng1.status = 0x00000001u; /* REX3 rev 1, FIFO empty, not busy */
-    ng1.vc2_regs[0x20u] = 0x0001u; /* VC2_IREG_CONFIG rev 1 */
+    ng1.vc2_regs[0x1Fu] = 0x0021u; /* VC2_IREG_CONFIG rev 1 */
     ng1.xmap_cfg = ng1.is_8bit ? 0x01u : 0x00u;
     ng1.wrmask = 0xFFFFFFFFu;
     ng1.draw_ops = 0;

@@ -199,6 +199,10 @@ void ip22_sq_dma_write(uint32 off, uint32 val);
 uint32 ip22_ng1_read(uint32 off, uint32 width);
 void ip22_ng1_write(uint32 off, uint32 width, uint32 val);
 
+/* IOC2 8042 PS/2 Keyboard & Mouse */
+void ip22_kbc_key_event(uint32 sim_key, uint32 state);
+void ip22_kbc_mouse_event(int32 dx, int32 dy, t_bool b1, t_bool b2, t_bool b3);
+
 /* SCC */
 extern uint32 mips_scc_read(uint32 chip, uint32 offset);
 extern void mips_scc_write(uint32 chip, uint32 offset, uint32 data);
