@@ -229,11 +229,26 @@ static t_stat scc0_rx_svc(UNIT *uptr)
         }
     }
     sim_activate(uptr, uptr->wait);
-#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400) || defined(MIPS_MACH_IP22)
+#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
     int32 ch = sim_poll_kbd();
     if (ch >= SCPE_KFLAG) {
         uint8 c = (uint8)(ch & 0xFF);
         SCC_CHAN *ca = &scc[0].ch[1]; /* Ch A = Sony NEWS serial console */
+        if (ca->rx_count < SCC_RX_FIFO_SIZE) {
+            ca->rx_fifo[ca->rx_tail] = c;
+            ca->rx_tail = (ca->rx_tail + 1) % SCC_RX_FIFO_SIZE;
+            ca->rx_count++;
+            ca->rr[0] |= 0x01;
+            scc_update_irq(0);
+        }
+    }
+    sim_activate(uptr, uptr->wait);
+#elif defined(MIPS_MACH_IP22)
+    int32 ch = sim_poll_kbd();
+    if (ch >= SCPE_KFLAG) {
+        uint8 c = (uint8)(ch & 0xFF);
+        uint32 ch_idx = (scc[0].ch[0].wr[3] & 0x01u) ? 0u : 1u; /* Ch B if IRIX du RX enabled, else Ch A */
+        SCC_CHAN *ca = &scc[0].ch[ch_idx];
         if (ca->rx_count < SCC_RX_FIFO_SIZE) {
             ca->rx_fifo[ca->rx_tail] = c;
             ca->rx_tail = (ca->rx_tail + 1) % SCC_RX_FIFO_SIZE;
@@ -350,8 +365,11 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
             sim_putchar(val);
         else if (chip == 1 && ch_idx == 1)
             mips_lp_putchar(val);
-#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400) || defined(MIPS_MACH_IP22)
+#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
         if (chip == 0 && ch_idx == 1)
+            sim_putchar(val);
+#elif defined(MIPS_MACH_IP22)
+        if (chip == 0)
             sim_putchar(val);
 #else
         if (chip == 1 && ch_idx == 0)
@@ -389,8 +407,11 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
                 sim_putchar(val);
             else if (chip == 1 && ch_idx == 1)
                 mips_lp_putchar(val);
-#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400) || defined(MIPS_MACH_IP22)
+#elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
             if (chip == 0 && ch_idx == 1)
+                sim_putchar(val);
+#elif defined(MIPS_MACH_IP22)
+            if (chip == 0)
                 sim_putchar(val);
 #else
             if (chip == 1 && ch_idx == 0)

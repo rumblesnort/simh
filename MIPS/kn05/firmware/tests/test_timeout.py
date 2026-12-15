@@ -28,11 +28,13 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
+import atexit
 import os
 import signal
 import subprocess
 import sys
 import threading
+import time
 
 _procs_lock = threading.Lock()
 _active_procs: set[subprocess.Popen] = set()
@@ -61,7 +63,33 @@ def popen_tracked(cmd, **kwargs) -> subprocess.Popen:
     return proc
 
 
-def safe_close_proc(proc: subprocess.Popen, master: int | None = None) -> None:
+def is_pid_alive(pid: int) -> bool:
+    """Return True if a process with this PID still exists."""
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def assert_pid_dead(pid: int, timeout: float = 5.0) -> None:
+    """Poll until PID (and its process group) is dead, or raise AssertionError."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pg_alive = True
+        try:
+            os.killpg(pid, 0)
+        except (ProcessLookupError, PermissionError, OSError):
+            pg_alive = False
+        if not is_pid_alive(pid) and not pg_alive:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"Simulator process PID {pid} is still alive after test cleanup!")
+
+
+def safe_close_proc(proc: subprocess.Popen, master: int | None = None, verify_dead: bool = True) -> None:
     """Close PTY master (if any) and terminate/reap a tracked subprocess without hanging."""
     with _procs_lock:
         _active_procs.discard(proc)
@@ -70,19 +98,37 @@ def safe_close_proc(proc: subprocess.Popen, master: int | None = None) -> None:
             os.close(master)
         except OSError:
             pass
+    pid = proc.pid
     if proc.poll() is None:
         try:
             proc.terminate()
         except OSError:
             pass
         try:
-            proc.wait(timeout=3.0)
+            proc.wait(timeout=1.5)
         except subprocess.TimeoutExpired:
             kill_proc_tree(proc)
             try:
                 proc.wait(timeout=3.0)
             except subprocess.TimeoutExpired:
                 pass
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    if verify_dead:
+        assert proc.poll() is not None, f"Simulator process PID {pid} was not reaped (zombie)!"
+        assert_pid_dead(pid, timeout=5.0)
+
+
+def _cleanup_remaining_procs() -> None:
+    with _procs_lock:
+        procs = list(_active_procs)
+    for p in procs:
+        safe_close_proc(p, verify_dead=False)
+
+
+atexit.register(_cleanup_remaining_procs)
 
 
 def install_watchdog(default_seconds: float, label: str = "") -> threading.Timer:
@@ -115,6 +161,10 @@ def install_watchdog(default_seconds: float, label: str = "") -> threading.Timer
             procs = list(_active_procs)
         for p in procs:
             kill_proc_tree(p)
+            try:
+                p.wait(timeout=1.0)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
         os._exit(124)
 
     timer = threading.Timer(timeout_s, _on_timeout)

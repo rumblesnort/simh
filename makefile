@@ -2291,8 +2291,8 @@ KN02 = ${KN05D}/kn05_syslist.c ${KN02D}/kn02_io.c ${MIPS_KN02_CORE}
 KN01 = ${KN05D}/kn05_syslist.c ${KN01D}/kn01_io.c ${MIPS_KN01_CORE}
 KN210 = ${KN05D}/kn05_syslist.c ${KN210D}/kn210_io.c ${MIPS_KN210_CORE}
 MIPS_KN5800_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c ${MIPSD}/mips_jit.c \
-    ${MIPSD}/mips_sys.c ${MIPSD}/mips_ssc.c ${PDP11D}/pdp11_rq.c \
-    ${MIPSD}/mips_periph.c
+    ${MIPSD}/mips_sys.c ${MIPSD}/mips_ssc.c ${PDP11D}/pdp11_rq.c ${PDP11D}/pdp11_tq.c \
+    ${KN5800D}/kn5800_xna.c ${MIPSD}/mips_periph.c
 KN5800 = ${KN05D}/kn05_syslist.c ${KN5800D}/kn5800_io.c ${MIPS_KN5800_CORE}
 NEWSD = ${MIPSD}/news
 MIPS_NEWS5000_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c ${MIPSD}/mips_jit.c \
@@ -2301,7 +2301,7 @@ NEWS5000 = ${KN05D}/kn05_syslist.c ${NEWSD}/news5000_io.c ${NEWSD}/news_spifi.c 
 IP22D = ${MIPSD}/ip22
 MIPS_IP22_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c ${MIPSD}/mips_jit.c \
 	${MIPSD}/mips_sys.c ${MIPSD}/mips_scc.c ${MIPSD}/mips_periph.c
-IP22 = ${KN05D}/kn05_syslist.c ${IP22D}/ip22_io.c ${IP22D}/ip22_wdsc.c ${IP22D}/ip22_sq.c ${SIMHD}/sim_scsi.c ${MIPS_IP22_CORE}
+IP22 = ${KN05D}/kn05_syslist.c ${IP22D}/ip22_io.c ${IP22D}/ip22_wdsc.c ${IP22D}/ip22_sq.c ${IP22D}/ip22_newport.c ${SIMHD}/sim_scsi.c ${MIPS_IP22_CORE}
 DS5900_OPT = -I ${KN05D} -I ${MIPSD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS} $(if $(MIPS_JIT_ENABLE),-DMIPS_JIT_ENABLE=$(MIPS_JIT_ENABLE),)
 KN210_OPT = ${DS5900_OPT} -I ${KN210D} -I ${PDP11D} -DVM_VAX
 

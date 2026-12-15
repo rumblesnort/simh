@@ -39,9 +39,18 @@
 #include "ip22_defs.h"
 #include "sim_ether.h"
 
-#define SQ_RX_CTRL_ENABLE   (1u << 7)
-#define SQ_TX_CTRL_ENABLE   (1u << 7)
-#define SQ_CTRL_IRQ         (1u << 0)
+#define SQ_DMA_ACTIVE       0x0200u
+#define SQ_RESET_BIT        0x0001u
+#define SQ_CLR_INT          0x0002u
+
+/* HPC3 DMA descriptor bitmasks ([SGI-HPC3], [NETBSD-SGI] hpcreg.h) */
+#define HPCDMA_EOX          0x80000000u
+#define HPCDMA_EORP         0x40000000u
+#define HPCDMA_XIE          0x20000000u
+#define HPCDMA_XIU          0x01000000u
+#define HPCDMA_ETXD         0x00008000u
+#define HPCDMA_OWN          0x00004000u
+#define HPCDMA_BCNT         0x00003FFFu
 
 typedef struct {
     uint8 mac[6];
@@ -53,13 +62,23 @@ typedef struct {
     uint32 rx_nbdp;
     uint32 rx_bc;
     uint32 rx_ctrl;
+    uint32 rx_gio;
+    uint32 rx_dev;
+    uint32 rx_dmacfg;
+    uint32 rx_piocfg;
     uint32 tx_cbp;
     uint32 tx_nbdp;
     uint32 tx_bc;
     uint32 tx_ctrl;
+    uint32 tx_gio;
+    uint32 tx_dev;
     ETH_DEV eth;
     ETH_MAC eth_mac;
     t_bool attached;
+    t_bool rx_irq;
+    t_bool tx_irq;
+    uint32 dbg_cnt;
+    uint32 rx_dbg_cnt;
 } SQ_STATE;
 
 static SQ_STATE sq;
@@ -81,12 +100,17 @@ static MTAB sq_mod[] = {
     { 0 }
 };
 
+static DEBTAB sq_deb[] = {
+    { "SQ", 0x01, "SEEQ 8003 PIO & HPC3 Ethernet DMA" },
+    { NULL, 0 }
+};
+
 DEVICE sq_dev = {
     "SQ", &sq_unit, NULL, sq_mod,
     1, 16, 32, 1, 16, 8,
     NULL, NULL, &sq_reset,
     NULL, &sq_attach, &sq_detach,
-    NULL, DEV_NET, 0, NULL,
+    NULL, DEV_NET | DEV_DEBUG, 0, sq_deb,
     NULL, NULL, NULL, NULL, NULL, &sq_description
 };
 
@@ -100,6 +124,24 @@ static uint32 sq_read_be32(t_uint64 pa)
 static void sq_write_be32(t_uint64 pa, uint32 val)
 {
     mips_phys_write_debug(pa, 4, val);
+}
+
+static void sq_update_irq(void)
+{
+    if (sq.rx_irq || sq.tx_irq)
+        ip22_int_set_local0(INT2_L0_ENET);
+    else
+        ip22_int_clr_local0(INT2_L0_ENET);
+}
+
+static void sq_update_filter(void)
+{
+    if (sq.attached) {
+        ETH_MAC macs[2];
+        memcpy(macs[0], sq.mac, 6);
+        memset(macs[1], 0xFF, 6);
+        eth_filter(&sq.eth, 2, macs, TRUE, TRUE);
+    }
 }
 
 static void sq_rx_callback(int status)
@@ -124,6 +166,12 @@ static void sq_tx_flush(void)
         uint32 seg_len = bc & 0x3FFFu;
         uint32 i;
 
+        if (sq.dbg_cnt < 300u) {
+            sq.dbg_cnt++;
+            sim_debug(0x01, &sq_dev, "SQ TX desc=0x%08X cbp=0x%08X bc=0x%08X nbdp=0x%08X\n",
+                      desc, cbp, bc, nbdp);
+        }
+
         if (len + seg_len <= sizeof(pkt)) {
             for (i = 0; i < seg_len; i++) {
                 t_uint64 v = 0;
@@ -131,22 +179,40 @@ static void sq_tx_flush(void)
                 pkt[len++] = (uint8)v;
             }
         }
-        sq_write_be32(desc + 4u, bc | 0x80000000u);
+        sq_write_be32(desc + 4u, (bc & ~HPCDMA_BCNT) | HPCDMA_ETXD);
+        sq.tx_cbp = cbp + seg_len;
         sq.tx_nbdp = nbdp;
+        sq.tx_bc = bc;
+
+        if ((bc & (0x40000000u | 0x80000000u)) && len >= 14u) {
+            ETH_PACK txp;
+            t_stat r;
+            memset(&txp, 0, sizeof(txp));
+            if (len < 60u)
+                len = 60u;
+            memcpy(txp.msg, pkt, len);
+            txp.len = len;
+            r = eth_write(&sq.eth, &txp, NULL);
+            if (sq.dbg_cnt < 300u) {
+                sq.dbg_cnt++;
+                sim_debug(0x01, &sq_dev,
+                          "SQ TX eth_write len=%u r=%d dst=%02X:%02X:%02X:%02X:%02X:%02X src=%02X:%02X:%02X:%02X:%02X:%02X type=%02X%02X\n",
+                          len, (int)r,
+                          pkt[0], pkt[1], pkt[2], pkt[3], pkt[4], pkt[5],
+                          pkt[6], pkt[7], pkt[8], pkt[9], pkt[10], pkt[11],
+                          pkt[12], pkt[13]);
+            }
+            len = 0;
+        }
         if (bc & 0x80000000u)
             break;
         desc = nbdp;
     }
 
-    if (len >= 14u) {
-        ETH_PACK txp;
-        memset(&txp, 0, sizeof(txp));
-        memcpy(txp.msg, pkt, len);
-        txp.len = len;
-        eth_write(&sq.eth, &txp, NULL);
-    }
-    sq.tx_status |= 0x80u; /* TX done */
-    ip22_int_set_local0(INT2_L0_ENET);
+    sq.tx_ctrl &= ~SQ_DMA_ACTIVE;
+    sq.tx_status = 0x08u; /* SEEQ_TSTAT_OK */
+    sq.tx_irq = TRUE;
+    sq_update_irq();
 }
 
 static t_stat sq_svc(UNIT *uptr)
@@ -155,23 +221,53 @@ static t_stat sq_svc(UNIT *uptr)
     if (!sq.attached)
         return SCPE_OK;
     sim_activate(uptr, uptr->wait);
-    if ((sq.rx_ctrl & SQ_RX_CTRL_ENABLE) && sq.rx_nbdp != 0 &&
+    if ((sq.rx_ctrl & SQ_DMA_ACTIVE) && sq.rx_nbdp != 0 &&
         eth_read(&sq.eth, &rxp, NULL) > 0) {
         uint32 desc = sq.rx_nbdp;
         uint32 cbp = sq_read_be32(desc);
         uint32 bc = sq_read_be32(desc + 4u);
         uint32 nbdp = sq_read_be32(desc + 8u);
         uint32 max_len = bc & 0x3FFFu;
-        uint32 copy_len = (rxp.len < max_len) ? rxp.len : max_len;
-        uint32 i;
+        uint32 avail, copy_len, rem, new_bc, i;
 
+        if (sq.rx_dbg_cnt < 30u) {
+            sq.rx_dbg_cnt++;
+            sim_debug(0x01, &sq_dev, "SQ RX arrived len=%u rx_ctrl=0x%08X rx_nbdp=0x%08X desc_cbp=0x%08X desc_bc=0x%08X\n",
+                      rxp.len, sq.rx_ctrl, sq.rx_nbdp, cbp, bc);
+        }
+
+        if (cbp == 0 || max_len < 64u)
+            return SCPE_OK;
+        avail = max_len - 3u;
+        copy_len = (rxp.len < avail) ? rxp.len : avail;
+        if (copy_len < 60u && avail >= 60u) {
+            memset(rxp.msg + copy_len, 0, 60u - copy_len);
+            copy_len = 60u;
+        }
+        rem = max_len - (copy_len + 3u);
+        new_bc = (bc & ~(HPCDMA_OWN | HPCDMA_BCNT)) | HPCDMA_EORP | (rem & HPCDMA_BCNT);
+
+        if (sq.rx_dbg_cnt < 30u) {
+            sq.rx_dbg_cnt++;
+            sim_debug(0x01, &sq_dev, "SQ RX deliver desc=0x%08X cbp=0x%08X bc=0x%08X->0x%08X nbdp=0x%08X len=%u\n",
+                      desc, cbp, bc, new_bc, nbdp, rxp.len);
+        }
+
+        mips_phys_write_debug((t_uint64)cbp + 0u, 1, 0u);
+        mips_phys_write_debug((t_uint64)cbp + 1u, 1, 0u);
         for (i = 0; i < copy_len; i++)
-            mips_phys_write_debug((t_uint64)cbp + i, 1, rxp.msg[i]);
-        mips_ifetch_invalidate_phys((t_uint64)cbp, copy_len);
-        sq_write_be32(desc + 4u, (bc & ~0x3FFFu) | (copy_len & 0x3FFFu) | 0x80000000u);
+            mips_phys_write_debug((t_uint64)cbp + 2u + i, 1, rxp.msg[i]);
+        mips_phys_write_debug((t_uint64)cbp + 2u + copy_len, 1, 0x20u); /* SEEQ_RSTAT_GOOD */
+        mips_ifetch_invalidate_phys((t_uint64)cbp, copy_len + 3u);
+        sq_write_be32(desc + 4u, new_bc);
+        sq.rx_cbp = cbp + copy_len + 3u;
         sq.rx_nbdp = nbdp;
-        sq.rx_status |= 0x80u;
-        ip22_int_set_local0(INT2_L0_ENET);
+        sq.rx_bc = new_bc;
+        if (bc & 0x80000000u)
+            sq.rx_ctrl &= ~SQ_DMA_ACTIVE;
+        sq.rx_status = 0x20u;
+        sq.rx_irq = TRUE;
+        sq_update_irq();
     }
     return SCPE_OK;
 }
@@ -179,81 +275,155 @@ static t_stat sq_svc(UNIT *uptr)
 uint32 ip22_sq_pio_read(uint32 off)
 {
     uint32 reg = (off >> 2) & 0x07u;
-    if (reg < 6u)
-        return sq.mac[reg];
-    if (reg == 6u) {
-        uint8 v = sq.rx_status;
-        sq.rx_status = 0;
-        return v;
+    uint32 v = 0;
+    if (reg < 6u) {
+        v = sq.mac[reg];
+    } else if (reg == 6u) {
+        v = sq.rx_status;
+        sq.rx_status |= 0x80u; /* OLD */
+        sq.rx_irq = FALSE;
+        sq_update_irq();
+    } else if (reg == 7u) {
+        v = sq.tx_status;
+        sq.tx_status |= 0x80u; /* OLD */
+        sq.tx_irq = FALSE;
+        sq_update_irq();
     }
-    if (reg == 7u) {
-        uint8 v = sq.tx_status;
-        sq.tx_status = 0;
-        return v;
+    if (sq.dbg_cnt < 300u) {
+        sq.dbg_cnt++;
+        sim_debug(0x01, &sq_dev, "SQ PIO R reg=%u -> 0x%02X\n", reg, v);
     }
-    return 0;
+    return v;
 }
 
 void ip22_sq_pio_write(uint32 off, uint32 val)
 {
     uint32 reg = (off >> 2) & 0x07u;
-    if (reg < 6u)
+    if (sq.dbg_cnt < 300u) {
+        sq.dbg_cnt++;
+        sim_debug(0x01, &sq_dev, "SQ PIO W reg=%u val=0x%02X\n", reg, val & 0xFFu);
+    }
+    if (reg < 6u) {
         sq.mac[reg] = (uint8)(val & 0xFFu);
-    else if (reg == 6u)
+        if (reg == 5u && sq.attached) {
+            memcpy(sq.eth_mac, sq.mac, 6);
+            sq_update_filter();
+        }
+    } else if (reg == 6u) {
         sq.rx_cmd = (uint8)(val & 0xFFu);
-    else if (reg == 7u)
+    } else if (reg == 7u) {
         sq.tx_cmd = (uint8)(val & 0xFFu);
+    }
 }
 
 uint32 ip22_sq_dma_read(uint32 off)
 {
-    switch (off & 0xFFu) {
-    case 0x00u: return sq.rx_cbp;
-    case 0x04u: return sq.rx_nbdp;
-    case 0x08u: return sq.rx_bc;
-    case 0x0Cu: return sq.rx_ctrl;
-    case 0x20u: return sq.tx_cbp;
-    case 0x24u: return sq.tx_nbdp;
-    case 0x28u: return sq.tx_bc;
-    case 0x2Cu: return sq.tx_ctrl;
-    default:    return 0;
+    uint32 v = 0;
+    switch (off & 0x3FFCu) {
+    case 0x0000u: v = sq.rx_cbp; break;
+    case 0x0004u: v = sq.rx_nbdp; break;
+    case 0x1000u: v = sq.rx_bc; break;
+    case 0x1004u:
+        v = (sq.rx_ctrl & ~0xFFu) | sq.rx_status;
+        sq.rx_status |= 0x80u;
+        sq.rx_irq = FALSE;
+        sq_update_irq();
+        break;
+    case 0x1008u: v = sq.rx_gio; break;
+    case 0x100Cu: v = sq.rx_dev; break;
+    case 0x1018u: v = sq.rx_dmacfg; break;
+    case 0x101Cu: v = sq.rx_piocfg; break;
+    case 0x2000u: v = sq.tx_cbp; break;
+    case 0x2004u: v = sq.tx_nbdp; break;
+    case 0x3000u: v = sq.tx_bc; break;
+    case 0x3004u:
+        v = (sq.tx_ctrl & ~0xFFu) | sq.tx_status;
+        sq.tx_status |= 0x80u;
+        sq.tx_irq = FALSE;
+        sq_update_irq();
+        break;
+    case 0x3008u: v = sq.tx_gio; break;
+    case 0x300Cu: v = sq.tx_dev; break;
+    default:      v = 0; break;
     }
+    if (sq.dbg_cnt < 300u) {
+        sq.dbg_cnt++;
+        sim_debug(0x01, &sq_dev, "SQ DMA R off=0x%04X -> 0x%08X\n", off & 0x3FFCu, v);
+    }
+    return v;
 }
 
 void ip22_sq_dma_write(uint32 off, uint32 val)
 {
-    switch (off & 0xFFu) {
-    case 0x00u: sq.rx_cbp = val; break;
-    case 0x04u: sq.rx_nbdp = val; break;
-    case 0x08u: sq.rx_bc = val; break;
-    case 0x0Cu:
+    if (sq.dbg_cnt < 300u) {
+        sq.dbg_cnt++;
+        sim_debug(0x01, &sq_dev, "SQ DMA W off=0x%04X val=0x%08X\n", off & 0x3FFCu, val);
+    }
+    switch (off & 0x3FFCu) {
+    case 0x0000u: sq.rx_cbp = val; break;
+    case 0x0004u: sq.rx_nbdp = val; break;
+    case 0x1000u: sq.rx_bc = val; break;
+    case 0x1004u:
         sq.rx_ctrl = val;
-        if (val & SQ_CTRL_IRQ)
-            ip22_int_clr_local0(INT2_L0_ENET);
+        if ((val & 0x0001u) || val == 0) {
+            sq.rx_irq = FALSE;
+            sq_update_irq();
+        }
         break;
-    case 0x20u: sq.tx_cbp = val; break;
-    case 0x24u: sq.tx_nbdp = val; break;
-    case 0x28u: sq.tx_bc = val; break;
-    case 0x2Cu:
+    case 0x1008u: sq.rx_gio = val; break;
+    case 0x100Cu: sq.rx_dev = val; break;
+    case 0x1014u:
+        if (val & SQ_RESET_BIT) {
+            sq.rx_ctrl = 0;
+            sq.tx_ctrl = 0;
+            sq.rx_status = 0x80u;
+            sq.tx_status = 0x80u;
+        }
+        if (val & (SQ_RESET_BIT | SQ_CLR_INT)) {
+            sq.rx_irq = FALSE;
+            sq.tx_irq = FALSE;
+            sq_update_irq();
+        }
+        break;
+    case 0x1018u: sq.rx_dmacfg = val; break;
+    case 0x101Cu: sq.rx_piocfg = val; break;
+    case 0x2000u: sq.tx_cbp = val; break;
+    case 0x2004u: sq.tx_nbdp = val; break;
+    case 0x3000u: sq.tx_bc = val; break;
+    case 0x3004u:
         sq.tx_ctrl = val;
-        if (val & SQ_CTRL_IRQ)
-            ip22_int_clr_local0(INT2_L0_ENET);
-        if (val & SQ_TX_CTRL_ENABLE)
+        if ((val & 0x0001u) || val == 0) {
+            sq.tx_irq = FALSE;
+            sq_update_irq();
+        }
+        if (val & SQ_DMA_ACTIVE)
             sq_tx_flush();
         break;
+    case 0x3008u: sq.tx_gio = val; break;
+    case 0x300Cu: sq.tx_dev = val; break;
     default: break;
     }
 }
 
 static t_stat sq_reset(DEVICE *dptr)
 {
+    static const uint8 def_mac[6] = { 0x08, 0x00, 0x69, 0x12, 0x34, 0x56 };
     (void)dptr;
+    if ((sq.mac[0] | sq.mac[1] | sq.mac[2] | sq.mac[3] | sq.mac[4] | sq.mac[5]) == 0) {
+        memcpy(sq.mac, def_mac, 6);
+        memcpy(sq.eth_mac, def_mac, 6);
+    }
     sq.rx_cmd = 0;
     sq.tx_cmd = 0;
-    sq.rx_status = 0;
-    sq.tx_status = 0;
+    sq.rx_status = 0x80u;
+    sq.tx_status = 0x80u;
     sq.rx_ctrl = 0;
     sq.tx_ctrl = 0;
+    sq.rx_irq = FALSE;
+    sq.tx_irq = FALSE;
+    sq.dbg_cnt = 0;
+    sq.rx_dbg_cnt = 0;
+    sq_update_irq();
     if (sq.attached)
         sim_activate(&sq_unit, sq_unit.wait);
     return SCPE_OK;
@@ -261,15 +431,21 @@ static t_stat sq_reset(DEVICE *dptr)
 
 static t_stat sq_attach(UNIT *uptr, CONST char *cptr)
 {
+    static const uint8 def_mac[6] = { 0x08, 0x00, 0x69, 0x12, 0x34, 0x56 };
     t_stat r;
     (void)uptr;
     r = eth_open(&sq.eth, cptr, &sq_dev, DBG_IO);
     if (r != SCPE_OK)
         return r;
+    memcpy(sq.mac, def_mac, 6);
+    memcpy(sq.eth_mac, def_mac, 6);
     if (eth_check_address_conflict(&sq.eth, sq.eth_mac))
         memcpy(sq.mac, sq.eth_mac, 6);
     sq.attached = TRUE;
+    uptr->flags |= UNIT_ATT;
+    eth_setcrc(&sq.eth, 0);
     eth_set_async(&sq.eth, 0);
+    sq_update_filter();
     (void)sq_rx_callback;
     sim_activate(&sq_unit, sq_unit.wait);
     return SCPE_OK;
@@ -277,11 +453,11 @@ static t_stat sq_attach(UNIT *uptr, CONST char *cptr)
 
 static t_stat sq_detach(UNIT *uptr)
 {
-    (void)uptr;
     if (sq.attached) {
         eth_close(&sq.eth);
         sq.attached = FALSE;
     }
+    uptr->flags &= ~UNIT_ATT;
     sim_cancel(&sq_unit);
     return SCPE_OK;
 }

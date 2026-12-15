@@ -40,7 +40,7 @@
 #include "mips_rzdev.h"
 
 #define WDSC_NUM_BUSES      2
-#define WDSC_MAX_XFER       (256u * 1024u)
+#define WDSC_MAX_XFER       (4u * 1024u * 1024u)
 #define UNIT_V_DTYPE        (SCSI_V_UF + 0)
 #define UNIT_M_DTYPE        0x1F
 #define UNIT_DTYPE          (UNIT_M_DTYPE << UNIT_V_DTYPE)
@@ -73,6 +73,7 @@
 /* WD33C93B commands */
 #define WD_CMD_RESET        0x00u
 #define WD_CMD_ABORT        0x01u
+#define WD_CMD_NEGATE_ACK   0x04u
 #define WD_CMD_SEL_ATN      0x08u
 #define WD_CMD_SEL_NO_ATN   0x09u
 #define WD_CMD_XFER_INFO    0x20u
@@ -81,7 +82,10 @@
 #define HPC3_DMACTRL_IRQ    (1u << 0)
 #define HPC3_DMACTRL_ENDIAN (1u << 1)
 #define HPC3_DMACTRL_DIR    (1u << 2)   /* 1 = to memory, 0 = from memory */
-#define HPC3_DMACTRL_ENABLE (1u << 7)
+#define HPC3_DMACTRL_FLUSH  (1u << 3)
+#define HPC3_DMACTRL_ACTIVE (1u << 4)
+#define HPC3_DMACTRL_RESET  (1u << 6)
+#define HPC3_DMACTRL_ENABLE (HPC3_DMACTRL_ACTIVE | (1u << 7))
 
 typedef struct {
     uint8 regs[32];
@@ -93,13 +97,15 @@ typedef struct {
     uint32 ctrl;
     uint32 dmacfg;
     uint32 piocfg;
-    uint8 buf[WDSC_MAX_XFER];
     uint32 buf_pos;
     uint32 buf_len;
 } WDSC_CTRL;
 
 static WDSC_CTRL wdsc[WDSC_NUM_BUSES];
+static uint8 wdsc_xfer_buf[WDSC_MAX_XFER];
 static SCSI_BUS wdsc_scsi_bus;
+static uint32 wdsc_dbg_count = 0;
+static uint32 wdsc_dma_dbg_count = 0;
 
 static t_stat rz_reset(DEVICE *dptr);
 static t_stat rz_attach(UNIT *uptr, CONST char *cptr);
@@ -108,12 +114,12 @@ static t_stat rz_set_type(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
 static t_stat rz_show_type(FILE *st, UNIT *uptr, int32 val, CONST void *desc);
 
 static UNIT rz_unit[] = {
-    { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RZ58_DTYPE << UNIT_V_DTYPE), 512000) },
-    { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RZ58_DTYPE << UNIT_V_DTYPE), 512000) },
-    { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RZ24_DTYPE << UNIT_V_DTYPE), 409791) },
-    { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RZ24_DTYPE << UNIT_V_DTYPE), 409791) },
+    { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RZ58_DTYPE << UNIT_V_DTYPE), 2698061) },
+    { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RZ58_DTYPE << UNIT_V_DTYPE), 2698061) },
+    { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RZ58_DTYPE << UNIT_V_DTYPE), 2698061) },
+    { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RZ58_DTYPE << UNIT_V_DTYPE), 2698061) },
     { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RRD42_DTYPE << UNIT_V_DTYPE), 1160156) },
-    { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RZ24_DTYPE << UNIT_V_DTYPE), 409791) },
+    { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RZ58_DTYPE << UNIT_V_DTYPE), 2698061) },
     { UDATA(NULL, UNIT_FIX|UNIT_ATTABLE|UNIT_ROABLE|(RRD42_DTYPE << UNIT_V_DTYPE), 1160156) }
 };
 
@@ -135,12 +141,17 @@ static MTAB rz_mod[] = {
     { 0 }
 };
 
+static DEBTAB rz_deb[] = {
+    { "SCSI", 0x01, "WD33C93B PIO and HPC3 DMA" },
+    { NULL, 0 }
+};
+
 DEVICE rz_dev = {
     "RZ", rz_unit, NULL, rz_mod,
     7, 16, 32, 1, 16, 8,
     NULL, NULL, &rz_reset,
     NULL, &rz_attach, &rz_detach,
-    NULL, 0, 0, NULL,
+    NULL, DEV_DISABLE | DEV_DEBUG | DEV_DISK | DEV_SECTORS, 0, rz_deb,
     NULL, NULL, NULL, NULL, NULL, &rz_description
 };
 
@@ -175,13 +186,24 @@ static void wdsc_hpc3_dma_xfer(uint32 bus, t_bool to_mem, const uint8 *src, uint
         uint32 cbp = read_be32(desc);
         uint32 bc_word = read_be32(desc + 4u);
         uint32 nbdp = read_be32(desc + 8u);
-        uint32 len = bc_word & 0x3FFFu;
+        uint32 orig_len = bc_word & 0x3FFFu;
+        uint32 len = orig_len;
         uint32 i;
 
-        if (len == 0)
+        if (orig_len == 0) {
+            if (bc_word & 0x80000000u)
+                break;
+            orig_len = 0x4000u;
             len = 0x4000u;
+        }
         if (len > total - done)
             len = total - done;
+
+        if (wdsc_dma_dbg_count < 40u) {
+            wdsc_dma_dbg_count++;
+            sim_debug(0x01, &rz_dev, "WDSC DMA xfer desc=0x%08X cbp=0x%08X bc=0x%08X nbdp=0x%08X dir=%u total=%u\n",
+                      desc, cbp, bc_word, nbdp, to_mem ? 1u : 0u, total);
+        }
 
         if (to_mem) {
             for (i = 0; i < len; i++)
@@ -197,10 +219,22 @@ static void wdsc_hpc3_dma_xfer(uint32 bus, t_bool to_mem, const uint8 *src, uint
         done += len;
         w->cbp = cbp + len;
         w->nbdp = nbdp;
+        w->bc = (bc_word & ~0x3FFFu) | ((orig_len - len) & 0x3FFFu);
         if (bc_word & 0x80000000u) /* EOX */
             break;
         desc = nbdp;
     }
+    if (done != total) {
+        sim_debug(0x01, &rz_dev, "WDSC DMA SHORT done=%u total=%u last_desc=0x%08X\n", done, total, desc);
+    }
+    w->ctrl &= ~(HPC3_DMACTRL_ACTIVE | HPC3_DMACTRL_FLUSH | (1u << 7));
+}
+
+static void wdsc_set_tc(WDSC_CTRL *w, uint32 rem)
+{
+    w->regs[WD_TC_MSB] = (uint8)((rem >> 16) & 0xFFu);
+    w->regs[WD_TC_MID] = (uint8)((rem >> 8) & 0xFFu);
+    w->regs[WD_TC_LSB] = (uint8)(rem & 0xFFu);
 }
 
 static void wdsc_exec_select(uint32 bus)
@@ -214,6 +248,7 @@ static void wdsc_exec_select(uint32 bus)
     uint8 *cdb = &w->regs[WD_CDB_1];
     uint32 grp = (cdb[0] >> 5) & 7u;
     uint32 cdb_len = (grp == 0) ? 6u : ((grp == 1 || grp == 2) ? 10u : ((grp == 5) ? 12u : 6u));
+    uint8 cmd_phase = w->regs[WD_COMMAND_PHASE];
     uint32 status = 0;
     uint32 xfer_len = 0;
 
@@ -221,6 +256,18 @@ static void wdsc_exec_select(uint32 bus)
         wdsc_raise_irq(bus, 0x42u); /* Selection timeout */
         return;
     }
+
+    if (tc > WDSC_MAX_XFER)
+        tc = WDSC_MAX_XFER;
+
+    if (wdsc_scsi_bus.target >= 0 && cmd_phase >= 0x46u && cmd_phase < 0x60u) {
+        goto status_phase;
+    } else if (wdsc_scsi_bus.target >= 0 && cmd_phase >= 0x41u && cmd_phase <= 0x45u) {
+        goto data_phase;
+    }
+
+    if (wdsc_scsi_bus.target >= 0)
+        scsi_release(&wdsc_scsi_bus);
 
     if (!scsi_arbitrate(&wdsc_scsi_bus, 0) || !scsi_select(&wdsc_scsi_bus, target)) {
         wdsc_raise_irq(bus, 0x42u);
@@ -234,21 +281,33 @@ static void wdsc_exec_select(uint32 bus)
     }
     scsi_release_atn(&wdsc_scsi_bus);
 
-    if (tc > WDSC_MAX_XFER)
-        tc = WDSC_MAX_XFER;
-
     scsi_write(&wdsc_scsi_bus, cdb, cdb_len);
 
+data_phase:
     if (wdsc_scsi_bus.phase == SCSI_DATI) {
-        xfer_len = scsi_read(&wdsc_scsi_bus, w->buf, tc);
+        xfer_len = scsi_read(&wdsc_scsi_bus, wdsc_xfer_buf, tc);
         if ((w->ctrl & HPC3_DMACTRL_ENABLE) && xfer_len > 0)
-            wdsc_hpc3_dma_xfer(bus, TRUE, w->buf, NULL, xfer_len);
+            wdsc_hpc3_dma_xfer(bus, TRUE, wdsc_xfer_buf, NULL, xfer_len);
     } else if (wdsc_scsi_bus.phase == SCSI_DATO) {
         if ((w->ctrl & HPC3_DMACTRL_ENABLE) && tc > 0)
-            wdsc_hpc3_dma_xfer(bus, FALSE, NULL, w->buf, tc);
-        xfer_len = scsi_write(&wdsc_scsi_bus, w->buf, tc);
+            wdsc_hpc3_dma_xfer(bus, FALSE, NULL, wdsc_xfer_buf, tc);
+        xfer_len = scsi_write(&wdsc_scsi_bus, wdsc_xfer_buf, tc);
     }
 
+    {
+        uint32 rem = (tc > xfer_len) ? (tc - xfer_len) : 0u;
+        wdsc_set_tc(w, rem);
+        w->ctrl &= ~(HPC3_DMACTRL_ACTIVE | HPC3_DMACTRL_FLUSH | (1u << 7));
+    }
+
+    /* Multi-transfer pause: target still in data phase after tc bytes */
+    if (wdsc_scsi_bus.phase == SCSI_DATO || wdsc_scsi_bus.phase == SCSI_DATI) {
+        w->regs[WD_COMMAND_PHASE] = 0x46u;
+        wdsc_raise_irq(bus, (uint8)(0x48u | (wdsc_scsi_bus.phase & 7u)));
+        return;
+    }
+
+status_phase:
     if (wdsc_scsi_bus.phase == SCSI_STS) {
         uint8 st = 0;
         scsi_read(&wdsc_scsi_bus, &st, 1);
@@ -261,52 +320,137 @@ static void wdsc_exec_select(uint32 bus)
     scsi_release(&wdsc_scsi_bus);
 
     w->regs[WD_TARGET_LUN] = (uint8)status;
-    w->regs[WD_TC_MSB] = 0;
-    w->regs[WD_TC_MID] = 0;
-    w->regs[WD_TC_LSB] = 0;
     w->regs[WD_COMMAND_PHASE] = 0x60u;
+    w->ctrl &= ~(HPC3_DMACTRL_ACTIVE | HPC3_DMACTRL_FLUSH | (1u << 7));
+    sim_debug(0x01, &rz_dev, "WDSC bus=%u sel target=%u cdb0=0x%02X tc=%u -> sts=0x%02X xfer=%u phase=%u\n",
+              bus, target, cdb[0], tc, status, xfer_len, (uint32)wdsc_scsi_bus.phase);
     wdsc_raise_irq(bus, 0x16u); /* Select-and-transfer complete */
+}
+
+static void wdsc_exec_xfer_info(uint32 bus, t_bool sbt)
+{
+    WDSC_CTRL *w = &wdsc[bus];
+    uint32 tc = ((uint32)w->regs[WD_TC_MSB] << 16) |
+                ((uint32)w->regs[WD_TC_MID] << 8) |
+                (uint32)w->regs[WD_TC_LSB];
+    uint32 want = sbt ? 1u : tc;
+    uint32 xfer_len = 0;
+
+    if (bus != 0 || wdsc_scsi_bus.target < 0) {
+        wdsc_raise_irq(bus, 0x42u);
+        return;
+    }
+    if (want > WDSC_MAX_XFER)
+        want = WDSC_MAX_XFER;
+
+    if (wdsc_scsi_bus.phase == SCSI_DATI) {
+        xfer_len = scsi_read(&wdsc_scsi_bus, wdsc_xfer_buf, want);
+        if (sbt || !(w->ctrl & HPC3_DMACTRL_ENABLE)) {
+            if (xfer_len > 0)
+                w->regs[WD_DATA] = wdsc_xfer_buf[0];
+        } else if (xfer_len > 0) {
+            wdsc_hpc3_dma_xfer(bus, TRUE, wdsc_xfer_buf, NULL, xfer_len);
+        }
+        if (!sbt)
+            wdsc_set_tc(w, (tc > xfer_len) ? (tc - xfer_len) : 0u);
+        w->ctrl &= ~(HPC3_DMACTRL_ACTIVE | HPC3_DMACTRL_FLUSH | (1u << 7));
+        wdsc_raise_irq(bus, (uint8)(0x18u | (wdsc_scsi_bus.phase & 7u)));
+    } else if (wdsc_scsi_bus.phase == SCSI_DATO) {
+        if (sbt || !(w->ctrl & HPC3_DMACTRL_ENABLE)) {
+            wdsc_xfer_buf[0] = w->regs[WD_DATA];
+        } else if (want > 0) {
+            wdsc_hpc3_dma_xfer(bus, FALSE, NULL, wdsc_xfer_buf, want);
+        }
+        xfer_len = scsi_write(&wdsc_scsi_bus, wdsc_xfer_buf, want);
+        if (!sbt)
+            wdsc_set_tc(w, (tc > xfer_len) ? (tc - xfer_len) : 0u);
+        w->ctrl &= ~(HPC3_DMACTRL_ACTIVE | HPC3_DMACTRL_FLUSH | (1u << 7));
+        wdsc_raise_irq(bus, (uint8)(0x18u | (wdsc_scsi_bus.phase & 7u)));
+    } else if (wdsc_scsi_bus.phase == SCSI_STS) {
+        uint8 st = 0;
+        scsi_read(&wdsc_scsi_bus, &st, 1);
+        w->regs[WD_DATA] = st;
+        w->regs[WD_TARGET_LUN] = st;
+        wdsc_raise_irq(bus, (uint8)(0x18u | (wdsc_scsi_bus.phase & 7u)));
+    } else if (wdsc_scsi_bus.phase == SCSI_MSGI) {
+        uint8 msg = 0;
+        scsi_read(&wdsc_scsi_bus, &msg, 1);
+        w->regs[WD_DATA] = msg;
+        wdsc_raise_irq(bus, 0x20u); /* ST_TRANPAUSE: paused with ACK asserted */
+    } else {
+        wdsc_raise_irq(bus, (uint8)(0x18u | (wdsc_scsi_bus.phase & 7u)));
+    }
 }
 
 uint32 ip22_wdsc_pio_read(uint32 bus, uint32 off)
 {
     WDSC_CTRL *w;
-    if (bus >= WDSC_NUM_BUSES)
+    if (bus >= WDSC_NUM_BUSES || (bus == 1 && !ip22_models[ip22_model_idx].dual_scsi))
         return 0;
     w = &wdsc[bus];
-    if ((off & 0x07u) == 0x03u)
+    if ((off & 0x04u) == 0u)
         return w->asr;
-    if ((off & 0x07u) == 0x07u) {
+    {
         uint8 r = w->reg_ptr & 0x1Fu;
         uint8 v = w->regs[r];
         if (r == WD_SCSI_STATUS)
             wdsc_clear_irq(bus);
         if (r != WD_DATA && r != WD_SCSI_STATUS)
             w->reg_ptr = (uint8)((r + 1u) & 0x1Fu);
+        if (wdsc_dbg_count < 50u) {
+            wdsc_dbg_count++;
+            sim_debug(0x01, &rz_dev, "WDSC PIO R bus=%u reg=0x%02X -> 0x%02X\n", bus, r, v);
+        }
         return v;
     }
-    return 0;
 }
 
 void ip22_wdsc_pio_write(uint32 bus, uint32 off, uint32 val)
 {
     WDSC_CTRL *w;
-    if (bus >= WDSC_NUM_BUSES)
+    if (bus >= WDSC_NUM_BUSES || (bus == 1 && !ip22_models[ip22_model_idx].dual_scsi))
         return;
     w = &wdsc[bus];
-    if ((off & 0x07u) == 0x03u) {
+    if (wdsc_dbg_count < 50u) {
+        wdsc_dbg_count++;
+        sim_debug(0x01, &rz_dev, "WDSC DMA W bus=%u off=0x%04X val=0x%08X\n", bus, off & 0x1FFCu, val);
+    }
+    if ((off & 0x04u) == 0u) {
         w->reg_ptr = (uint8)(val & 0x1Fu);
-    } else if ((off & 0x07u) == 0x07u) {
+    } else {
         uint8 r = w->reg_ptr & 0x1Fu;
         w->regs[r] = (uint8)(val & 0xFFu);
         if (r == WD_COMMAND) {
             uint8 cmd = (uint8)(val & 0xFFu);
+            sim_debug(0x01, &rz_dev, "WDSC bus=%u cmd=0x%02X target=%u cdb0=0x%02X tc=%u ctrl=0x%02X\n",
+                      bus, cmd, w->regs[WD_DEST_ID] & 7u, w->regs[WD_CDB_1],
+                      ((uint32)w->regs[WD_TC_MSB] << 16) | ((uint32)w->regs[WD_TC_MID] << 8) | w->regs[WD_TC_LSB],
+                      w->ctrl);
             if (cmd == WD_CMD_RESET) {
-                wdsc_raise_irq(bus, 0x00u);
+                if (bus == 0 && wdsc_scsi_bus.target >= 0)
+                    scsi_release(&wdsc_scsi_bus);
+                wdsc_raise_irq(bus, (w->regs[WD_OWN_ID] & 0x08u) ? 0x01u : 0x00u);
             } else if (cmd == WD_CMD_SEL_ATN || cmd == WD_CMD_SEL_NO_ATN) {
                 wdsc_exec_select(bus);
+            } else if ((cmd & 0x7Fu) == WD_CMD_XFER_INFO) {
+                wdsc_exec_xfer_info(bus, (cmd & 0x80u) != 0);
+            } else if (cmd == WD_CMD_NEGATE_ACK) {
+                if (bus == 0 && wdsc_scsi_bus.target >= 0) {
+                    if (!wdsc_scsi_bus.req) {
+                        scsi_release(&wdsc_scsi_bus);
+                        wdsc_raise_irq(bus, 0x85u); /* ST_DISCONNECT */
+                    } else {
+                        wdsc_raise_irq(bus, (uint8)(0x18u | (wdsc_scsi_bus.phase & 7u)));
+                    }
+                } else {
+                    wdsc_raise_irq(bus, 0x85u);
+                }
             } else if (cmd == WD_CMD_ABORT) {
+                if (bus == 0 && wdsc_scsi_bus.target >= 0)
+                    scsi_release(&wdsc_scsi_bus);
                 wdsc_raise_irq(bus, 0x16u);
+            } else {
+                sim_debug(0x01, &rz_dev, "WDSC bus=%u unhandled cmd=0x%02X\n", bus, cmd);
             }
         }
         if (r != WD_DATA && r != WD_SCSI_STATUS)
@@ -320,14 +464,15 @@ uint32 ip22_wdsc_dma_read(uint32 bus, uint32 off)
     if (bus >= WDSC_NUM_BUSES)
         return 0;
     w = &wdsc[bus];
-    switch (off & 0x1Cu) {
-    case 0x00u: return w->cbp;
-    case 0x04u: return w->nbdp;
-    case 0x08u: return w->bc;
-    case 0x0Cu: return w->ctrl;
-    case 0x18u: return w->dmacfg;
-    case 0x1Cu: return w->piocfg;
-    default:    return 0;
+    switch (off & 0x1FFCu) {
+    case 0x0000u: return w->cbp;
+    case 0x0004u: return w->nbdp;
+    case 0x1000u: return w->bc;
+    case 0x1004u: return w->ctrl;
+    case 0x100Cu:
+    case 0x1014u: return w->dmacfg;
+    case 0x1010u: return w->piocfg;
+    default:      return 0;
     }
 }
 
@@ -337,17 +482,30 @@ void ip22_wdsc_dma_write(uint32 bus, uint32 off, uint32 val)
     if (bus >= WDSC_NUM_BUSES)
         return;
     w = &wdsc[bus];
-    switch (off & 0x1Cu) {
-    case 0x00u: w->cbp = val; break;
-    case 0x04u: w->nbdp = val; break;
-    case 0x08u: w->bc = val; break;
-    case 0x0Cu:
+    if (wdsc_dbg_count < 50u) {
+        wdsc_dbg_count++;
+        sim_debug(0x01, &rz_dev, "WDSC DMA W bus=%u off=0x%04X val=0x%08X\n", bus, off & 0x1FFCu, val);
+    }
+    switch (off & 0x1FFCu) {
+    case 0x0000u: w->cbp = val; break;
+    case 0x0004u: w->nbdp = val; break;
+    case 0x1000u: w->bc = val; break;
+    case 0x1004u:
         w->ctrl = val;
-        if (val & HPC3_DMACTRL_IRQ)
+        if (val & HPC3_DMACTRL_FLUSH)
+            w->ctrl &= ~(HPC3_DMACTRL_ACTIVE | HPC3_DMACTRL_FLUSH | (1u << 7));
+        if (val & HPC3_DMACTRL_RESET) {
+            scsi_reset(&wdsc_scsi_bus);
+            w->ctrl &= ~(HPC3_DMACTRL_ACTIVE | (1u << 7));
+        }
+        if (val & HPC3_DMACTRL_IRQ) {
             wdsc_clear_irq(bus);
+            w->ctrl &= ~HPC3_DMACTRL_IRQ;
+        }
         break;
-    case 0x18u: w->dmacfg = val; break;
-    case 0x1Cu: w->piocfg = val; break;
+    case 0x100Cu:
+    case 0x1014u: w->dmacfg = val; break;
+    case 0x1010u: w->piocfg = val; break;
     default: break;
     }
 }
@@ -374,6 +532,8 @@ static t_stat rz_reset(DEVICE *dptr)
     uint32 i;
     (void)dptr;
     memset(wdsc, 0, sizeof(wdsc));
+    wdsc_dbg_count = 0;
+    wdsc_dma_dbg_count = 0;
     scsi_init(&wdsc_scsi_bus, WDSC_MAX_XFER);
     for (i = 0; i < 7; i++) {
         scsi_add_unit(&wdsc_scsi_bus, i, &rz_unit[i]);

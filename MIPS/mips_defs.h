@@ -239,6 +239,7 @@ typedef struct {
     uint32 count_sub;
     t_bool compare_armed;
     t_bool halted;
+    t_bool cpu_active;
     t_bool is_r3000;
     uint8 *ram_host_base;
     t_uint64 ram_phys_base;
@@ -275,6 +276,8 @@ void mips_phys_read_debug(t_uint64 pa, uint32 width, t_uint64 *val);
 void mips_phys_write_debug(t_uint64 pa, uint32 width, t_uint64 val);
 void mips_irq_set(uint32 cpu_id, uint32 ip_bit);
 void mips_irq_clr(uint32 cpu_id, uint32 ip_bit);
+void mips_smp_start_cpu(uint32 cpu_id, t_uint64 start_pc);
+void mips_smp_stop_cpu(uint32 cpu_id);
 
 /* MMU & FPU & Exception interfaces */
 t_bool mips_vtop(MIPS_CPU *c, t_uint64 va, uint32 access, t_uint64 *pa,

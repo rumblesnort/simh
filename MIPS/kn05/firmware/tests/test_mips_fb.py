@@ -244,21 +244,117 @@ def test_ultrix_pmag_ba():
     print("[PASS] ds5900 ULTRIX V4.5 PMAG-BA (fb0 at ibus0)")
 
 
+def test_ds5900_pmag_ba_gfx_console_reboot(tmp_img: str):
+    setup = (
+        f"SET FB ENABLE\nSET FB PMAG-BA\nSET FB HEADLESS\n"
+        f"LOAD -R {os.path.join(FW_DIR, 'kn05_rex.bin')}\n"
+        f"ATTACH -R RZ0 {tmp_img}\nGO\n"
+    )
+    _, out, proc, master, buf, wait_for = run_pty(
+        "ds5900", setup, ["setenv osconsole 0,3", "boot 3/rz0/netbsd"], b"Starting at 0x80030000", 15.0
+    )
+    try:
+        time.sleep(6.0)
+        mark = len(buf)
+        os.write(master, b"\x05")
+        if not wait_for(b"sim>", 5.0, mark):
+            raise AssertionError("[ds5900 gfx console reboot] Failed to break to sim> (boot 1)")
+        mark = len(buf)
+        os.write(master, b"E FB VRAM_WRITES\n")
+        if not wait_for(b"sim>", 5.0, mark):
+            raise AssertionError("[ds5900 gfx console reboot] Failed E FB VRAM_WRITES (boot 1)")
+        res1 = buf[mark:].decode("latin1", "replace")
+        m1 = re.search(r"VRAM_WRITES:\s*([0-9]+)", res1)
+        writes1 = int(m1.group(1)) if m1 else 0
+        if writes1 < 1000:
+            raise AssertionError(f"[ds5900 gfx console reboot] Boot 1 expected >1000 VRAM_WRITES, got {writes1}")
+
+        # Reset and reboot from framebuffer console
+        mark = len(buf)
+        os.write(master, b"RESET\nGO\n")
+        if not wait_for(b">> ", 10.0, mark):
+            raise AssertionError("[ds5900 gfx console reboot] Timed out waiting for >> after RESET")
+        mark = len(buf)
+        os.write(master, b"setenv osconsole 0,3\r")
+        time.sleep(0.15)
+        os.write(master, b"boot 3/rz0/netbsd\r")
+        if not wait_for(b"Starting at 0x80030000", 15.0, mark):
+            raise AssertionError("[ds5900 gfx console reboot] Boot 2 timed out")
+        time.sleep(6.0)
+        mark = len(buf)
+        os.write(master, b"\x05")
+        if not wait_for(b"sim>", 5.0, mark):
+            raise AssertionError("[ds5900 gfx console reboot] Failed to break to sim> (boot 2)")
+        mark = len(buf)
+        os.write(master, b"E FB VRAM_WRITES\nQUIT\n")
+        wait_for(b"Goodbye", 5.0, mark)
+        res2 = buf[mark:].decode("latin1", "replace")
+        m2 = re.search(r"VRAM_WRITES:\s*([0-9]+)", res2)
+        writes2 = int(m2.group(1)) if m2 else 0
+        if writes2 < 1000:
+            raise AssertionError(f"[ds5900 gfx console reboot] Boot 2 expected >1000 VRAM_WRITES, got {writes2}")
+        print(f"[PASS] ds5900 PMAG-BA graphics console reboot (boot1={writes1}, boot2={writes2} VRAM_WRITES)")
+    finally:
+        cleanup_pty(proc, master)
+
+
+def test_ultrix_pmag_ba_fb_reboot():
+    setup = (
+        f"SET FB ENABLE\nSET FB PMAG-BA\nSET FB HEADLESS\n"
+        f"LOAD -R {os.path.join(FW_DIR, 'kn05_rex.bin')}\n"
+        f"ATTACH -R RZ0 {ULTRIX_IMG}\nGO\n"
+    )
+    ok, out, proc, master, buf, wait_for = run_pty("ds5900", setup, ["boot 3/rz0/vmunix -s"], b"Enter your choice:", 25.0)
+    try:
+        if not ok:
+            raise AssertionError(f"[ds5900 ULTRIX PMAG-BA reboot] Boot 1 timed out:\n{out[-1200:]}")
+        if "fb0 at ibus0" not in out:
+            raise AssertionError(f"[ds5900 ULTRIX PMAG-BA reboot] Missing 'fb0 at ibus0' in boot 1")
+        mark = len(buf)
+        os.write(master, b"3\r")
+        if not wait_for(b"# ", 15.0, mark):
+            raise AssertionError("[ds5900 ULTRIX PMAG-BA reboot] Timed out waiting for # prompt")
+        mark = len(buf)
+        os.write(master, b"reboot\r")
+        if not wait_for(b">> ", 30.0, mark):
+            raise AssertionError("[ds5900 ULTRIX PMAG-BA reboot] Timed out waiting for >> after reboot")
+        mark = len(buf)
+        os.write(master, b"boot 3/rz0/vmunix -s\r")
+        if not wait_for(b"Enter your choice:", 25.0, mark):
+            raise AssertionError("[ds5900 ULTRIX PMAG-BA reboot] Boot 2 timed out")
+        out2 = buf[mark:].decode("latin1", "replace")
+        if "bad argv from prom" in out2:
+            raise AssertionError(f"[ds5900 ULTRIX PMAG-BA reboot] bad argv from prom on boot 2:\n{out2[-1200:]}")
+        if "fb0 at ibus0" not in out2:
+            raise AssertionError(f"[ds5900 ULTRIX PMAG-BA reboot] Missing 'fb0 at ibus0' on boot 2")
+        print("[PASS] ds5900 ULTRIX V4.5 PMAG-BA reboot from framebuffer")
+    finally:
+        cleanup_pty(proc, master)
+
+
 def main():
     install_watchdog(180.0, os.path.basename(__file__))
-    tmp_fd, tmp_img = tempfile.mkstemp(prefix="netbsd_fb_", suffix=".img")
-    os.close(tmp_fd)
-    try:
-        extract_miniroot(NETBSD_ISO, tmp_img)
-        test_ds5900_pmag_ba(tmp_img)
-        test_ds5900_pmag_ba_gfx_console(tmp_img)
-        test_ds5900_pmag_aa(tmp_img)
-        test_3max_pmag_ba(tmp_img)
+    if not os.path.exists(NETBSD_ISO):
+        print(f"[SKIP] {NETBSD_ISO} not found")
+    else:
+        tmp_fd, tmp_img = tempfile.mkstemp(prefix="netbsd_fb_", suffix=".img")
+        os.close(tmp_fd)
+        try:
+            extract_miniroot(NETBSD_ISO, tmp_img)
+            test_ds5900_pmag_ba(tmp_img)
+            test_ds5900_pmag_ba_gfx_console(tmp_img)
+            test_ds5900_pmag_ba_gfx_console_reboot(tmp_img)
+            test_ds5900_pmag_aa(tmp_img)
+            test_3max_pmag_ba(tmp_img)
+        finally:
+            if os.path.exists(tmp_img):
+                os.unlink(tmp_img)
+    if not os.path.exists(ULTRIX_IMG):
+        print(f"[SKIP] {ULTRIX_IMG} not found")
+    else:
         test_ultrix_pmag_ba()
-        print("All MIPS framebuffer & LK201/VSXXX-AA tests PASSED!")
-    finally:
-        if os.path.exists(tmp_img):
-            os.unlink(tmp_img)
+        test_ultrix_pmag_ba_fb_reboot()
+    print("All MIPS framebuffer & LK201/VSXXX-AA tests PASSED!")
 
 
 if __name__ == "__main__":

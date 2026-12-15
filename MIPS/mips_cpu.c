@@ -114,14 +114,29 @@ REG cpu_reg[] = {
     { HRDATAD(ERROREPC, mips_cpu[0].cp0[CP0_ERROREPC], 64, "CP0 ErrorEPC") },
     { HRDATAD(FCSR,     mips_cpu[0].fcsr,          32, "FPU Control/Status") },
     { DRDATAD(NCPUS,    mips_ncpus,                32, "Number of CPUs") },
+    { DRDATAD(CURCPU,   mips_cur_cpu,              32, "Current active CPU") },
+    { HRDATAD(CPU1_PC,  mips_cpu[1].pc,            64, "CPU1 Program Counter") },
+    { HRDATAD(CPU2_PC,  mips_cpu[2].pc,            64, "CPU2 Program Counter") },
+    { HRDATAD(CPU3_PC,  mips_cpu[3].pc,            64, "CPU3 Program Counter") },
+    { FLDATAD(CPU1_ACT, mips_cpu[1].cpu_active,    0,  "CPU1 Active") },
+    { FLDATAD(CPU2_ACT, mips_cpu[2].cpu_active,    0,  "CPU2 Active") },
+    { FLDATAD(CPU3_ACT, mips_cpu[3].cpu_active,    0,  "CPU3 Active") },
     { NULL }
 };
+
+#if defined(MIPS_MACH_ISIS)
+extern void kn5800_sync_cca(void);
+#endif
 
 static t_stat cpu_set_ncpus(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
 {
     (void)uptr; (void)cptr; (void)desc;
-    if (val >= 1 && val <= MIPS_MAX_CPUS)
+    if (val >= 1 && val <= MIPS_MAX_CPUS) {
         mips_ncpus = (uint32)val;
+#if defined(MIPS_MACH_ISIS)
+        kn5800_sync_cca();
+#endif
+    }
     return SCPE_OK;
 }
 
@@ -256,6 +271,51 @@ void mips_irq_clr(uint32 cpu_id, uint32 ip_bit)
     if (cpu_id < MIPS_MAX_CPUS) {
         mips_cpu[cpu_id].hw_irq &= ~ip_bit;
         mips_cpu[cpu_id].cp0[CP0_CAUSE] &= ~(ip_bit & CAUSE_IP_MASK);
+    }
+}
+
+void mips_smp_start_cpu(uint32 cpu_id, t_uint64 start_pc)
+{
+    MIPS_CPU *c;
+    uint8 *ram_base;
+    t_uint64 ram_phys;
+    t_addr ram_sz;
+    t_bool is_r3k;
+    t_uint64 prid, cfg;
+    uint32 fir;
+
+    if (cpu_id == 0 || cpu_id >= mips_ncpus || cpu_id >= MIPS_MAX_CPUS)
+        return;
+
+    c = &mips_cpu[cpu_id];
+    ram_base = c->ram_host_base;
+    ram_phys = c->ram_phys_base;
+    ram_sz = c->ram_size_bytes;
+    is_r3k = c->is_r3000;
+    prid = c->cp0[CP0_PRID];
+    cfg = c->cp0[CP0_CONFIG];
+    fir = c->fir;
+
+    memset(c, 0, sizeof(*c));
+    c->ram_host_base = ram_base;
+    c->ram_phys_base = ram_phys;
+    c->ram_size_bytes = ram_sz;
+    c->is_r3000 = is_r3k;
+    c->pc = start_pc;
+    c->cp0[CP0_STATUS] = 0;
+    c->cp0[CP0_PRID] = prid;
+    c->cp0[CP0_CONFIG] = cfg;
+    c->cp0[CP0_RANDOM] = is_r3k ? (63ULL << 8) : (MIPS_R4400_TLB_ENTRIES - 1);
+    c->fir = fir;
+    c->cpu_active = TRUE;
+    mips_tlb_reset(c);
+}
+
+void mips_smp_stop_cpu(uint32 cpu_id)
+{
+    if (cpu_id < MIPS_MAX_CPUS) {
+        mips_cpu[cpu_id].cpu_active = FALSE;
+        mips_cpu[cpu_id].halted = FALSE;
     }
 }
 
@@ -669,10 +729,22 @@ static t_bool mem_write_v(MIPS_CPU *c, t_uint64 va, uint32 width, t_uint64 val)
     return TRUE;
 }
 
+static uint32 smp_next_active_cpu(uint32 cur)
+{
+    uint32 k;
+    for (k = 1; k <= mips_ncpus && k <= MIPS_MAX_CPUS; k++) {
+        uint32 nxt = (cur + k) % mips_ncpus;
+        if (nxt < MIPS_MAX_CPUS && mips_cpu[nxt].cpu_active)
+            return nxt;
+    }
+    return 0;
+}
+
 t_stat sim_instr(void)
 {
     t_stat reason;
     MIPS_CPU *c = CPU;
+    uint32 smp_slice = 0;
 
     if (c->ram_host_base == NULL) {
         t_addr sz = 0;
@@ -687,9 +759,23 @@ t_stat sim_instr(void)
             if ((reason = sim_process_event()) != SCPE_OK)
                 return reason;
         }
+        if (mips_ncpus > 1u) {
+            c = &mips_cpu[mips_cur_cpu];
+            if (!c->cpu_active) {
+                mips_cur_cpu = smp_next_active_cpu(mips_cur_cpu);
+                c = &mips_cpu[mips_cur_cpu];
+                smp_slice = 0;
+            }
+        }
         if (c->halted) {
             c->halted = FALSE;
-            return STOP_HALT;
+            if (mips_cur_cpu == 0)
+                return STOP_HALT;
+            c->cpu_active = FALSE;
+            mips_cur_cpu = smp_next_active_cpu(mips_cur_cpu);
+            c = &mips_cpu[mips_cur_cpu];
+            smp_slice = 0;
+            continue;
         }
 
         /* Tick CP0 Random & Count */
@@ -739,7 +825,7 @@ t_stat sim_instr(void)
         }
 
 #if MIPS_HAS_ARM64_JIT
-        if (!sim_brk_summ && !c->in_delay_slot && sim_interval >= (int32)MIPS_JIT_MAX_INSNS &&
+        if (mips_ncpus == 1u && !sim_brk_summ && !c->in_delay_slot && sim_interval >= (int32)MIPS_JIT_MAX_INSNS &&
             !(c->is_r3000 && (c->cp0[CP0_STATUS] & ST_R3K_ISC)) &&
             !(!c->is_r3000 && (c->cp0[CP0_STATUS] & ST_ERL)) &&
             !(c->compare_armed && !c->is_r3000 &&
@@ -1632,6 +1718,11 @@ fetch_done:;
         }
 
         sim_interval--;
+        if (mips_ncpus > 1u && !c->in_delay_slot && ++smp_slice >= 64u) {
+            smp_slice = 0;
+            mips_cur_cpu = smp_next_active_cpu(mips_cur_cpu);
+            c = &mips_cpu[mips_cur_cpu];
+        }
         if (sim_step != 0 && --sim_step == 0)
             return SCPE_STEP;
     }
@@ -1676,8 +1767,10 @@ static t_stat cpu_reset(DEVICE *dptr)
         ip22_cpu_config_init(c);
 #endif
         c->ifetch_page.valid = FALSE;
+        c->cpu_active = (i == 0);
         mips_tlb_reset(c);
     }
+    mips_cur_cpu = 0;
     {
         t_addr sz = 0;
         uint8 *ram = mips_ram_ptr(&sz);

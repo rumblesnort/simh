@@ -120,6 +120,8 @@ DEVICE *sim_devices[] = {
 extern DEVICE kn5800_dev;
 extern DEVICE ssc_dev;
 extern DEVICE rq_dev;
+extern DEVICE tq_dev;
+extern DEVICE xna_dev;
 
 DEVICE *sim_devices[] = {
     &cpu_dev,
@@ -128,6 +130,8 @@ DEVICE *sim_devices[] = {
     &kn5800_dev,
     &ssc_dev,
     &rq_dev,
+    &tq_dev,
+    &xna_dev,
     &cr_dev,
     &lp_dev,
     NULL
@@ -155,6 +159,7 @@ extern DEVICE ip22_dev;
 extern DEVICE scc0_dev;
 extern DEVICE rz_dev;
 extern DEVICE sq_dev;
+extern DEVICE ng1_dev;
 
 DEVICE *sim_devices[] = {
     &cpu_dev,
@@ -164,6 +169,7 @@ DEVICE *sim_devices[] = {
     &scc0_dev,
     &rz_dev,
     &sq_dev,
+    &ng1_dev,
     &cr_dev,
     &lp_dev,
     NULL

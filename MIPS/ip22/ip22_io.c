@@ -33,6 +33,8 @@
      [SGI-MC]     Silicon Graphics, Inc., MC / IMC Specification (0x1FA00000)
      [SGI-HPC3]   Silicon Graphics, Inc., HPC3 Specification (0x1FB80000)
      [SGI-ARCS]   Silicon Graphics, Inc., ARCS Firmware Specification
+     [SGI-EFS]    SGI Extent File System (EFS) On-Disk Format (superblock
+                  magic 0x072959, 128B dinode, 8B extents, 0xBEEF dir blocks)
      [DS1286]     Dallas Semiconductor DS1286 Watchdog Timekeeper Data Sheet
      [Z8530]      Zilog Z8530 / Z85C30 SCC Technical Manual
      [NETBSD-SGI] NetBSD 11.1/sgimips (ip22.c, imcreg.h, hpcreg.h, int2reg.h,
@@ -57,31 +59,31 @@ extern DEVICE rz_dev;
 const IP22_MODEL ip22_models[IP22_MOD_MAX] = {
     { "INDY-R4400", "SGI Indy R4400SC 200MHz (IP24 Guinness)", "SGI-IP22",
       MIPS_PRID_R4400, MIPS_FIR_R4400, 0x0004E463u, 200, 1024, 256,
-      FALSE, FALSE, FALSE, 0x25u, 0x05u },
+      FALSE, FALSE, FALSE, 0x24u, 0x03u },
     { "INDY-R4600", "SGI Indy R4600SC 133MHz (IP24 Guinness)", "SGI-IP22",
       MIPS_PRID_R4600, MIPS_FIR_R4600, 0x0004E463u, 133, 512, 256,
-      FALSE, FALSE, FALSE, 0x25u, 0x05u },
+      FALSE, FALSE, FALSE, 0x24u, 0x03u },
     { "INDY-R5000", "SGI Indy R5000SC 180MHz (IP24 Guinness)", "SGI-IP22",
       MIPS_PRID_R5000, MIPS_FIR_R5000, 0x0004E463u, 180, 512, 256,
-      FALSE, FALSE, FALSE, 0x25u, 0x05u },
+      FALSE, FALSE, FALSE, 0x24u, 0x03u },
     { "INDY-R4000", "SGI Indy R4000SC 100MHz (IP24 Guinness)", "SGI-IP22",
       MIPS_PRID_R4000, MIPS_FIR_R4400, 0x0004E463u, 100, 1024, 256,
-      FALSE, FALSE, FALSE, 0x25u, 0x05u },
+      FALSE, FALSE, FALSE, 0x24u, 0x03u },
     { "INDIGO2-R4400", "SGI Indigo2 R4400SC 250MHz (IP22 Fullhouse)", "SGI-IP22",
       MIPS_PRID_R4400, MIPS_FIR_R4400, 0x0004E463u, 250, 2048, 512,
-      TRUE, FALSE, TRUE, 0x15u, 0x15u },
+      TRUE, FALSE, TRUE, 0x15u, 0x13u },
     { "INDIGO2-R4000", "SGI Indigo2 R4000SC 100MHz (IP22 Fullhouse)", "SGI-IP22",
       MIPS_PRID_R4000, MIPS_FIR_R4400, 0x0004E463u, 100, 1024, 512,
-      TRUE, FALSE, TRUE, 0x15u, 0x15u },
+      TRUE, FALSE, TRUE, 0x15u, 0x13u },
     { "CHALLENGES-R4400", "SGI Challenge S R4400SC 200MHz (IP24 Server)", "SGI-IP22",
       MIPS_PRID_R4400, MIPS_FIR_R4400, 0x0004E463u, 200, 1024, 256,
-      FALSE, TRUE, TRUE, 0x25u, 0x05u },
+      FALSE, TRUE, TRUE, 0x24u, 0x03u },
     { "CHALLENGES-R4600", "SGI Challenge S R4600SC 133MHz (IP24 Server)", "SGI-IP22",
       MIPS_PRID_R4600, MIPS_FIR_R4600, 0x0004E463u, 133, 512, 256,
-      FALSE, TRUE, TRUE, 0x25u, 0x05u },
+      FALSE, TRUE, TRUE, 0x24u, 0x03u },
     { "CHALLENGES-R5000", "SGI Challenge S R5000SC 180MHz (IP24 Server)", "SGI-IP22",
       MIPS_PRID_R5000, MIPS_FIR_R5000, 0x0004E463u, 180, 512, 256,
-      FALSE, TRUE, TRUE, 0x25u, 0x05u }
+      FALSE, TRUE, TRUE, 0x24u, 0x03u }
 };
 
 uint32 ip22_model_idx = IP22_MOD_INDY_R4400;
@@ -143,15 +145,40 @@ static uint16 pit_latch[3];
 static uint8 pit_latched[3];
 static uint8 pit_rw[3];
 static uint8 pit_msb[3];
+static uint8 pit_mode[3];
+static uint8 pit_armed[3];
 
 static uint8 ioc_write_reg = 0xFFu;
 static uint8 ds1286_nvram[64];
+static uint32 hpc3_pbus_cfg[2048];
+static uint32 io_seen_pa[256];
+static uint8  io_seen_wr[256];
+static uint32 io_seen_cnt = 0;
+
+static void ip22_io_log_once(t_uint64 pa, t_bool is_write, const char *tag, uint32 width, uint32 val)
+{
+    uint32 i;
+    uint32 p32 = (uint32)pa;
+    uint8 wflag = is_write ? 1u : 0u;
+    for (i = 0; i < io_seen_cnt; i++) {
+        if (io_seen_pa[i] == p32 && io_seen_wr[i] == wflag)
+            return;
+    }
+    if (io_seen_cnt < 256u) {
+        io_seen_pa[io_seen_cnt] = p32;
+        io_seen_wr[io_seen_cnt] = wflag;
+        io_seen_cnt++;
+        sim_debug(0x08, &ip22_dev, "%s %c pa=0x%08X w=%u val=0x%08X\n",
+                  tag, is_write ? 'W' : 'R', p32, width, val);
+    }
+}
 
 static t_stat rom_reset(DEVICE *dptr);
 static t_stat ip22_reset(DEVICE *dptr);
+static t_stat ip22_pit_svc(UNIT *uptr);
 
 static UNIT rom_unit = { UDATA(NULL, UNIT_FIX, IP22_ROM_SIZE) };
-static UNIT ip22_unit = { UDATA(NULL, UNIT_IDLE, 0) };
+static UNIT ip22_unit = { UDATA(&ip22_pit_svc, UNIT_IDLE, 0) };
 
 static const char *rom_description(DEVICE *dptr)
 {
@@ -173,11 +200,19 @@ DEVICE rom_dev = {
     NULL, NULL, NULL, NULL, NULL, &rom_description
 };
 
+static DEBTAB ip22_deb[] = {
+    { "ARCS", 0x01, "ARCS firmware vector calls" },
+    { "IMC",  0x02, "IMC accesses" },
+    { "INT",  0x04, "INT2/INT3 interrupts" },
+    { "IO",   0x08, "Other I/O accesses" },
+    { NULL, 0 }
+};
+
 DEVICE ip22_dev = {
     "IP22", &ip22_unit, NULL, NULL,
     1, 16, 16, 4, 16, 32,
     NULL, NULL, &ip22_reset,
-    NULL, NULL, NULL, NULL, 0, 0, NULL,
+    NULL, NULL, NULL, NULL, DEV_DEBUG, 0, ip22_deb,
     NULL, NULL, NULL, NULL, NULL, &ip22_description
 };
 
@@ -234,6 +269,16 @@ uint8 *mips_ram_ptr(t_addr *ram_size)
 
 static void ip22_update_irqs(void)
 {
+    if ((int_map_stat & int_map_mask0) != 0)
+        int_local0_stat |= INT2_L0_MAP0;
+    else
+        int_local0_stat &= ~INT2_L0_MAP0;
+
+    if ((int_map_stat & int_map_mask1) != 0)
+        int_local1_stat |= (1u << 3);
+    else
+        int_local1_stat &= ~(1u << 3);
+
     if ((int_local0_stat & int_local0_mask) != 0)
         mips_irq_set(0, CAUSE_IP2);
     else
@@ -243,9 +288,22 @@ static void ip22_update_irqs(void)
         mips_irq_set(0, CAUSE_IP3);
     else
         mips_irq_clr(0, CAUSE_IP3);
+}
 
-    if ((int_map_stat & (int_map_mask0 | int_map_mask1)) != 0)
-        mips_irq_set(0, CAUSE_IP2);
+static t_stat ip22_pit_svc(UNIT *uptr)
+{
+    if (pit_armed[0]) {
+        mips_irq_set(0, CAUSE_IP4);
+        if (pit_mode[0] != 2u && pit_mode[0] != 3u)
+            pit_armed[0] = 0u;
+    }
+    if (pit_armed[1]) {
+        mips_irq_set(0, CAUSE_IP5);
+        if (pit_mode[1] != 2u && pit_mode[1] != 3u)
+            pit_armed[1] = 0u;
+    }
+    sim_activate_after(uptr, 10000);
+    return SCPE_OK;
 }
 
 void ip22_int_set_local0(uint8 bit)
@@ -295,34 +353,45 @@ t_bool ioasic_scc1_rx_dma_put(uint8 ch)
    ====================================================================== */
 
 #define ARCS_SPB_VA         0x88001000u
+#define ARCS_RB_VA          0x88001700u
+#define ARCS_DB_VA          0x88001780u
 #define ARCS_FVT_VA         0x88001800u
 #define ARCS_PVT_VA         0x88001900u
 #define ARCS_SYSID_VA       0x88001980u
 #define ARCS_MEMDESC_VA     0x880019A0u
 #define ARCS_COMP_VA        0x88001A00u
 #define ARCS_STRINGS_VA     0x88001D00u
-#define ARCS_SCRATCH_VA     0x88001E00u
-#define ARCS_ARGV_VA        0x88001F00u
+#define ARCS_SCRATCH_VA     0x88002000u
+#define ARCS_ARGV_VA        0x88002800u
 #define ARCS_TRAMP_BASE     0xBFC01000u
+
+#define ARCS_ESUCCESS       0u
+#define ARCS_EAGAIN         3u
+#define ARCS_EBADF          4u
+#define ARCS_EINVAL         7u
+#define ARCS_EIO            8u
+#define ARCS_ENOENT         14u
 
 typedef struct {
     char name[32];
     char val[128];
 } ARCS_ENV;
 
-static ARCS_ENV arcs_env[16];
+static ARCS_ENV arcs_env[32];
 static uint32 arcs_env_count = 0;
 
 typedef struct {
     t_bool open;
     uint32 unit;
     uint32 lbn_start;
-    uint32 size;
-    uint32 pos;
+    t_uint64 size;
+    t_uint64 pos;
+    uint8 *mem_buf;
 } ARCS_FD;
 
 static ARCS_FD arcs_fds[16];
 static uint32 arcs_boot_entry = 0;
+static uint32 arcs_retry_flag = 0;
 
 static void arcs_setenv_c(const char *k, const char *v)
 {
@@ -334,7 +403,7 @@ static void arcs_setenv_c(const char *k, const char *v)
             return;
         }
     }
-    if (arcs_env_count < 16) {
+    if (arcs_env_count < 32) {
         strncpy(arcs_env[arcs_env_count].name, k, 31);
         strncpy(arcs_env[arcs_env_count].val, v, 127);
         arcs_env_count++;
@@ -358,6 +427,10 @@ static void arcs_init_state(void)
     uint32 str_off = ARCS_STRINGS_VA - 0x88000000u;
 
     ensure_ram();
+    for (i = 0; i < 16u; i++) {
+        free(arcs_fds[i].mem_buf);
+        arcs_fds[i].mem_buf = NULL;
+    }
     memset(arcs_fds, 0, sizeof(arcs_fds));
     arcs_fds[0].open = TRUE; /* stdin */
     arcs_fds[1].open = TRUE; /* stdout */
@@ -369,6 +442,11 @@ static void arcs_init_state(void)
     arcs_setenv_c("OSLoadFilename", "/netbsd");
     arcs_setenv_c("ConsoleIn", "serial(0)");
     arcs_setenv_c("ConsoleOut", "serial(0)");
+    arcs_setenv_c("console", "d");
+    arcs_setenv_c("dbaud", "9600");
+    arcs_setenv_c("rbaud", "19200");
+    arcs_setenv_c("AutoLoad", "No");
+    arcs_setenv_c("netaddr", "10.0.2.15");
     arcs_setenv_c("nogfxkbd", "1");
     arcs_setenv_c("eaddr", "08:00:69:12:34:56");
 
@@ -380,15 +458,30 @@ static void arcs_init_state(void)
         ram_be_store32(spb + 0x04u, 0x00000038u); /* Length */
         be_store(ip22_ram, spb + 0x08u, 2, 1u);   /* Version */
         be_store(ip22_ram, spb + 0x0Au, 2, 10u);  /* Revision */
+        ram_be_store32(spb + 0x0Cu, ARCS_RB_VA);  /* RestartBlock */
+        ram_be_store32(spb + 0x10u, ARCS_DB_VA);  /* DebugBlock */
         ram_be_store32(spb + 0x1Cu, 37u * 4u);    /* FirmwareVectorLength */
         ram_be_store32(spb + 0x20u, ARCS_FVT_VA); /* FirmwareVector */
-        ram_be_store32(spb + 0x24u, 16u * 4u);    /* PrivateVectorLength */
+        ram_be_store32(spb + 0x24u, 32u * 4u);    /* PrivateVectorLength */
         ram_be_store32(spb + 0x28u, ARCS_PVT_VA); /* PrivateVector */
+
+        {
+            uint32 rb = ARCS_RB_VA - 0x88000000u;
+            memset(ip22_ram + rb, 0, 0x100u);
+            ram_be_store32(rb + 0x00u, 0x42545352u); /* Signature "RSTB" */
+            ram_be_store32(rb + 0x04u, 0x00000034u); /* Length */
+            be_store(ip22_ram, rb + 0x08u, 2, 1u);   /* Version */
+            be_store(ip22_ram, rb + 0x0Au, 2, 10u);  /* Revision */
+        }
     }
 
     /* Populate 37-entry FirmwareVector table */
     for (i = 0; i < 40u; i++)
         ram_be_store32((ARCS_FVT_VA - 0x88000000u) + i * 4u, ARCS_TRAMP_BASE + i * 16u);
+
+    /* Populate 32-entry PrivateVector table */
+    for (i = 0; i < 32u; i++)
+        ram_be_store32((ARCS_PVT_VA - 0x88000000u) + i * 4u, ARCS_TRAMP_BASE + (40u + i) * 16u);
 
     /* Populate SystemId at ARCS_SYSID_VA */
     {
@@ -413,6 +506,15 @@ static void arcs_init_state(void)
         /* CPU: ProcessorClass = 1, CentralProcessor = 1 */
         ram_be_store32(cpu + 0x00u, 1u);
         ram_be_store32(cpu + 0x04u, 1u);
+        {
+            const char *cpu_id = "MIPS-R4400";
+            size_t clen = strlen(cpu_id) + 1u;
+            uint32 coff = str_off + (uint32)slen;
+            memcpy(ip22_ram + coff, cpu_id, clen);
+            ram_be_store32(cpu + 0x1Cu, (uint32)clen);
+            ram_be_store32(cpu + 0x20u, ARCS_STRINGS_VA + (uint32)slen);
+            slen += clen;
+        }
         /* ICache: CacheClass = 2, PrimaryICache = 3, Key = 0x00020504 (16KB, 32B line) */
         ram_be_store32(ic + 0x00u, 2u);
         ram_be_store32(ic + 0x04u, 3u);
@@ -425,6 +527,22 @@ static void arcs_init_state(void)
         ram_be_store32(sc + 0x00u, 2u);
         ram_be_store32(sc + 0x04u, 5u);
         ram_be_store32(sc + 0x10u, 0x0002050Au);
+        if (!(ng1_dev.flags & DEV_DIS)) {
+            uint32 ng1c = sys + 0x140u;
+            uint32 monc = sys + 0x180u;
+            const char *ng1_id = "SGI-NG1";
+            size_t nlen = strlen(ng1_id) + 1u;
+            memcpy(ip22_ram + str_off + (uint32)slen, ng1_id, nlen);
+            ram_be_store32(ng1c + 0x00u, 4u);  /* ControllerClass */
+            ram_be_store32(ng1c + 0x04u, 19u); /* DisplayController */
+            ram_be_store32(ng1c + 0x08u, 0x06u); /* Output | ConsoleOut */
+            ram_be_store32(ng1c + 0x0Cu, 1u);
+            ram_be_store32(ng1c + 0x1Cu, (uint32)nlen);
+            ram_be_store32(ng1c + 0x20u, ARCS_STRINGS_VA + (uint32)slen);
+            ram_be_store32(monc + 0x00u, 5u);  /* PeripheralClass */
+            ram_be_store32(monc + 0x04u, 29u); /* MonitorPeripheral */
+            ram_be_store32(monc + 0x08u, 0x06u);
+        }
     }
 
     /* Populate SGI ARCS MemoryDescriptors (7=FirmwarePermanent, 3=FreeMemory) */
@@ -432,21 +550,41 @@ static void arcs_init_state(void)
         uint32 md = ARCS_MEMDESC_VA - 0x88000000u;
         ram_be_store32(md + 0x00u, 7u); /* FirmwarePermanent */
         ram_be_store32(md + 0x04u, 0x08000u);
-        ram_be_store32(md + 0x08u, 0x00002u); /* 8 KB */
+        ram_be_store32(md + 0x08u, 0x00004u); /* 16 KB */
 
         ram_be_store32(md + 0x10u, 3u); /* FreeMemory */
-        ram_be_store32(md + 0x14u, 0x08002u);
-        ram_be_store32(md + 0x18u, (uint32)((ip22_ram_size >> 12) - 2u));
+        ram_be_store32(md + 0x14u, 0x08004u);
+        ram_be_store32(md + 0x18u, (uint32)((ip22_ram_size >> 12) - 4u));
     }
+}
+
+static t_bool arcs_va_to_pa(uint32 va, uint32 *pa_out)
+{
+    if (va >= 0x80000000u && va < 0xC0000000u) {
+        *pa_out = va & 0x1FFFFFFFu;
+        return TRUE;
+    }
+    {
+        t_uint64 pa64 = 0;
+        uint32 exc = 0;
+        t_bool refill = FALSE, xtlb = FALSE;
+        if (mips_vtop(&mips_cpu[0], SEXT32(va), ACC_LOAD, &pa64, &exc, &refill, &xtlb)) {
+            *pa_out = (uint32)pa64;
+            return TRUE;
+        }
+    }
+    *pa_out = va & 0x1FFFFFFFu;
+    return FALSE;
 }
 
 static uint32 arcs_read_guest_str(uint32 va, char *out, uint32 max_len)
 {
-    uint32 pa = va & 0x1FFFFFFFu;
+    uint32 pa = 0;
     uint32 i;
     for (i = 0; i + 1 < max_len; i++) {
         t_uint64 v = 0;
-        mips_phys_read_debug(pa + i, 1, &v);
+        arcs_va_to_pa(va + i, &pa);
+        mips_phys_read_debug(pa, 1, &v);
         out[i] = (char)(v & 0xFFu);
         if (out[i] == '\0')
             return i;
@@ -455,15 +593,16 @@ static uint32 arcs_read_guest_str(uint32 va, char *out, uint32 max_len)
     return max_len - 1;
 }
 
-static t_bool arcs_read_unit_bytes(UNIT *u, uint32 byte_off, uint8 *dst, uint32 len)
+static t_bool arcs_read_unit_bytes(UNIT *u, t_uint64 byte_off, uint8 *dst, uint32 len)
 {
     uint32 done = 0;
     if (u == NULL || !(u->flags & UNIT_ATT))
         return FALSE;
     while (done < len) {
         uint8 sec[512];
-        uint32 lbn = (byte_off + done) / 512u;
-        uint32 in_sec = (byte_off + done) % 512u;
+        t_uint64 cur = byte_off + (t_uint64)done;
+        uint32 lbn = (uint32)(cur / 512u);
+        uint32 in_sec = (uint32)(cur % 512u);
         uint32 chunk = 512u - in_sec;
         t_seccnt sects = 0;
         if (chunk > len - done)
@@ -517,6 +656,529 @@ static t_bool arcs_open_vh_file(uint32 unit_id, const char *fname, uint32 *fd_ou
     return FALSE;
 }
 
+typedef struct {
+    uint32 bn;
+    uint32 len;
+    uint32 ex_offset;
+} EFS_EXTENT;
+
+static t_bool efs_read_inode(UNIT *u, uint32 part_lbn, uint32 fs_firstcg,
+                             uint32 fs_cgfsize, uint32 fs_cgisize, uint32 ino,
+                             uint16 *mode_out, uint32 *size_out,
+                             int16 *numextents_out, EFS_EXTENT exts[12])
+{
+    uint8 d[128];
+    uint32 inopcg = fs_cgisize * 4u;
+    uint32 cg, idx, blk, off, i;
+    if (inopcg == 0)
+        return FALSE;
+    cg = ino / inopcg;
+    idx = ino % inopcg;
+    blk = part_lbn + fs_firstcg + cg * fs_cgfsize + (idx / 4u);
+    off = (idx % 4u) * 128u;
+    if (!arcs_read_unit_bytes(u, (t_uint64)blk * 512ULL + (t_uint64)off, d, 128u))
+        return FALSE;
+    *mode_out = (uint16)be_load(d, 0, 2);
+    *size_out = (uint32)be_load(d, 8, 4);
+    *numextents_out = (int16)be_load(d, 28, 2);
+    for (i = 0; i < 12u; i++) {
+        t_uint64 raw = be_load(d, 32u + i * 8u, 8);
+        exts[i].bn = (uint32)((raw >> 32) & 0xFFFFFFu);
+        exts[i].len = (uint32)((raw >> 24) & 0xFFu);
+        exts[i].ex_offset = (uint32)(raw & 0xFFFFFFu);
+    }
+    return TRUE;
+}
+
+static t_bool efs_read_inode_data(UNIT *u, uint32 part_lbn, uint32 size,
+                                  int16 numextents, const EFS_EXTENT exts[12],
+                                  uint8 **buf_out)
+{
+    uint8 *out;
+    uint32 done = 0;
+    int32 i;
+
+    if (size == 0) {
+        *buf_out = (uint8 *)malloc(1);
+        return (*buf_out != NULL);
+    }
+    out = (uint8 *)malloc(size);
+    if (out == NULL)
+        return FALSE;
+
+    if (numextents <= 12) {
+        for (i = 0; i < numextents && done < size; i++) {
+            uint32 bytes = exts[i].len * 512u;
+            if (bytes > size - done)
+                bytes = size - done;
+            if (bytes > 0 && !arcs_read_unit_bytes(u, ((t_uint64)part_lbn + exts[i].bn) * 512ULL, out + done, bytes)) {
+                free(out);
+                return FALSE;
+            }
+            done += bytes;
+        }
+    } else {
+        uint32 numindirs = exts[0].ex_offset;
+        uint32 k;
+        if (numindirs == 0 || numindirs > 12u)
+            numindirs = 1u;
+        for (k = 0; k < numindirs && done < size; k++) {
+            uint32 ibytes = exts[k].len * 512u;
+            uint8 *ibuf = (uint8 *)malloc(ibytes);
+            uint32 j;
+            if (ibuf == NULL) {
+                free(out);
+                return FALSE;
+            }
+            if (!arcs_read_unit_bytes(u, ((t_uint64)part_lbn + exts[k].bn) * 512ULL, ibuf, ibytes)) {
+                free(ibuf);
+                free(out);
+                return FALSE;
+            }
+            for (j = 0; j + 8u <= ibytes && done < size; j += 8u) {
+                t_uint64 raw = be_load(ibuf, j, 8);
+                uint32 bn = (uint32)((raw >> 32) & 0xFFFFFFu);
+                uint32 len = (uint32)((raw >> 24) & 0xFFu);
+                uint32 bytes = len * 512u;
+                if (len == 0)
+                    continue;
+                if (bytes > size - done)
+                    bytes = size - done;
+                if (!arcs_read_unit_bytes(u, ((t_uint64)part_lbn + bn) * 512ULL, out + done, bytes)) {
+                    free(ibuf);
+                    free(out);
+                    return FALSE;
+                }
+                done += bytes;
+            }
+            free(ibuf);
+        }
+    }
+    *buf_out = out;
+    return TRUE;
+}
+
+static t_bool arcs_read_efs_file(uint32 unit_id, uint32 part_num, const char *path,
+                                 uint8 **buf_out, uint32 *size_out)
+{
+    UNIT *u = rz_dev.units + unit_id;
+    uint8 vh[512], sb[512];
+    uint32 magic, part_lbn, part_nblks, fs_magic;
+    uint32 fs_firstcg, fs_cgfsize, fs_cgisize;
+    uint32 cur_ino = 2u;
+    const char *p = path;
+
+    if (unit_id >= 7u || !(u->flags & UNIT_ATT) || part_num >= 16u || path == NULL)
+        return FALSE;
+    if (!arcs_read_unit_bytes(u, 0, vh, 512u))
+        return FALSE;
+    if ((uint32)be_load(vh, 0, 4) != 0x0BE5A941u)
+        return FALSE;
+    part_nblks = (uint32)be_load(vh, 312u + part_num * 12u, 4);
+    part_lbn = (uint32)be_load(vh, 312u + part_num * 12u + 4u, 4);
+    if (part_nblks == 0)
+        return FALSE;
+
+    if (!arcs_read_unit_bytes(u, ((t_uint64)part_lbn + 1ULL) * 512ULL, sb, 512u))
+        return FALSE;
+    fs_magic = (uint32)be_load(sb, 28, 4);
+    if (fs_magic != 0x00072959u && fs_magic != 0x0007295Au)
+        return FALSE;
+    fs_firstcg = (uint32)be_load(sb, 4, 4);
+    fs_cgfsize = (uint32)be_load(sb, 8, 4);
+    fs_cgisize = (uint32)be_load(sb, 12, 2);
+    (void)magic;
+
+    while (*p == '/')
+        p++;
+    while (*p != '\0') {
+        char comp[64];
+        size_t clen = 0;
+        uint16 mode = 0;
+        uint32 dsz = 0;
+        int16 nexts = 0;
+        EFS_EXTENT exts[12];
+        uint8 *dir_buf = NULL;
+        uint32 pos;
+        t_bool found = FALSE;
+
+        while (*p != '\0' && *p != '/') {
+            if (clen + 1u < sizeof(comp))
+                comp[clen++] = *p;
+            p++;
+        }
+        comp[clen] = '\0';
+        while (*p == '/')
+            p++;
+        if (clen == 0)
+            continue;
+
+        if (!efs_read_inode(u, part_lbn, fs_firstcg, fs_cgfsize, fs_cgisize,
+                            cur_ino, &mode, &dsz, &nexts, exts))
+            return FALSE;
+        if ((mode & 0xF000u) != 0x4000u)
+            return FALSE;
+        if (!efs_read_inode_data(u, part_lbn, dsz, nexts, exts, &dir_buf))
+            return FALSE;
+
+        for (pos = 0; pos + 512u <= dsz && !found; pos += 512u) {
+            const uint8 *blk = dir_buf + pos;
+            uint16 dmagic = (uint16)be_load(blk, 0, 2);
+            uint8 slots = blk[3];
+            uint8 s;
+            if (dmagic != 0xBEEFu)
+                continue;
+            for (s = 0; s < slots; s++) {
+                uint32 soff = (uint32)blk[4u + s] * 2u;
+                uint32 eino, nlen;
+                if (soff == 0 || soff + 5u > 512u)
+                    continue;
+                eino = (uint32)be_load(blk, soff, 4);
+                nlen = blk[soff + 4u];
+                if (soff + 5u + nlen <= 512u && nlen == clen &&
+                    memcmp(blk + soff + 5u, comp, clen) == 0) {
+                    cur_ino = eino;
+                    found = TRUE;
+                    break;
+                }
+            }
+        }
+        free(dir_buf);
+        if (!found)
+            return FALSE;
+    }
+
+    {
+        uint16 mode = 0;
+        uint32 fsz = 0;
+        int16 nexts = 0;
+        EFS_EXTENT exts[12];
+        if (!efs_read_inode(u, part_lbn, fs_firstcg, fs_cgfsize, fs_cgisize,
+                            cur_ino, &mode, &fsz, &nexts, exts))
+            return FALSE;
+        if ((mode & 0xF000u) != 0x8000u)
+            return FALSE;
+        if (!efs_read_inode_data(u, part_lbn, fsz, nexts, exts, buf_out))
+            return FALSE;
+        *size_out = fsz;
+        return TRUE;
+    }
+}
+
+typedef struct {
+    t_uint64 startoff;
+    t_uint64 startblk;
+    t_uint64 blkcnt;
+} XFS_EXTENT;
+
+static t_uint64 xfs_fsb_off(uint32 part_lbn, uint32 blksize, uint32 agblocks,
+                            uint8 agblklog, t_uint64 fsb)
+{
+    t_uint64 ag = fsb >> agblklog;
+    t_uint64 agb = fsb & ((1ULL << agblklog) - 1ULL);
+    return (t_uint64)part_lbn * 512ULL + (ag * (t_uint64)agblocks + agb) * (t_uint64)blksize;
+}
+
+static t_bool xfs_read_inode(UNIT *u, uint32 part_lbn, uint32 blksize, uint32 agblocks,
+                             uint16 inodesize, uint8 inopblog, uint8 agblklog,
+                             t_uint64 ino, uint8 *di)
+{
+    t_uint64 ag = ino >> (agblklog + inopblog);
+    t_uint64 rel = ino & ((1ULL << (agblklog + inopblog)) - 1ULL);
+    t_uint64 agb = rel >> inopblog;
+    t_uint64 idx = rel & ((1ULL << inopblog) - 1ULL);
+    t_uint64 off = (t_uint64)part_lbn * 512ULL +
+                   (ag * (t_uint64)agblocks + agb) * (t_uint64)blksize +
+                   idx * (t_uint64)inodesize;
+    uint16 magic;
+    uint8 ver;
+
+    if (!arcs_read_unit_bytes(u, off, di, inodesize))
+        return FALSE;
+    magic = (uint16)be_load(di, 0, 2);
+    ver = di[4];
+    return (magic == 0x494Eu && (ver == 1u || ver == 2u));
+}
+
+static void xfs_decode_bmbt_rec(const uint8 *rec, t_uint64 *startoff,
+                                t_uint64 *startblk, t_uint64 *blkcnt)
+{
+    t_uint64 hi = be_load(rec, 0, 8);
+    t_uint64 lo = be_load(rec, 8, 8);
+    *startoff = (hi >> 9) & ((1ULL << 54) - 1ULL);
+    *startblk = ((hi & 0x1FFULL) << 43) | (lo >> 21);
+    *blkcnt = lo & ((1ULL << 21) - 1ULL);
+}
+
+static t_bool xfs_collect_bmap_blk(UNIT *u, uint32 part_lbn, uint32 blksize,
+                                   uint32 agblocks, uint8 agblklog, t_uint64 fsb,
+                                   XFS_EXTENT *exts, uint32 max_exts, uint32 *cnt)
+{
+    uint8 *blk = (uint8 *)malloc(blksize);
+    uint16 level, numrecs, i;
+    t_bool ok = TRUE;
+    if (blk == NULL)
+        return FALSE;
+    if (!arcs_read_unit_bytes(u, xfs_fsb_off(part_lbn, blksize, agblocks, agblklog, fsb), blk, blksize) ||
+        (uint32)be_load(blk, 0, 4) != 0x424D4150u) {
+        free(blk);
+        return FALSE;
+    }
+    level = (uint16)be_load(blk, 4, 2);
+    numrecs = (uint16)be_load(blk, 6, 2);
+    if (level == 0) {
+        for (i = 0; i < numrecs && *cnt < max_exts; i++) {
+            xfs_decode_bmbt_rec(blk + 24u + (uint32)i * 16u,
+                                &exts[*cnt].startoff, &exts[*cnt].startblk, &exts[*cnt].blkcnt);
+            (*cnt)++;
+        }
+    } else {
+        uint32 maxr = (blksize - 24u) / 16u;
+        uint32 ptr_off = 24u + maxr * 8u;
+        for (i = 0; i < numrecs && ok; i++) {
+            t_uint64 child = be_load(blk, ptr_off + (uint32)i * 8u, 8);
+            ok = xfs_collect_bmap_blk(u, part_lbn, blksize, agblocks, agblklog, child, exts, max_exts, cnt);
+        }
+    }
+    free(blk);
+    return ok;
+}
+
+static t_bool xfs_collect_extents(UNIT *u, uint32 part_lbn, uint32 blksize,
+                                  uint32 agblocks, uint16 inodesize, uint8 agblklog,
+                                  const uint8 *di, XFS_EXTENT **exts_out, uint32 *cnt_out)
+{
+    uint8 fmt = di[5];
+    uint32 nexts = (uint32)be_load(di, 76, 4);
+    XFS_EXTENT *exts;
+    uint32 cnt = 0, i;
+
+    if (fmt == 2u) {
+        uint32 max_inline = (inodesize - 100u) / 16u;
+        if (nexts > max_inline)
+            return FALSE;
+        exts = (XFS_EXTENT *)calloc(nexts ? nexts : 1u, sizeof(XFS_EXTENT));
+        if (exts == NULL)
+            return FALSE;
+        for (i = 0; i < nexts; i++)
+            xfs_decode_bmbt_rec(di + 100u + i * 16u,
+                                &exts[i].startoff, &exts[i].startblk, &exts[i].blkcnt);
+        *exts_out = exts;
+        *cnt_out = nexts;
+        return TRUE;
+    }
+    if (fmt == 3u) {
+        uint16 level = (uint16)be_load(di, 100, 2);
+        uint16 numrecs = (uint16)be_load(di, 102, 2);
+        uint32 maxrecs = (inodesize - 104u) / 16u;
+        uint32 ptr_off = 104u + maxrecs * 8u;
+        uint32 cap = (nexts > 0 && nexts < 65536u) ? nexts : 1024u;
+        exts = (XFS_EXTENT *)calloc(cap, sizeof(XFS_EXTENT));
+        if (exts == NULL)
+            return FALSE;
+        if (level == 0) {
+            for (i = 0; i < numrecs && cnt < cap; i++) {
+                xfs_decode_bmbt_rec(di + 104u + i * 16u,
+                                    &exts[cnt].startoff, &exts[cnt].startblk, &exts[cnt].blkcnt);
+                cnt++;
+            }
+        } else {
+            for (i = 0; i < numrecs; i++) {
+                t_uint64 child = be_load(di, ptr_off + i * 8u, 8);
+                if (!xfs_collect_bmap_blk(u, part_lbn, blksize, agblocks, agblklog, child, exts, cap, &cnt)) {
+                    free(exts);
+                    return FALSE;
+                }
+            }
+        }
+        *exts_out = exts;
+        *cnt_out = cnt;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static t_bool arcs_read_xfs_file(uint32 unit_id, uint32 part_num, const char *path,
+                                 uint8 **buf_out, uint32 *size_out)
+{
+    UNIT *u = rz_dev.units + unit_id;
+    uint8 vh[512], sb[512];
+    uint32 part_nblks, part_lbn, blksize, agblocks;
+    uint16 inodesize;
+    uint8 inopblog, agblklog;
+    t_uint64 cur_ino;
+    uint8 *di;
+    const char *p = path;
+
+    if (unit_id >= 7u || !(u->flags & UNIT_ATT) || part_num >= 16u || path == NULL)
+        return FALSE;
+    if (!arcs_read_unit_bytes(u, 0, vh, 512u) || (uint32)be_load(vh, 0, 4) != 0x0BE5A941u)
+        return FALSE;
+    part_nblks = (uint32)be_load(vh, 312u + part_num * 12u, 4);
+    part_lbn = (uint32)be_load(vh, 312u + part_num * 12u + 4u, 4);
+    if (part_nblks == 0)
+        return FALSE;
+
+    if (!arcs_read_unit_bytes(u, (t_uint64)part_lbn * 512ULL, sb, 512u) ||
+        (uint32)be_load(sb, 0, 4) != 0x58465342u)
+        return FALSE;
+    blksize = (uint32)be_load(sb, 4, 4);
+    cur_ino = be_load(sb, 56, 8);
+    agblocks = (uint32)be_load(sb, 84, 4);
+    inodesize = (uint16)be_load(sb, 104, 2);
+    inopblog = sb[123];
+    agblklog = sb[124];
+    if (blksize < 512u || blksize > 65536u || inodesize < 256u || inodesize > 2048u || agblocks == 0)
+        return FALSE;
+
+    di = (uint8 *)malloc(inodesize);
+    if (di == NULL)
+        return FALSE;
+
+    while (*p == '/')
+        p++;
+    while (*p != '\0') {
+        char comp[256];
+        size_t clen = 0;
+        t_bool found = FALSE;
+        uint8 fmt;
+
+        while (*p != '\0' && *p != '/') {
+            if (clen + 1u < sizeof(comp))
+                comp[clen++] = *p;
+            p++;
+        }
+        comp[clen] = '\0';
+        while (*p == '/')
+            p++;
+        if (clen == 0)
+            continue;
+
+        if (!xfs_read_inode(u, part_lbn, blksize, agblocks, inodesize, inopblog, agblklog, cur_ino, di) ||
+            ((uint16)be_load(di, 2, 2) & 0xF000u) != 0x4000u) {
+            free(di);
+            return FALSE;
+        }
+        fmt = di[5];
+        if (fmt == 1u) {
+            uint8 cnt = di[100];
+            uint8 i8 = di[101];
+            uint32 pos = 102u + (i8 ? 8u : 4u);
+            uint8 i;
+            for (i = 0; i < cnt && pos + 3u < inodesize; i++) {
+                uint8 nlen = di[pos];
+                uint32 ino_pos = pos + 3u + nlen;
+                uint32 ino_sz = i8 ? 8u : 4u;
+                if (ino_pos + ino_sz > inodesize)
+                    break;
+                if (nlen == clen && memcmp(di + pos + 3u, comp, clen) == 0) {
+                    cur_ino = be_load(di, ino_pos, ino_sz);
+                    found = TRUE;
+                    break;
+                }
+                pos = ino_pos + ino_sz;
+            }
+        } else if (fmt == 2u || fmt == 3u) {
+            XFS_EXTENT *exts = NULL;
+            uint32 nexts = 0, ei;
+            uint8 *blk = (uint8 *)malloc(blksize);
+            if (blk != NULL && xfs_collect_extents(u, part_lbn, blksize, agblocks, inodesize, agblklog, di, &exts, &nexts)) {
+                for (ei = 0; ei < nexts && !found; ei++) {
+                    t_uint64 bi;
+                    if (exts[ei].startoff * (t_uint64)blksize >= (32ULL << 30))
+                        continue;
+                    for (bi = 0; bi < exts[ei].blkcnt && !found; bi++) {
+                        t_uint64 off = xfs_fsb_off(part_lbn, blksize, agblocks, agblklog, exts[ei].startblk + bi);
+                        uint32 magic, end, pos = 16u;
+                        if (!arcs_read_unit_bytes(u, off, blk, blksize))
+                            continue;
+                        magic = (uint32)be_load(blk, 0, 4);
+                        if (magic == 0x58443242u) {
+                            uint32 tcnt = (uint32)be_load(blk, blksize - 8u, 4);
+                            end = (tcnt * 8u + 8u < blksize) ? (blksize - 8u - tcnt * 8u) : (blksize - 8u);
+                        } else if (magic == 0x58443244u) {
+                            end = blksize;
+                        } else {
+                            continue;
+                        }
+                        while (pos + 10u <= end) {
+                            if ((uint16)be_load(blk, pos, 2) == 0xFFFFu) {
+                                uint16 flen = (uint16)be_load(blk, pos + 2u, 2);
+                                if (flen == 0)
+                                    break;
+                                pos += flen;
+                            } else {
+                                t_uint64 eino = be_load(blk, pos, 8);
+                                uint8 nlen = blk[pos + 8u];
+                                uint32 rlen = (8u + 1u + (uint32)nlen + 2u + 7u) & ~7u;
+                                if (pos + 9u + nlen <= end && nlen == clen &&
+                                    memcmp(blk + pos + 9u, comp, clen) == 0) {
+                                    cur_ino = eino;
+                                    found = TRUE;
+                                    break;
+                                }
+                                pos += rlen;
+                            }
+                        }
+                    }
+                }
+            }
+            free(exts);
+            free(blk);
+        }
+        if (!found) {
+            free(di);
+            return FALSE;
+        }
+    }
+
+    if (!xfs_read_inode(u, part_lbn, blksize, agblocks, inodesize, inopblog, agblklog, cur_ino, di) ||
+        ((uint16)be_load(di, 2, 2) & 0xF000u) != 0x8000u) {
+        free(di);
+        return FALSE;
+    }
+
+    {
+        t_uint64 fsz64 = be_load(di, 56, 8);
+        uint32 fsz = (uint32)fsz64;
+        XFS_EXTENT *exts = NULL;
+        uint32 nexts = 0, ei;
+        uint8 *fbuf;
+
+        if (fsz64 == 0 || fsz64 > 64ULL * 1024ULL * 1024ULL ||
+            !xfs_collect_extents(u, part_lbn, blksize, agblocks, inodesize, agblklog, di, &exts, &nexts)) {
+            free(di);
+            return FALSE;
+        }
+        fbuf = (uint8 *)calloc(1u, fsz);
+        if (fbuf == NULL) {
+            free(exts);
+            free(di);
+            return FALSE;
+        }
+        for (ei = 0; ei < nexts; ei++) {
+            t_uint64 foff = exts[ei].startoff * (t_uint64)blksize;
+            t_uint64 bytes = exts[ei].blkcnt * (t_uint64)blksize;
+            t_uint64 doff = xfs_fsb_off(part_lbn, blksize, agblocks, agblklog, exts[ei].startblk);
+            if (foff >= fsz)
+                continue;
+            if (foff + bytes > fsz)
+                bytes = (t_uint64)fsz - foff;
+            if (!arcs_read_unit_bytes(u, doff, fbuf + foff, (uint32)bytes)) {
+                free(fbuf);
+                free(exts);
+                free(di);
+                return FALSE;
+            }
+        }
+        free(exts);
+        free(di);
+        *buf_out = fbuf;
+        *size_out = fsz;
+        return TRUE;
+    }
+}
+
 static t_bool arcs_open_raw_part(uint32 unit_id, uint32 part_num, uint32 *fd_out)
 {
     UNIT *u = rz_dev.units + unit_id;
@@ -543,7 +1205,7 @@ static t_bool arcs_open_raw_part(uint32 unit_id, uint32 part_num, uint32 *fd_out
             arcs_fds[fd].open = TRUE;
             arcs_fds[fd].unit = unit_id;
             arcs_fds[fd].lbn_start = lbn;
-            arcs_fds[fd].size = nblocks * 512u;
+            arcs_fds[fd].size = (t_uint64)nblocks * 512ULL;
             arcs_fds[fd].pos = 0;
             *fd_out = fd;
             return TRUE;
@@ -561,17 +1223,47 @@ static void arcs_handle_fv_call(uint32 vec_idx)
     uint32 a3 = (uint32)c->gpr[7];
     uint32 ret = 0;
 
+    arcs_retry_flag = 0;
+
+    if (vec_idx >= 40u) {
+        sim_debug(0x01, &ip22_dev, "ARCS PVT[%u](a0=0x%08X, a1=0x%08X, a2=0x%08X, a3=0x%08X)\n",
+                  vec_idx - 40u, a0, a1, a2, a3);
+        c->gpr[2] = 0;
+        return;
+    }
+
+    sim_debug(0x01, &ip22_dev, "ARCS FV[%u](a0=0x%08X, a1=0x%08X, a2=0x%08X, a3=0x%08X)\n",
+              vec_idx, a0, a1, a2, a3);
+
     switch (vec_idx) {
     case 3: /* Halt */
     case 4: /* PowerDown */
+        c->halted = TRUE;
+        break;
     case 5: /* Restart */
     case 6: /* Reboot */
+    {
+        uint32 fi;
+        for (fi = 2u; fi < 16u; fi++) {
+            free(arcs_fds[fi].mem_buf);
+            arcs_fds[fi].mem_buf = NULL;
+            arcs_fds[fi].open = FALSE;
+        }
+        int_local0_stat = 0;
+        int_local1_stat = 0;
+        int_map_stat = 0;
+        c->cp0[CP0_STATUS] = 0x00400000u; /* BEV=1 */
+        c->pc = SEXT32(0xBFC00000u);
+        mips_ifetch_invalidate_all();
+        return;
+    }
     case 7: /* EnterInteractiveMode */
     case 8: /* ReturnFromMain */
         c->halted = TRUE;
         break;
     case 9: /* GetPeer */
-        if (a0 == ARCS_COMP_VA + 0x80u) ret = ARCS_COMP_VA + 0xC0u;      /* ICache -> DCache */
+        if (a0 == ARCS_COMP_VA + 0x40u && !(ng1_dev.flags & DEV_DIS)) ret = ARCS_COMP_VA + 0x140u; /* CPU -> NG1 */
+        else if (a0 == ARCS_COMP_VA + 0x80u) ret = ARCS_COMP_VA + 0xC0u;      /* ICache -> DCache */
         else if (a0 == ARCS_COMP_VA + 0xC0u) ret = ARCS_COMP_VA + 0x100u; /* DCache -> SCache */
         else ret = 0;
         break;
@@ -579,10 +1271,12 @@ static void arcs_handle_fv_call(uint32 vec_idx)
         if (a0 == 0) ret = ARCS_COMP_VA;
         else if (a0 == ARCS_COMP_VA) ret = ARCS_COMP_VA + 0x40u;        /* System -> CPU */
         else if (a0 == ARCS_COMP_VA + 0x40u) ret = ARCS_COMP_VA + 0x80u;/* CPU -> ICache */
+        else if (a0 == ARCS_COMP_VA + 0x140u && !(ng1_dev.flags & DEV_DIS)) ret = ARCS_COMP_VA + 0x180u; /* NG1 -> Monitor */
         else ret = 0;
         break;
     case 11: /* GetParent */
-        if (a0 == ARCS_COMP_VA + 0x40u) ret = ARCS_COMP_VA;
+        if (a0 == ARCS_COMP_VA + 0x40u || a0 == ARCS_COMP_VA + 0x140u) ret = ARCS_COMP_VA;
+        else if (a0 == ARCS_COMP_VA + 0x180u) ret = ARCS_COMP_VA + 0x140u;
         else if (a0 >= ARCS_COMP_VA + 0x80u && a0 <= ARCS_COMP_VA + 0x100u) ret = ARCS_COMP_VA + 0x40u;
         else ret = 0;
         break;
@@ -603,129 +1297,218 @@ static void arcs_handle_fv_call(uint32 vec_idx)
     case 23: /* Open(path, mode, &fd) */
     {
         char path[128];
-        uint32 fd = 0;
+        uint32 fd = 0, pa2 = 0;
         arcs_read_guest_str(a0, path, sizeof(path));
+        arcs_va_to_pa(a2, &pa2);
+        sim_debug(0x01, &ip22_dev, "ARCS Open('%s', mode=%u)\n", path, a1);
         if (strstr(path, "serial") != NULL || strstr(path, "console") != NULL) {
             ret = 0;
-            mips_phys_write_debug((a2 & 0x1FFFFFFFu), 4, (a1 == 0) ? 0u : 1u);
+            mips_phys_write_debug(pa2, 4, (a1 == 0) ? 0u : 1u);
         } else {
-            const char *slash = strrchr(path, '/');
+            const char *fname = NULL;
             uint32 unit_id = 4;
             uint32 part_num = 0;
             const char *cd = strstr(path, "cdrom(");
             const char *dk = strstr(path, "disk(");
             const char *pt = strstr(path, "partition(");
+            const char *dksc = strstr(path, "dksc(");
             if (cd != NULL) unit_id = (uint32)atoi(cd + 6);
             else if (dk != NULL) unit_id = (uint32)atoi(dk + 5);
-            if (pt != NULL) part_num = (uint32)atoi(pt + 10);
-            if (slash != NULL && slash[1] != '\0') {
-                if (arcs_open_vh_file(unit_id, slash + 1, &fd)) {
-                    mips_phys_write_debug((a2 & 0x1FFFFFFFu), 4, fd);
-                    ret = 0;
+            if (pt != NULL) {
+                part_num = (uint32)atoi(pt + 10);
+                const char *closep = strchr(pt, ')');
+                if (closep != NULL && closep[1] != '\0')
+                    fname = (closep[1] == '/') ? closep + 2 : closep + 1;
+            } else if (dksc != NULL) {
+                uint32 ctlr = 0, id = 0, part = 0;
+                if (sscanf(dksc, "dksc(%u,%u,%u)", &ctlr, &id, &part) >= 2) {
+                    (void)ctlr;
+                    unit_id = id;
+                    part_num = part;
+                }
+                const char *closep = strchr(dksc, ')');
+                if (closep != NULL && closep[1] != '\0')
+                    fname = (closep[1] == '/') ? closep + 2 : closep + 1;
+            }
+            if (fname == NULL) {
+                const char *slash = strrchr(path, '/');
+                if (slash != NULL && slash[1] != '\0')
+                    fname = slash + 1;
+            }
+            if (fname != NULL && fname[0] != '\0') {
+                if (arcs_open_vh_file(unit_id, fname, &fd)) {
+                    mips_phys_write_debug(pa2, 4, fd);
+                    ret = ARCS_ESUCCESS;
                 } else {
-                    ret = 2; /* ENOENT */
+                    uint8 *ebuf = NULL;
+                    uint32 esz = 0;
+                    if (arcs_read_efs_file(unit_id, part_num, fname, &ebuf, &esz) ||
+                        arcs_read_xfs_file(unit_id, part_num, fname, &ebuf, &esz)) {
+                        uint32 fdi;
+                        ret = ARCS_ENOENT;
+                        for (fdi = 2u; fdi < 16u; fdi++) {
+                            if (!arcs_fds[fdi].open) {
+                                arcs_fds[fdi].open = TRUE;
+                                arcs_fds[fdi].unit = unit_id;
+                                arcs_fds[fdi].lbn_start = 0;
+                                arcs_fds[fdi].size = esz;
+                                arcs_fds[fdi].pos = 0;
+                                arcs_fds[fdi].mem_buf = ebuf;
+                                mips_phys_write_debug(pa2, 4, fdi);
+                                fd = fdi;
+                                ret = ARCS_ESUCCESS;
+                                break;
+                            }
+                        }
+                        if (ret != ARCS_ESUCCESS)
+                            free(ebuf);
+                    } else {
+                        ret = ARCS_ENOENT;
+                    }
                 }
             } else {
                 if (arcs_open_raw_part(unit_id, part_num, &fd)) {
-                    mips_phys_write_debug((a2 & 0x1FFFFFFFu), 4, fd);
-                    ret = 0;
+                    mips_phys_write_debug(pa2, 4, fd);
+                    ret = ARCS_ESUCCESS;
                 } else {
-                    ret = 2; /* ENOENT */
+                    ret = ARCS_ENOENT;
                 }
             }
         }
+        sim_debug(0x01, &ip22_dev, "ARCS Open -> ret=%u fd=%u\n", ret, fd);
         break;
     }
     case 24: /* Close */
-        if (a0 >= 2 && a0 < 16)
+        if (a0 >= 2 && a0 < 16) {
+            free(arcs_fds[a0].mem_buf);
+            arcs_fds[a0].mem_buf = NULL;
             arcs_fds[a0].open = FALSE;
-        ret = 0;
+        }
+        ret = ARCS_ESUCCESS;
         break;
     case 25: /* Read */
     {
         uint32 i;
         if (a0 == 0) {
-            int32 ch = sim_poll_kbd();
-            uint32 cnt = 0;
-            if (ch >= SCPE_KFLAG && a2 > 0) {
-                mips_phys_write_debug((a1 & 0x1FFFFFFFu), 1, (uint8)(ch & 0xFFu));
-                cnt = 1;
+            uint32 pa1 = 0, pa3 = 0;
+            if ((mips_scc_read(0, 9u) & 0x01u) == 0u) {
+                arcs_retry_flag = 1u;
+                return;
             }
-            mips_phys_write_debug((a3 & 0x1FFFFFFFu), 4, cnt);
+            arcs_va_to_pa(a1, &pa1);
+            arcs_va_to_pa(a3, &pa3);
+            if (a2 > 0) {
+                uint8 ch = (uint8)mips_scc_read(0, 13u);
+                mips_phys_write_debug(pa1, 1, ch);
+                mips_phys_write_debug(pa3, 4, 1u);
+            } else {
+                mips_phys_write_debug(pa3, 4, 0u);
+            }
             ret = 0;
         } else if (a0 < 16 && arcs_fds[a0].open) {
             ARCS_FD *f = &arcs_fds[a0];
             UNIT *u = rz_dev.units + f->unit;
-            uint32 rem = (f->pos < f->size) ? (f->size - f->pos) : 0;
-            uint32 cnt = (a2 < rem) ? a2 : rem;
+            t_uint64 rem = (f->pos < f->size) ? (f->size - f->pos) : 0;
+            uint32 cnt = ((t_uint64)a2 < rem) ? a2 : (uint32)rem;
+            uint32 pa1 = 0, pa3 = 0;
+            arcs_va_to_pa(a1, &pa1);
+            arcs_va_to_pa(a3, &pa3);
             if (cnt > 0) {
-                uint8 *tmp = (uint8 *)malloc(cnt);
-                if (tmp != NULL) {
-                    if (arcs_read_unit_bytes(u, f->lbn_start * 512u + f->pos, tmp, cnt)) {
-                        for (i = 0; i < cnt; i++)
-                            mips_phys_write_debug((a1 & 0x1FFFFFFFu) + i, 1, tmp[i]);
-                        mips_ifetch_invalidate_phys((a1 & 0x1FFFFFFFu), cnt);
-                        f->pos += cnt;
+                if (f->mem_buf != NULL) {
+                    for (i = 0; i < cnt; i++) {
+                        uint32 p = 0;
+                        arcs_va_to_pa(a1 + i, &p);
+                        mips_phys_write_debug(p, 1, f->mem_buf[f->pos + i]);
+                    }
+                    mips_ifetch_invalidate_phys(pa1, cnt);
+                    f->pos += cnt;
+                } else {
+                    uint8 *tmp = (uint8 *)malloc(cnt);
+                    if (tmp != NULL) {
+                        if (arcs_read_unit_bytes(u, (t_uint64)f->lbn_start * 512ULL + (t_uint64)f->pos, tmp, cnt)) {
+                            for (i = 0; i < cnt; i++) {
+                                uint32 p = 0;
+                                arcs_va_to_pa(a1 + i, &p);
+                                mips_phys_write_debug(p, 1, tmp[i]);
+                            }
+                            mips_ifetch_invalidate_phys(pa1, cnt);
+                            f->pos += cnt;
+                        } else {
+                            cnt = 0;
+                        }
+                        free(tmp);
                     } else {
                         cnt = 0;
                     }
-                    free(tmp);
-                } else {
-                    cnt = 0;
                 }
             }
-            mips_phys_write_debug((a3 & 0x1FFFFFFFu), 4, cnt);
-            ret = 0;
+            mips_phys_write_debug(pa3, 4, cnt);
+            ret = ARCS_ESUCCESS;
         } else {
-            ret = 9; /* EBADF */
+            ret = ARCS_EBADF;
         }
         break;
     }
     case 26: /* GetReadStatus */
-        ret = (a0 == 0) ? 11u : 0u; /* EAGAIN for console */
+        ret = (a0 == 0) ? ((mips_scc_read(0, 9u) & 0x01u) ? ARCS_ESUCCESS : ARCS_EAGAIN) : ARCS_ESUCCESS;
         break;
     case 27: /* Write */
     {
         uint32 i;
         if (a0 == 1 || a0 == 2) {
+            uint32 pa3 = 0;
             for (i = 0; i < a2; i++) {
                 t_uint64 v = 0;
-                mips_phys_read_debug((a1 & 0x1FFFFFFFu) + i, 1, &v);
+                uint32 pa1 = 0;
+                arcs_va_to_pa(a1 + i, &pa1);
+                mips_phys_read_debug(pa1, 1, &v);
                 sim_putchar((int)(v & 0xFFu));
             }
-            mips_phys_write_debug((a3 & 0x1FFFFFFFu), 4, a2);
+            arcs_va_to_pa(a3, &pa3);
+            mips_phys_write_debug(pa3, 4, a2);
             ret = 0;
         } else {
-            ret = 9;
+            ret = ARCS_EBADF;
         }
         break;
     }
     case 28: /* Seek(fd, &large_int_offset, mode) */
         if (a0 >= 2 && a0 < 16 && arcs_fds[a0].open) {
-            t_uint64 lo = 0;
-            mips_phys_read_debug((a1 & 0x1FFFFFFFu) + 4u, 4, &lo);
+            t_uint64 hi = 0, lo = 0, off64;
+            uint32 pa1 = 0;
+            arcs_va_to_pa(a1, &pa1);
+            mips_phys_read_debug(pa1 + 0u, 4, &hi);
+            mips_phys_read_debug(pa1 + 4u, 4, &lo);
+            off64 = (hi << 32) | (lo & 0xFFFFFFFFULL);
+            sim_debug(0x01, &ip22_dev, "ARCS Seek(fd=%u, off=0x%llX, mode=%u)\n",
+                      a0, (unsigned long long)off64, a2);
             if (a2 == 0)
-                arcs_fds[a0].pos = (uint32)lo;
+                arcs_fds[a0].pos = off64;
             else if (a2 == 1)
-                arcs_fds[a0].pos += (uint32)lo;
+                arcs_fds[a0].pos += off64;
+            else if (a2 == 2)
+                arcs_fds[a0].pos = arcs_fds[a0].size + off64;
             ret = 0;
         } else {
-            ret = 9;
+            ret = ARCS_EBADF;
         }
         break;
     case 30: /* GetEnvironmentVariable */
     {
         char key[64];
-        const char *val;
+        uint32 i;
         arcs_read_guest_str(a0, key, sizeof(key));
-        val = arcs_getenv_c(key);
-        if (val != NULL) {
-            uint32 s_va = ARCS_SCRATCH_VA;
-            size_t len = strlen(val) + 1u;
-            memcpy(ip22_ram + (s_va - 0x88000000u), val, len);
-            ret = s_va;
-        } else {
-            ret = 0;
+        ret = 0;
+        for (i = 0; i < arcs_env_count; i++) {
+            if (strcmp(arcs_env[i].name, key) == 0) {
+                uint32 s_va = ARCS_SCRATCH_VA + (i & 15u) * 64u;
+                size_t len = strlen(arcs_env[i].val) + 1u;
+                if (len > 63u) len = 63u;
+                memcpy(ip22_ram + (s_va - 0x88000000u), arcs_env[i].val, len);
+                ip22_ram[(s_va - 0x88000000u) + len] = '\0';
+                ret = s_va;
+                break;
+            }
         }
         break;
     }
@@ -740,16 +1523,17 @@ static void arcs_handle_fv_call(uint32 vec_idx)
     }
     case 32: /* GetFileInformation(fd, &info) */
         if (a0 >= 2 && a0 < 16 && arcs_fds[a0].open) {
-            uint32 pa = a1 & 0x1FFFFFFFu;
+            uint32 pa = 0;
+            arcs_va_to_pa(a1, &pa);
             mips_phys_write_debug(pa + 0u, 4, 0u);
             mips_phys_write_debug(pa + 4u, 4, 0u);
-            mips_phys_write_debug(pa + 8u, 4, 0u);
-            mips_phys_write_debug(pa + 12u, 4, arcs_fds[a0].size);
-            mips_phys_write_debug(pa + 16u, 4, 0u);
-            mips_phys_write_debug(pa + 20u, 4, arcs_fds[a0].pos);
+            mips_phys_write_debug(pa + 8u, 4, (uint32)(arcs_fds[a0].size >> 32));
+            mips_phys_write_debug(pa + 12u, 4, (uint32)(arcs_fds[a0].size & 0xFFFFFFFFULL));
+            mips_phys_write_debug(pa + 16u, 4, (uint32)(arcs_fds[a0].pos >> 32));
+            mips_phys_write_debug(pa + 20u, 4, (uint32)(arcs_fds[a0].pos & 0xFFFFFFFFULL));
             ret = 0;
         } else {
-            ret = 9;
+            ret = ARCS_EBADF;
         }
         break;
     case 34: /* FlushAllCaches */
@@ -772,29 +1556,10 @@ static void arcs_puts(const char *s)
     }
 }
 
-static t_bool arcs_boot_vh(uint32 unit_id, const char *fname, const char *arg1)
+static t_bool arcs_boot_buf(uint32 unit_id, uint32 part_num, const char *fname,
+                             const uint8 *buf, uint32 sz, int argc, char *argv[])
 {
-    uint32 fd = 0;
-    UNIT *u;
-    uint8 *buf;
-    uint32 sz, entry = 0;
-
-    if (!arcs_open_vh_file(unit_id, fname, &fd))
-        return FALSE;
-
-    u = rz_dev.units + arcs_fds[fd].unit;
-    sz = arcs_fds[fd].size;
-    buf = (uint8 *)malloc(sz);
-    if (buf == NULL) {
-        arcs_fds[fd].open = FALSE;
-        return FALSE;
-    }
-    if (!arcs_read_unit_bytes(u, arcs_fds[fd].lbn_start * 512u, buf, sz)) {
-        free(buf);
-        arcs_fds[fd].open = FALSE;
-        return FALSE;
-    }
-    arcs_fds[fd].open = FALSE;
+    uint32 entry = 0;
 
     /* ELF32 Big-Endian */
     if (sz >= 52 && buf[0] == 0x7Fu && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F' && buf[4] == 1 && buf[5] == 2) {
@@ -820,51 +1585,254 @@ static t_bool arcs_boot_vh(uint32 unit_id, const char *fname, const char *arg1)
                 mips_phys_write_debug(pa + j, 1, 0);
             mips_ifetch_invalidate_phys(pa, p_memsz);
         }
-    } else if (sz >= 76 && be_load(buf, 0, 2) == 0x0160u) {
+    } else if (sz >= 76 && (be_load(buf, 0, 2) == 0x0160u || be_load(buf, 0, 2) == 0x0163u)) {
         uint16 nscns = (uint16)be_load(buf, 2, 2);
+        uint32 f_symptr = (uint32)be_load(buf, 8, 4);
         uint16 opthdr = (uint16)be_load(buf, 16, 2);
+        uint32 text_start = (uint32)be_load(buf, 40, 4);
         uint16 i;
-        entry = (uint32)be_load(buf, 36, 4);
+        t_bool has_relocs = FALSE;
+        t_bool need_kuseg_tlb = FALSE;
+        uint32 delta = 0;
+
+        for (i = 0; i < nscns; i++) {
+            uint32 off = 20u + opthdr + (uint32)i * 40u;
+            if ((uint16)be_load(buf, off + 32u, 2) > 0) {
+                has_relocs = TRUE;
+                break;
+            }
+        }
+        if (has_relocs && text_start < 0x80000000u)
+            delta = 0x88800000u - text_start;
+
+        entry = (uint32)be_load(buf, 36, 4) + delta;
         for (i = 0; i < nscns; i++) {
             uint32 off = 20u + opthdr + (uint32)i * 40u;
             uint32 s_vaddr = (uint32)be_load(buf, off + 12, 4);
             uint32 s_size = (uint32)be_load(buf, off + 16, 4);
             uint32 s_scnptr = (uint32)be_load(buf, off + 20, 4);
-            uint32 pa = s_vaddr & 0x1FFFFFFFu;
+            uint32 pa;
             uint32 j;
             if (s_size == 0)
                 continue;
+            if (has_relocs && text_start < 0x80000000u) {
+                pa = (s_vaddr + delta) & 0x1FFFFFFFu;
+            } else if (s_vaddr < 0x80000000u) {
+                need_kuseg_tlb = TRUE;
+                pa = (uint32)IP22_RAM_BASE + 0x00800000u + (s_vaddr & 0x00FFFFFFu);
+            } else {
+                pa = s_vaddr & 0x1FFFFFFFu;
+            }
             for (j = 0; j < s_size; j++)
                 mips_phys_write_debug(pa + j, 1, (s_scnptr != 0 && s_scnptr + j < sz) ? buf[s_scnptr + j] : 0);
             mips_ifetch_invalidate_phys(pa, s_size);
         }
+
+        if (has_relocs && f_symptr + 96u <= sz && be_load(buf, f_symptr, 2) == 0x7009u) {
+            uint32 iextMax = (uint32)be_load(buf, f_symptr + 88u, 4);
+            uint32 cbExtOffset = (uint32)be_load(buf, f_symptr + 92u, 4);
+            for (i = 0; i < nscns; i++) {
+                uint32 off = 20u + opthdr + (uint32)i * 40u;
+                uint32 srelptr = (uint32)be_load(buf, off + 24u, 4);
+                uint16 snreloc = (uint16)be_load(buf, off + 32u, 2);
+                struct { uint32 pa; uint32 s_val; } hi_pend[32];
+                uint32 hi_cnt = 0;
+                uint16 r;
+                if (snreloc == 0 || srelptr == 0)
+                    continue;
+                for (r = 0; r < snreloc; r++) {
+                    uint32 roff = srelptr + (uint32)r * 8u;
+                    uint32 rvaddr, rinfo, r_symndx, r_type, r_extern, pa, S;
+                    t_uint64 w64 = 0;
+                    uint32 w;
+                    if (roff + 8u > sz)
+                        break;
+                    rvaddr = (uint32)be_load(buf, roff, 4);
+                    rinfo = (uint32)be_load(buf, roff + 4u, 4);
+                    r_symndx = (rinfo >> 8) & 0x00FFFFFFu;
+                    r_type = (rinfo >> 1) & 0x0Fu;
+                    r_extern = rinfo & 1u;
+                    pa = (rvaddr + delta) & 0x1FFFFFFFu;
+                    if (r_extern) {
+                        uint32 sym_val = 0;
+                        if (r_symndx < iextMax && cbExtOffset + r_symndx * 16u + 16u <= sz)
+                            sym_val = (uint32)be_load(buf, cbExtOffset + r_symndx * 16u + 8u, 4);
+                        S = sym_val + delta;
+                    } else {
+                        S = delta;
+                    }
+                    mips_phys_read_debug(pa, 4, &w64);
+                    w = (uint32)w64;
+                    switch (r_type) {
+                    case 2: /* R_MIPS_32 */
+                        mips_phys_write_debug(pa, 4, w + S);
+                        break;
+                    case 3: /* R_MIPS_26 */
+                    {
+                        uint32 target = r_extern ? (((w & 0x03FFFFFFu) << 2) + S)
+                                                 : (((rvaddr & 0xF0000000u) | ((w & 0x03FFFFFFu) << 2)) + delta);
+                        mips_phys_write_debug(pa, 4, (w & 0xFC000000u) | ((target >> 2) & 0x03FFFFFFu));
+                        break;
+                    }
+                    case 4: /* R_MIPS_HI16 */
+                        if (hi_cnt < 32u) {
+                            hi_pend[hi_cnt].pa = pa;
+                            hi_pend[hi_cnt].s_val = S;
+                            hi_cnt++;
+                        }
+                        break;
+                    case 5: /* R_MIPS_LO16 */
+                    {
+                        int32 a_lo = (int32)(int16)(w & 0xFFFFu);
+                        uint32 k;
+                        for (k = 0; k < hi_cnt; k++) {
+                            t_uint64 hw64 = 0;
+                            uint32 hw, full, new_hi;
+                            mips_phys_read_debug(hi_pend[k].pa, 4, &hw64);
+                            hw = (uint32)hw64;
+                            full = ((hw & 0xFFFFu) << 16) + (uint32)a_lo + hi_pend[k].s_val;
+                            new_hi = ((full + 0x8000u) >> 16) & 0xFFFFu;
+                            mips_phys_write_debug(hi_pend[k].pa, 4, (hw & 0xFFFF0000u) | new_hi);
+                        }
+                        hi_cnt = 0;
+                        mips_phys_write_debug(pa, 4, (w & 0xFFFF0000u) | (((uint32)a_lo + S) & 0xFFFFu));
+                        break;
+                    }
+                    default:
+                        break;
+                    }
+                }
+            }
+            mips_ifetch_invalidate_all();
+        }
+        if (need_kuseg_tlb) {
+            /* Map VA 0x10000000..0x10FFFFFF (16 MB) -> PA 0x08800000..0x097FFFFF via 4 MB wired R4400 TLB entries 0-1 */
+            MIPS_CPU *c = &mips_cpu[0];
+            c->tlb[0].pagemask = 0x007FE000u; /* 4 MB per even/odd page */
+            c->tlb[0].entryhi = 0x10000000ULL;
+            c->tlb[0].entrylo0 = (((0x08800000ULL >> 12) << 6) | (3u << 3) | (1u << 2) | (1u << 1) | 1u);
+            c->tlb[0].entrylo1 = (((0x08C00000ULL >> 12) << 6) | (3u << 3) | (1u << 2) | (1u << 1) | 1u);
+            c->tlb[0].global = 1;
+            c->tlb[1].pagemask = 0x007FE000u;
+            c->tlb[1].entryhi = 0x10800000ULL;
+            c->tlb[1].entrylo0 = (((0x09000000ULL >> 12) << 6) | (3u << 3) | (1u << 2) | (1u << 1) | 1u);
+            c->tlb[1].entrylo1 = (((0x09400000ULL >> 12) << 6) | (3u << 3) | (1u << 2) | (1u << 1) | 1u);
+            c->tlb[1].global = 1;
+            c->tlb[2].pagemask = 0x007FE000u;
+            c->tlb[2].entryhi = 0x00000000ULL;
+            c->tlb[2].entrylo0 = (((0x08000000ULL >> 12) << 6) | (3u << 3) | (1u << 2) | (1u << 1) | 1u);
+            c->tlb[2].entrylo1 = (((0x08400000ULL >> 12) << 6) | (3u << 3) | (1u << 2) | (1u << 1) | 1u);
+            c->tlb[2].global = 1;
+            c->cp0[CP0_WIRED] = 3;
+            mips_utlb_invalidate(c);
+        }
     } else {
-        free(buf);
         return FALSE;
     }
 
-    free(buf);
     {
         MIPS_CPU *c = &mips_cpu[0];
         uint32 argv_va = ARCS_ARGV_VA;
-        uint32 envp_va = ARCS_ARGV_VA + 0x20u;
-        uint32 str_va  = ARCS_ARGV_VA + 0x40u;
-        char part[64];
-        snprintf(part, sizeof(part), "scsi(0)cdrom(%u)rdisk(0)partition(0)", unit_id);
+        uint32 envp_va = ARCS_ARGV_VA + 0x80u;
+        uint32 str_va  = ARCS_ARGV_VA + 0x180u;
+        uint32 str_end = ARCS_ARGV_VA + 0x800u;
+        char part[64], default_arg0[96];
+        int i, out_argc = 0;
+        uint32 ei;
+
+        const char *dev_type = (unit_id == 4u || unit_id == 6u) ? "cdrom" : "disk";
+        snprintf(part, sizeof(part), "scsi(0)%s(%u)rdisk(0)partition(%u)", dev_type, unit_id, part_num);
+        snprintf(default_arg0, sizeof(default_arg0), "scsi(0)%s(%u)rdisk(0)partition(%u)%s", dev_type, unit_id, part_num, fname);
         arcs_setenv_c("OSLoadPartition", part);
-        arcs_setenv_c("OSLoadFilename", "ip2x");
-        memcpy(ip22_ram + (str_va - 0x88000000u), fname, strlen(fname) + 1u);
-        ram_be_store32(argv_va - 0x88000000u, str_va);
-        ram_be_store32((argv_va - 0x88000000u) + 4u, 0u);
-        ram_be_store32(envp_va - 0x88000000u, 0u);
-        (void)arg1;
-        c->gpr[4] = 1;
+        arcs_setenv_c("OSLoadFilename", (strcmp(fname, "sashARCS") == 0) ? "/unix" : fname);
+        if (strcmp(fname, "sashARCS") != 0)
+            arcs_setenv_c("Kernname", fname);
+
+        if (argc <= 0 || argv == NULL) {
+            size_t len = strlen(default_arg0) + 1u;
+            memcpy(ip22_ram + (str_va - 0x88000000u), default_arg0, len);
+            ram_be_store32((argv_va - 0x88000000u), str_va);
+            str_va += (uint32)len;
+            out_argc = 1;
+        } else {
+            for (i = 1; i < argc; i++) {
+                const char *eq = strchr(argv[i], '=');
+                if (eq != NULL && eq != argv[i]) {
+                    char k[32];
+                    size_t kl = (size_t)(eq - argv[i]);
+                    if (kl >= sizeof(k)) kl = sizeof(k) - 1u;
+                    memcpy(k, argv[i], kl);
+                    k[kl] = '\0';
+                    arcs_setenv_c(k, eq + 1);
+                }
+            }
+            for (i = 0; i < argc && i < 30; i++) {
+                size_t len = strlen(argv[i]) + 1u;
+                if (str_va + len >= str_end)
+                    break;
+                memcpy(ip22_ram + (str_va - 0x88000000u), argv[i], len);
+                ram_be_store32((argv_va - 0x88000000u) + (uint32)out_argc * 4u, str_va);
+                str_va += (uint32)len;
+                out_argc++;
+            }
+        }
+        ram_be_store32((argv_va - 0x88000000u) + (uint32)out_argc * 4u, 0u);
+
+        {
+            uint32 out_envc = 0;
+            for (ei = 0; ei < arcs_env_count && out_envc < 30u; ei++) {
+                char kv[164];
+                size_t len;
+                snprintf(kv, sizeof(kv), "%s=%s", arcs_env[ei].name, arcs_env[ei].val);
+                len = strlen(kv) + 1u;
+                if (str_va + len >= str_end)
+                    break;
+                memcpy(ip22_ram + (str_va - 0x88000000u), kv, len);
+                ram_be_store32((envp_va - 0x88000000u) + out_envc * 4u, str_va);
+                str_va += (uint32)len;
+                out_envc++;
+            }
+            ram_be_store32((envp_va - 0x88000000u) + out_envc * 4u, 0u);
+        }
+
+        c->gpr[4] = out_argc;
         c->gpr[5] = SEXT32(argv_va);
         c->gpr[6] = SEXT32(envp_va);
         c->gpr[29] = SEXT32(0x88000000u + (uint32)ip22_ram_size - 0x4000u);
+        io_seen_cnt = 0;
         arcs_boot_entry = entry;
     }
     return TRUE;
+}
+
+static t_bool arcs_boot_vh(uint32 unit_id, const char *fname, const char *arg1)
+{
+    uint32 fd = 0;
+    UNIT *u;
+    uint8 *buf;
+    uint32 sz;
+    t_bool ok;
+    (void)arg1;
+
+    if (!arcs_open_vh_file(unit_id, fname, &fd))
+        return FALSE;
+
+    u = rz_dev.units + arcs_fds[fd].unit;
+    sz = (uint32)arcs_fds[fd].size;
+    buf = (uint8 *)malloc(sz);
+    if (buf == NULL) {
+        arcs_fds[fd].open = FALSE;
+        return FALSE;
+    }
+    if (!arcs_read_unit_bytes(u, (t_uint64)arcs_fds[fd].lbn_start * 512ULL, buf, sz)) {
+        free(buf);
+        arcs_fds[fd].open = FALSE;
+        return FALSE;
+    }
+    arcs_fds[fd].open = FALSE;
+    ok = arcs_boot_buf(unit_id, 8u, fname, buf, sz, 0, NULL);
+    free(buf);
+    return ok;
 }
 
 static void arcs_exec_cmd(uint32 line_va)
@@ -901,20 +1869,81 @@ static void arcs_exec_cmd(uint32 line_va)
         const char *arg = line + 4;
         while (*arg == ' ') arg++;
         if (*arg == '\0') {
-            if (!arcs_boot_vh(4, "ip2xboot", NULL) &&
+            uint8 *ebuf = NULL;
+            uint32 esz = 0;
+            if (arcs_read_xfs_file(1u, 0u, "/unix", &ebuf, &esz)) {
+                char a0[] = "dksc(0,1,0)/unix";
+                char a1[] = "root=dks0d1s0";
+                char *av[2] = { a0, a1 };
+                arcs_boot_buf(1u, 0u, "/unix", ebuf, esz, 2, av);
+                free(ebuf);
+            } else if (!arcs_boot_vh(4, "ip2xboot", NULL) &&
                 !arcs_boot_vh(1, "ip2xboot", NULL) &&
                 !arcs_boot_vh(4, "sashARCS", NULL)) {
                 arcs_puts("Unable to boot: no ip2xboot or sashARCS found in volume header\n");
             }
         } else {
-            const char *slash = strrchr(arg, '/');
-            const char *fname = slash ? slash + 1 : arg;
-            uint32 unit_id = 4;
-            const char *cd = strstr(arg, "cdrom(");
-            const char *dk = strstr(arg, "disk(");
+            char arg_copy[128];
+            char *toks[16];
+            int ntok = 0;
+            char *p = arg_copy;
+            const char *path_tok;
+            const char *fname = NULL;
+            uint32 unit_id = 4u, part_num = 8u;
+            const char *cd, *dk, *pt, *dksc;
+            t_bool booted = FALSE;
+
+            strncpy(arg_copy, arg, sizeof(arg_copy) - 1u);
+            arg_copy[sizeof(arg_copy) - 1u] = '\0';
+            while (*p != '\0' && ntok < 16) {
+                while (*p == ' ' || *p == '\t') p++;
+                if (*p == '\0') break;
+                toks[ntok++] = p;
+                while (*p != '\0' && *p != ' ' && *p != '\t') p++;
+                if (*p != '\0') *p++ = '\0';
+            }
+            if (ntok > 0 && strcmp(toks[0], "-f") == 0 && ntok > 1) {
+                memmove(&toks[0], &toks[1], (size_t)(ntok - 1) * sizeof(char *));
+                ntok--;
+            }
+            path_tok = (ntok > 0) ? toks[0] : arg;
+            cd = strstr(path_tok, "cdrom(");
+            dk = strstr(path_tok, "disk(");
+            pt = strstr(path_tok, "partition(");
+            dksc = strstr(path_tok, "dksc(");
             if (cd != NULL) unit_id = (uint32)atoi(cd + 6);
             else if (dk != NULL) unit_id = (uint32)atoi(dk + 5);
-            if (!arcs_boot_vh(unit_id, fname, NULL))
+            if (pt != NULL) {
+                const char *closep = strchr(pt, ')');
+                part_num = (uint32)atoi(pt + 10);
+                if (closep != NULL && closep[1] != '\0')
+                    fname = closep + 1;
+            } else if (dksc != NULL) {
+                uint32 ctlr = 0, id = 0, part = 0;
+                const char *closep = strchr(dksc, ')');
+                if (sscanf(dksc, "dksc(%u,%u,%u)", &ctlr, &id, &part) >= 2) {
+                    (void)ctlr;
+                    unit_id = id;
+                    part_num = part;
+                }
+                if (closep != NULL && closep[1] != '\0')
+                    fname = closep + 1;
+            } else {
+                fname = path_tok;
+            }
+            if (fname != NULL && fname[0] != '\0') {
+                uint8 *ebuf = NULL;
+                uint32 esz = 0;
+                const char *vh_name = (fname[0] == '/') ? fname + 1 : fname;
+                if (part_num == 8u && arcs_boot_vh(unit_id, vh_name, NULL)) {
+                    booted = TRUE;
+                } else if (arcs_read_efs_file(unit_id, part_num, fname, &ebuf, &esz) ||
+                           arcs_read_xfs_file(unit_id, part_num, fname, &ebuf, &esz)) {
+                    booted = arcs_boot_buf(unit_id, part_num, fname, ebuf, esz, ntok, toks);
+                    free(ebuf);
+                }
+            }
+            if (!booted)
                 arcs_puts("Boot failed\n");
         }
     } else {
@@ -929,6 +1958,15 @@ static void arcs_exec_cmd(uint32 line_va)
 static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_write)
 {
     const IP22_MODEL *m = &ip22_models[ip22_model_idx];
+
+    /* Newport (NG1) GIO64 Graphics at 0x1F0F0000 */
+    if (!(ng1_dev.flags & DEV_DIS) &&
+        pa >= IP22_PHYS_NG1_BASE && pa < IP22_PHYS_NG1_BASE + IP22_PHYS_NG1_SIZE) {
+        uint32 off = (uint32)(pa - IP22_PHYS_NG1_BASE);
+        if (is_write) ip22_ng1_write(off, width, (uint32)*val);
+        else *val = ip22_ng1_read(off, width);
+        return TRUE;
+    }
 
     /* Main RAM at 0x08000000 */
     if (pa >= IP22_RAM_BASE && pa + width <= IP22_RAM_BASE + ip22_ram_size) {
@@ -986,14 +2024,35 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
             case IMC_MEMCFG0:
             {
                 uint32 mb = (uint32)(ip22_ram_size >> 20);
-                uint32 units = (mb > 256u) ? 256u : mb;
-                uint32 sz_code = (units / 4u) - 1u;
-                v = 0x2000u | (sz_code & 0x3Fu); /* Bank 0 valid, base 0x08000000 */
+                uint32 mb0 = (mb > 128u) ? 128u : mb;
+                uint32 sz0 = (mb0 >= 4u) ? ((mb0 / 4u) - 1u) : 0u;
+                uint32 bank0 = 0x2000u | ((sz0 & 0x1Fu) << 8) | 0x20u;
+                uint32 bank1 = 0u;
+                if (mb > 128u) {
+                    uint32 mb1 = (mb - 128u > 128u) ? 128u : (mb - 128u);
+                    uint32 sz1 = (mb1 >= 4u) ? ((mb1 / 4u) - 1u) : 0u;
+                    bank1 = 0x2000u | ((sz1 & 0x1Fu) << 8) | 0x40u;
+                }
+                v = (bank1 << 16) | bank0;
                 break;
             }
             case IMC_MEMCFG1:
-                v = 0;
+            {
+                uint32 mb = (uint32)(ip22_ram_size >> 20);
+                uint32 bank2 = 0u, bank3 = 0u;
+                if (mb > 256u) {
+                    uint32 mb2 = (mb - 256u > 128u) ? 128u : (mb - 256u);
+                    uint32 sz2 = (mb2 >= 4u) ? ((mb2 / 4u) - 1u) : 0u;
+                    bank2 = 0x2000u | ((sz2 & 0x1Fu) << 8) | 0x60u;
+                }
+                if (mb > 384u) {
+                    uint32 mb3 = (mb - 384u > 128u) ? 128u : (mb - 384u);
+                    uint32 sz3 = (mb3 >= 4u) ? ((mb3 / 4u) - 1u) : 0u;
+                    bank3 = 0x2000u | ((sz3 & 0x1Fu) << 8) | 0x80u;
+                }
+                v = (bank3 << 16) | bank2;
                 break;
+            }
             case IMC_RPSS:
                 v = (sim_os_msec() - imc_rpss_t0) * 10000u;
                 break;
@@ -1001,6 +2060,7 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
             }
             *val = v;
         }
+        ip22_io_log_once(pa, is_write, "IMC", width, (uint32)*val);
         return TRUE;
     }
 
@@ -1019,6 +2079,8 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
             if (off == 0x08u) {
                 *val = arcs_boot_entry;
                 arcs_boot_entry = 0;
+            } else if (off == 0x0Cu) {
+                *val = arcs_retry_flag;
             } else {
                 *val = 0;
             }
@@ -1040,22 +2102,22 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
         return TRUE;
     }
 
-    /* HPC3 Ethernet DMA */
-    if (pa >= IP22_PHYS_ENET_DMA && pa < IP22_PHYS_ENET_DMA + 0x2000u) {
+    /* HPC3 Ethernet DMA (RX 0x0000..0x1FFC, TX 0x2000..0x3FFC) */
+    if (pa >= IP22_PHYS_ENET_DMA && pa < IP22_PHYS_ENET_DMA + 0x4000u) {
         uint32 off = (uint32)(pa - IP22_PHYS_ENET_DMA);
         if (is_write) ip22_sq_dma_write(off, (uint32)*val);
         else *val = ip22_sq_dma_read(off);
         return TRUE;
     }
 
-    /* WD33C93B SCSI0/1 PIO */
-    if (pa >= IP22_PHYS_SCSI0_PIO && pa < IP22_PHYS_SCSI0_PIO + 0x100u) {
+    /* WD33C93B SCSI0/1 PIO (0x1FBC0000/0x1FBC8000 + 0x1FBC4000/0x1FBCC000 aliases) */
+    if (pa >= IP22_PHYS_SCSI0_PIO && pa < IP22_PHYS_SCSI1_PIO) {
         uint32 off = (uint32)(pa - IP22_PHYS_SCSI0_PIO);
         if (is_write) ip22_wdsc_pio_write(0, off, (uint32)*val);
         else *val = ip22_wdsc_pio_read(0, off);
         return TRUE;
     }
-    if (pa >= IP22_PHYS_SCSI1_PIO && pa < IP22_PHYS_SCSI1_PIO + 0x100u) {
+    if (pa >= IP22_PHYS_SCSI1_PIO && pa < 0x1FBD0000ULL) {
         uint32 off = (uint32)(pa - IP22_PHYS_SCSI1_PIO);
         if (is_write) ip22_wdsc_pio_write(1, off, (uint32)*val);
         else *val = ip22_wdsc_pio_read(1, off);
@@ -1074,8 +2136,25 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
     if (pa >= IP22_PHYS_SCC_BASE && pa < IP22_PHYS_SCC_BASE + 0x10u) {
         uint32 off = (uint32)(pa - IP22_PHYS_SCC_BASE);
         uint32 scc_off = (off & 0x0Cu) | 1u;
-        if (is_write) mips_scc_write(0, scc_off, (uint32)*val);
-        else *val = mips_scc_read(0, scc_off);
+        if (is_write) {
+            ip22_io_log_once(pa, TRUE, "SCC", width, (uint32)*val & 0xFFu);
+            mips_scc_write(0, scc_off, (uint32)*val);
+        } else {
+            *val = mips_scc_read(0, scc_off);
+            ip22_io_log_once(pa, FALSE, "SCC", width, (uint32)*val);
+        }
+        return TRUE;
+    }
+
+    /* HPC3 PBUS DMA/PIO config space (0x1FBDC000..0x1FBDDFFF) */
+    if (pa >= 0x1FBDC000ULL && pa < 0x1FBDE000ULL) {
+        uint32 idx = (uint32)((pa - 0x1FBDC000ULL) >> 2) & 0x7FFu;
+        if (is_write)
+            hpc3_pbus_cfg[idx] = (uint32)*val;
+        else
+            *val = hpc3_pbus_cfg[idx];
+        ip22_io_log_once(pa, is_write, "PBUS_CFG", width,
+                         is_write ? (uint32)*val : hpc3_pbus_cfg[idx]);
         return TRUE;
     }
 
@@ -1084,9 +2163,10 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
         (!m->is_fullhouse && pa >= IP22_PHYS_INT3_BASE && pa < IP22_PHYS_INT3_BASE + 0x40u)) {
         uint32 base = m->is_fullhouse ? (uint32)IP22_PHYS_INT2_BASE : (uint32)IP22_PHYS_INT3_BASE;
         uint32 off = (uint32)(pa - base);
+        uint32 reg = (off & ~3u) | 3u;
         if (is_write) {
             uint8 v = (uint8)(*val & 0xFFu);
-            switch (off) {
+            switch (reg) {
             case INT2_LOCAL0_MASK:  int_local0_mask = v; ip22_update_irqs(); break;
             case INT2_LOCAL1_MASK:  int_local1_mask = v; ip22_update_irqs(); break;
             case INT2_MAP_MASK0:    int_map_mask0 = v; ip22_update_irqs(); break;
@@ -1100,12 +2180,25 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
             case INT2_TIMER_1:
             case INT2_TIMER_2:
             {
-                uint32 ch = (off - INT2_TIMER_0) >> 2;
-                if (pit_rw[ch] == 3u) {
-                    if (!pit_msb[ch]) pit_count[ch] = (pit_count[ch] & 0xFF00u) | v;
-                    else pit_count[ch] = (pit_count[ch] & 0x00FFu) | ((uint16)v << 8);
+                uint32 ch = (reg - INT2_TIMER_0) >> 2;
+                t_bool arm = FALSE;
+                if (pit_rw[ch] == 1u) {
+                    pit_count[ch] = (pit_count[ch] & 0xFF00u) | v;
+                    arm = TRUE;
+                } else if (pit_rw[ch] == 2u) {
+                    pit_count[ch] = (pit_count[ch] & 0x00FFu) | ((uint16)v << 8);
+                    arm = TRUE;
+                } else if (pit_rw[ch] == 3u) {
+                    if (!pit_msb[ch]) {
+                        pit_count[ch] = (pit_count[ch] & 0xFF00u) | v;
+                    } else {
+                        pit_count[ch] = (pit_count[ch] & 0x00FFu) | ((uint16)v << 8);
+                        arm = TRUE;
+                    }
                     pit_msb[ch] ^= 1u;
                 }
+                if (arm)
+                    pit_armed[ch] = (pit_count[ch] != 0 || pit_mode[ch] == 2u || pit_mode[ch] == 3u) ? 1u : 0u;
                 break;
             }
             case INT2_TIMER_CONTROL:
@@ -1117,8 +2210,10 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
                         pit_latch[ch] = pit_count[ch];
                         pit_latched[ch] = 1u;
                     } else {
+                        pit_mode[ch] = (v >> 1) & 7u;
                         pit_rw[ch] = (uint8)rw;
                         pit_msb[ch] = 0;
+                        pit_armed[ch] = 0u;
                     }
                 }
                 break;
@@ -1127,7 +2222,7 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
             }
         } else {
             uint8 v = 0;
-            switch (off) {
+            switch (reg) {
             case INT2_LOCAL0_STATUS: v = int_local0_stat; break;
             case INT2_LOCAL0_MASK:   v = int_local0_mask; break;
             case INT2_LOCAL1_STATUS: v = int_local1_stat; break;
@@ -1140,7 +2235,7 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
             case INT2_TIMER_1:
             case INT2_TIMER_2:
             {
-                uint32 ch = (off - INT2_TIMER_0) >> 2;
+                uint32 ch = (reg - INT2_TIMER_0) >> 2;
                 uint16 cur = pit_latched[ch] ? pit_latch[ch] : pit_count[ch];
                 if (!pit_msb[ch]) v = (uint8)(cur & 0xFFu);
                 else {
@@ -1155,20 +2250,66 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
             }
             *val = v;
         }
+        ip22_io_log_once(pa, is_write, "IMC", width, (uint32)*val);
         return TRUE;
     }
 
     /* IOC2 (0x1FBD9800..0x1FBD987F) */
     if (pa >= IP22_PHYS_IOC2_BASE && pa < IP22_PHYS_INT3_BASE) {
+        static uint8 kbc_buf[16];
+        static uint8 kbc_head = 0, kbc_tail = 0, kbc_cmd = 0, kbc_next_mouse = 0;
         uint32 off = (uint32)(pa - IP22_PHYS_IOC2_BASE);
+        uint32 reg = (off & ~3u) | 3u;
         if (is_write) {
-            if (off == 0x73u)
-                ioc_write_reg = (uint8)(*val & 0xFFu);
+            uint8 v = (uint8)(*val & 0xFFu);
+            if (reg == 0x43u) {
+                if (kbc_cmd == 0x60u) {
+                    kbc_cmd = 0;
+                } else if (kbc_next_mouse || v == 0xF2u || v == 0xFFu) {
+                    kbc_buf[kbc_tail++ & 15u] = 0xFAu; /* ACK */
+                    if (v == 0xFFu)
+                        kbc_buf[kbc_tail++ & 15u] = kbc_next_mouse ? 0x00u : 0xAAu;
+                    else if (v == 0xF2u && kbc_next_mouse)
+                        kbc_buf[kbc_tail++ & 15u] = 0x00u;
+                    kbc_next_mouse = 0;
+                    ip22_int_set_map(INT2_MAP_KBDMS);
+                }
+            } else if (reg == 0x47u) {
+                kbc_cmd = v;
+                if (v == 0xAAu) {
+                    kbc_buf[kbc_tail++ & 15u] = 0x55u;
+                    ip22_int_set_map(INT2_MAP_KBDMS);
+                } else if (v == 0xABu || v == 0xA9u) {
+                    kbc_buf[kbc_tail++ & 15u] = 0x00u;
+                    ip22_int_set_map(INT2_MAP_KBDMS);
+                } else if (v == 0x20u) {
+                    kbc_buf[kbc_tail++ & 15u] = 0x45u;
+                    ip22_int_set_map(INT2_MAP_KBDMS);
+                } else if (v == 0xD4u) {
+                    kbc_next_mouse = 1u;
+                }
+            } else if (reg == 0x73u) {
+                ioc_write_reg = v;
+            }
         } else {
-            if (off == 0x5Bu) *val = m->ioc_sysid;
-            else if (off == 0x73u) *val = ioc_write_reg;
-            else *val = 0;
+            if (reg == 0x43u) {
+                if (kbc_head != kbc_tail)
+                    *val = kbc_buf[kbc_head++ & 15u];
+                else
+                    *val = 0;
+                if (kbc_head == kbc_tail)
+                    ip22_int_clr_map(INT2_MAP_KBDMS);
+            } else if (reg == 0x47u) {
+                *val = (kbc_head != kbc_tail) ? 0x01u : 0x00u;
+            } else if (reg == 0x5Bu) {
+                *val = m->ioc_sysid;
+            } else if (reg == 0x73u) {
+                *val = ioc_write_reg;
+            } else {
+                *val = 0;
+            }
         }
+        ip22_io_log_once(pa, is_write, "IOC2", width, (uint32)*val);
         return TRUE;
     }
 
@@ -1200,9 +2341,12 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
             }
             *val = v;
         }
+        ip22_io_log_once(pa, is_write, "IMC", width, (uint32)*val);
         return TRUE;
     }
 
+    if (pa >= 0x1F000000ULL)
+        ip22_io_log_once(pa, is_write, "UNHANDLED", width, (uint32)*val);
     if (!is_write)
         *val = 0;
     return TRUE;
@@ -1247,6 +2391,17 @@ static t_stat ip22_reset(DEVICE *dptr)
     int_map_mask0 = 0;
     int_map_mask1 = 0;
     imc_rpss_t0 = sim_os_msec();
-    memset(pit_count, 0xFF, sizeof(pit_count));
+    memset(pit_count, 0, sizeof(pit_count));
+    memset(pit_latch, 0, sizeof(pit_latch));
+    memset(pit_latched, 0, sizeof(pit_latched));
+    memset(pit_rw, 0, sizeof(pit_rw));
+    memset(pit_msb, 0, sizeof(pit_msb));
+    memset(pit_mode, 0, sizeof(pit_mode));
+    memset(pit_armed, 0, sizeof(pit_armed));
+    memset(hpc3_pbus_cfg, 0, sizeof(hpc3_pbus_cfg));
+    io_seen_cnt = 0;
+    mips_irq_clr(0, CAUSE_IP4);
+    mips_irq_clr(0, CAUSE_IP5);
+    sim_activate_after(&ip22_unit, 10000);
     return SCPE_OK;
 }

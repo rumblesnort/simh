@@ -156,18 +156,23 @@ def boot_to_shell(proc, master, buf, read_until, tmp_img: str, attach_nat: bool)
     os.write(master, b"boot 3/rz0/netbsd -s\r")
     if not read_until(b"root device (default sd0a): ", 25.0):
         raise AssertionError("Timed out waiting for root device prompt")
+    time.sleep(0.15)
     os.write(master, b"sd0c\r")
     if not read_until(b"dump device (default sd0b): ", 10.0):
         raise AssertionError("Timed out waiting for dump device prompt")
+    time.sleep(0.15)
     os.write(master, b"\r")
     if not read_until(b"file system (default generic): ", 10.0):
         raise AssertionError("Timed out waiting for file system prompt")
+    time.sleep(0.15)
     os.write(master, b"\r")
     if not read_until(b"init path (default /sbin/init): ", 10.0):
         raise AssertionError("Timed out waiting for init path prompt")
+    time.sleep(0.15)
     os.write(master, b"\r")
     if not read_until(b"Terminal type? ", 20.0):
         raise AssertionError("Timed out waiting for Terminal type? prompt")
+    time.sleep(0.15)
     os.write(master, b"vt100\r")
     if not read_until(b"a: Installation messages in English", 15.0):
         raise AssertionError("Timed out waiting for sysinst language menu")

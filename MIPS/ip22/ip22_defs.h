@@ -63,6 +63,9 @@
 #define IP22_PHYS_IMC_BASE      0x1FA00000ULL
 #define IP22_PHYS_IMC_END       0x1FA02000ULL
 
+#define IP22_PHYS_NG1_BASE      0x1F0F0000ULL
+#define IP22_PHYS_NG1_SIZE      0x00010000u
+
 #define IP22_PHYS_HPC3_BASE     0x1FB80000ULL
 #define IP22_PHYS_HPC3_END      0x1FC00000ULL
 
@@ -70,8 +73,8 @@
 #define IP22_PHYS_SCSI1_DMA     0x1FB92000ULL
 #define IP22_PHYS_ENET_DMA      0x1FB94000ULL
 
-#define IP22_PHYS_SCSI0_PIO     0x1FBC4000ULL
-#define IP22_PHYS_SCSI1_PIO     0x1FBCC000ULL
+#define IP22_PHYS_SCSI0_PIO     0x1FBC0000ULL
+#define IP22_PHYS_SCSI1_PIO     0x1FBC8000ULL
 #define IP22_PHYS_ENET_PIO      0x1FBD4000ULL
 
 #define IP22_PHYS_INT2_BASE     0x1FBD9000ULL
@@ -131,6 +134,7 @@
 #define INT2_L0_MAP0            (1u << 7)
 
 /* INT2/INT3 MAP bits */
+#define INT2_MAP_KBDMS          (1u << 4)
 #define INT2_MAP_SERIAL         (1u << 5)
 
 /* IP22 / IP24 Hardware Model Profiles */
@@ -177,6 +181,7 @@ extern DEVICE ip22_dev;
 extern DEVICE scc0_dev;
 extern DEVICE rz_dev;
 extern DEVICE sq_dev;
+extern DEVICE ng1_dev;
 
 /* WDSC (WD33C93B + HPC3 SCSI DMA) */
 uint32 ip22_wdsc_pio_read(uint32 bus, uint32 off);
@@ -189,6 +194,10 @@ uint32 ip22_sq_pio_read(uint32 off);
 void ip22_sq_pio_write(uint32 off, uint32 val);
 uint32 ip22_sq_dma_read(uint32 off);
 void ip22_sq_dma_write(uint32 off, uint32 val);
+
+/* NG1 (Newport GIO64 Graphics) */
+uint32 ip22_ng1_read(uint32 off, uint32 width);
+void ip22_ng1_write(uint32 off, uint32 width, uint32 val);
 
 /* SCC */
 extern uint32 mips_scc_read(uint32 chip, uint32 offset);

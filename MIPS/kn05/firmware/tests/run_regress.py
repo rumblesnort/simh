@@ -85,6 +85,7 @@ def main() -> int:
         ("test_mipsfair_boot", "test_mipsfair_boot.py", [], 120.0),
         ("test_isis_boot", "test_isis_boot.py", [], 180.0),
         ("test_news5000_boot", "test_news5000_boot.py", [], 180.0),
+        ("test_ip22_boot", "test_ip22_boot.py", [], 120.0),
     ]
 
     if args.only:
@@ -135,6 +136,23 @@ def main() -> int:
                     pass
                 results.append((name, "TIMEOUT", elapsed, 124))
             finally:
+                pid = active_proc.pid
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+                if active_proc.poll() is None:
+                    try:
+                        active_proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+                try:
+                    os.kill(pid, 0)
+                    print(f"[ERROR] {name}: child PID {pid} still alive after cleanup!", file=sys.stderr, flush=True)
+                    if results and results[-1][0] == name:
+                        results[-1] = (name, "FAIL", results[-1][2], 1)
+                except ProcessLookupError:
+                    pass
                 active_proc = None
 
             if results[-1][1] != "PASS" and not args.keep_going:

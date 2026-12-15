@@ -262,6 +262,9 @@ static void emit_add_imm(JIT_CTX *j, uint32 rd, uint32 rn, uint32 imm)
 {
     if (imm <= 0xFFFu) {
         emit32(j, 0x91000000u | (imm << 10) | (rn << 5) | rd);
+    } else if (rd != rn) {
+        emit_mov_imm64(j, rd, (t_uint64)imm);
+        emit32(j, 0x8B000000u | (rd << 16) | (rn << 5) | rd);
     } else {
         emit_mov_imm64(j, A64_X14, (t_uint64)imm);
         emit32(j, 0x8B000000u | (A64_X14 << 16) | (rn << 5) | rd);
@@ -537,9 +540,9 @@ static void emit_mem_op(JIT_CTX *j, const MIPS_CPU *c, uint16 block_ctx,
                 uint32 tbl_off = is_store ? (uint32)offsetof(MIPS_CPU, utlb_write)
                                           : (uint32)offsetof(MIPS_CPU, utlb_read);
                 /* idx = (va >> 12) & 0xFF */
+                emit_add_imm(j, A64_X15, A64_X19, tbl_off);
                 emit32(j, 0xD34C4C00u | (x_va << 5) | A64_X14); /* UBFM x14, x_va, #12, #19 */
                 emit32(j, 0xD37BE800u | (A64_X14 << 5) | A64_X14); /* LSL x14, x14, #5 (* 32) */
-                emit_add_imm(j, A64_X15, A64_X19, tbl_off);
                 emit32(j, 0x8B000000u | (A64_X14 << 16) | (A64_X15 << 5) | A64_X15);
                 /* Check gen == c->utlb_gen */
                 emit_ldr32_off(j, A64_X13, A64_X15, (uint32)offsetof(MIPS_UTLB_ENTRY, gen));
@@ -578,9 +581,9 @@ static void emit_mem_op(JIT_CTX *j, const MIPS_CPU *c, uint16 block_ctx,
         /* User/Supervisor mode: uTLB lookup */
         uint32 tbl_off = is_store ? (uint32)offsetof(MIPS_CPU, utlb_write)
                                   : (uint32)offsetof(MIPS_CPU, utlb_read);
+        emit_add_imm(j, A64_X15, A64_X19, tbl_off);
         emit32(j, 0xD34C4C00u | (x_va << 5) | A64_X14); /* UBFM x14, x_va, #12, #19 */
         emit32(j, 0xD37BE800u | (A64_X14 << 5) | A64_X14); /* LSL x14, x14, #5 */
-        emit_add_imm(j, A64_X15, A64_X19, tbl_off);
         emit32(j, 0x8B000000u | (A64_X14 << 16) | (A64_X15 << 5) | A64_X15);
         emit_ldr32_off(j, A64_X13, A64_X15, (uint32)offsetof(MIPS_UTLB_ENTRY, gen));
         emit_ldr32_off(j, A64_X14, A64_X19, (uint32)offsetof(MIPS_CPU, utlb_gen));

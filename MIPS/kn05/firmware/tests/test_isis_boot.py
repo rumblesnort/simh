@@ -92,6 +92,7 @@ def run_case(name: str, cpu_cmds: str, expected_xmi: str, tmp_disk: str):
             raise RuntimeError(f"[{name}] Timed out waiting for sim>")
         cmds = (
             f"{cpu_cmds}\n"
+            f"SHOW DEVICES\n"
             f"SHOW KN5800\n"
             f"SET RQ0 RAUSER\n"
             f"ATTACH -R RQ0 {tmp_disk}\n"
@@ -102,6 +103,10 @@ def run_case(name: str, cpu_cmds: str, expected_xmi: str, tmp_disk: str):
         if not read_until(b">> ", 5.0):
             raise AssertionError(f"[{name}] Timed out waiting for REX >>:\n{buf.decode('latin1', 'replace')[-800:]}")
         out = buf.decode("latin1", errors="replace")
+        if "DECsystem 5800 Series" not in out or "5900/260" in out:
+            raise AssertionError(f"[{name}] Expected KN5800 banner (not 5900/260):\n{out[-800:]}")
+        if "KN58-XNA-0008" not in out or "KN58-XMI-0001" not in out or "KN58-ROM-0100" not in out or "TQ" not in out:
+            raise AssertionError(f"[{name}] Expected XNA/TQ/KN5800 serials in SHOW DEVICES:\n{out}")
         if expected_xmi not in out:
             raise AssertionError(f"[{name}] Expected {expected_xmi!r} in SHOW KN5800:\n{out}")
 
@@ -141,7 +146,7 @@ def run_ultrix_boot():
             raise RuntimeError("[isis-ultrix-4.5] Timed out waiting for sim>")
         cmds = (
             f"SET CPU 64M\n"
-            f"SET CPU 1CPU\n"
+            f"SET CPU 4CPU\n"
             f"SET RQ0 RAUSER\n"
             f"ATTACH -R RQ0 {ULTRIX_IMG}\n"
             f"LOAD -R {REX}\n"
@@ -158,7 +163,7 @@ def run_ultrix_boot():
         out = buf.decode("latin1", errors="replace")
         for expected in (
             "KN5800 processor",
-            "DECsystem 5810 server",
+            "DECsystem 5840 server",
             "xmi 0 at address 0x11800000",
             "kdm0 at xmi0 node 5",
             "uq24 at kdm0",
@@ -187,6 +192,142 @@ def run_ultrix_boot():
         close_proc(proc, master)
 
 
+def run_smp_4cpu_test():
+    asm_tool = os.path.join(REPO_ROOT, "MIPS", "kn05", "firmware", "tools", "mips_asm.py")
+    smp_src = """
+.org 0xBFC00000
+    j       cpu0_entry
+    nop
+
+.org 0xBFC00400
+cpu0_entry:
+    li      $t0, 0x00400000
+    mtc0    $t0, $status
+    # Clear shared mailbox at 0xA0010000..0xA0010010
+    li      $t0, 0xA0010000
+    sw      $zero, 0($t0)
+    sw      $zero, 4($t0)
+    sw      $zero, 8($t0)
+    sw      $zero, 12($t0)
+
+    # Write secondary CPU start PC (0xBFC00500) to CCA + 0x204/0x208/0x20C
+    li      $t1, 0xBFC00500
+    li      $t2, 0xB0180204
+    sw      $t1, 0($t2)
+    sw      $t1, 4($t2)
+    sw      $t1, 8($t2)
+
+    # Send IPI to CPUs 1, 2, 3 (mask 0x0E) via PA 0x1101000E
+    li      $t3, 0xB101000E
+    sb      $zero, 0($t3)
+
+    # Wait for all 3 secondary CPUs to write (cpu_id | 0x8000)
+wait_smp:
+    lw      $t4, 4($t0)
+    li      $t5, 0x8001
+    bne     $t4, $t5, wait_smp
+    nop
+    lw      $t4, 8($t0)
+    li      $t5, 0x8002
+    bne     $t4, $t5, wait_smp
+    nop
+    lw      $t4, 12($t0)
+    li      $t5, 0x8003
+    bne     $t4, $t5, wait_smp
+    nop
+
+    # Print SMP_4CPU_OK on SSC console (0xB0140088 TXCS / 0xB014008C TXDB)
+    la      $s0, str_ok
+putc_lp:
+    lbu     $t0, 0($s0)
+    beqz    $t0, halt_cpu0
+    nop
+    li      $t1, 0xB0140088
+wait_tx:
+    lw      $t2, 0($t1)
+    andi    $t2, $t2, 0x80
+    beqz    $t2, wait_tx
+    nop
+    li      $t1, 0xB014008C
+    sw      $t0, 0($t1)
+    addiu   $s0, $s0, 1
+    b       putc_lp
+    nop
+
+halt_cpu0:
+    li      $t0, 0xBFF800FC
+    li      $t1, 0x48414C54
+    sw      $t1, 0($t0)
+    b       halt_cpu0
+    nop
+
+.org 0xBFC00500
+sec_entry:
+    # Read v5800csr (0xB0000000) -> low bits = cpu_id, bit 28 = IPI_PEND (0x10000000)
+    li      $t0, 0xB0000000
+    lw      $t1, 0($t0)
+    lui     $t6, 0x1000
+    and     $t6, $t1, $t6
+    beqz    $t6, sec_park
+    nop
+    andi    $t2, $t1, 3
+    # Mark mailbox[cpu_id] = 0x8000 | cpu_id
+    sll     $t3, $t2, 2
+    li      $t4, 0xA0010000
+    addu    $t4, $t4, $t3
+    ori     $t5, $t2, 0x8000
+    sw      $t5, 0($t4)
+sec_park:
+    # Park secondary CPU
+    li      $t0, 0xBFF800FC
+    li      $t1, 0x48414C54
+    sw      $t1, 0($t0)
+sec_spin:
+    b       sec_spin
+    nop
+
+str_ok:
+    .asciiz "SMP_4CPU_OK\\n"
+"""
+    s_fd, s_path = tempfile.mkstemp(prefix="isis_smp_", suffix=".S")
+    os.close(s_fd)
+    b_fd, b_path = tempfile.mkstemp(prefix="isis_smp_", suffix=".bin")
+    os.close(b_fd)
+    try:
+        with open(s_path, "w") as f:
+            f.write(smp_src)
+        subprocess.run([sys.executable, asm_tool, s_path, "-o", b_path, "--base", "0xBFC00000"], check=True)
+        master, slave = pty.openpty()
+        proc = popen_tracked([SIMH], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+        os.close(slave)
+        buf = bytearray()
+        def read_until(pat: bytes, tout: float) -> bool:
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < tout:
+                r, _, _ = select.select([master], [], [], 0.05)
+                if r:
+                    chunk = os.read(master, 4096)
+                    if not chunk:
+                        return False
+                    buf.extend(chunk)
+                    if pat in buf:
+                        return True
+            return False
+        try:
+            if not read_until(b"sim>", 5.0):
+                raise RuntimeError("[isis-smp-4cpu] Timed out waiting for sim>")
+            os.write(master, f"SET CPU 64M\nSET CPU 4CPU\nLOAD -R {b_path}\nGO\n".encode("ascii"))
+            if not read_until(b"SMP_4CPU_OK", 10.0):
+                raise AssertionError(f"[isis-smp-4cpu] Timed out waiting for SMP_4CPU_OK:\n{buf.decode('latin1', 'replace')[-800:]}")
+            print("[isis-smp-4cpu] 4-CPU SMP execution & IPI wakeup PASSED!")
+        finally:
+            close_proc(proc, master)
+    finally:
+        for p in (s_path, b_path):
+            if os.path.exists(p):
+                os.unlink(p)
+
+
 def main():
     install_watchdog(180.0, os.path.basename(__file__))
     tmp_fd, tmp_disk = tempfile.mkstemp(prefix="isis_kdm70_", suffix=".dsk")
@@ -194,8 +335,9 @@ def main():
     with open(tmp_disk, "wb") as f:
         f.truncate(1024 * 1024)
     try:
-        run_case("isis-1cpu-64m", "SET CPU 64M\nSET CPU 1CPU", "Node0=XMP Node4=XMA Node5=KDM70 Node6=XBI", tmp_disk)
-        run_case("isis-4cpu-256m", "SET CPU 256M\nSET CPU 4CPU", "Node0=XMP Node1=XMP Node2=XMP Node3=XMP Node4=XMA Node5=KDM70 Node6=XBI", tmp_disk)
+        run_case("isis-1cpu-64m", "SET CPU 64M\nSET CPU 1CPU", "Node0=XMP Node4=XMA Node5=KDM70(MSCP) Node6=XBI Node7=KDM70(TMSCP) Node8=DEMNA(XNA)", tmp_disk)
+        run_case("isis-4cpu-256m", "SET CPU 256M\nSET CPU 4CPU", "Node0=XMP Node1=XMP Node2=XMP Node3=XMP Node4=XMA Node5=KDM70(MSCP) Node6=XBI Node7=KDM70(TMSCP) Node8=DEMNA(XNA)", tmp_disk)
+        run_smp_4cpu_test()
         run_ultrix_boot()
         print("All Isis (KN5800 DECsystem 5800) XMI/SMP/KDM70 + ULTRIX V4.5 checks PASSED!")
     finally:

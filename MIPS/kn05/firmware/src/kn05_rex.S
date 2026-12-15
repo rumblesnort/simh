@@ -84,6 +84,7 @@
 .equ WS_ARGV,        0xA0001200
 .equ WS_ARG_STRS,    0xA0001240
 .equ WS_ENV,         0xA0001400   # 16 entries * 64 bytes (32 key + 32 val)
+.equ WS_LASTBOOT,    0xA0001800   # 128-byte last boot command line for rex('b')
 .equ WS_BOUNCE,      0xA0004000   # 4 KB aligned DMA bounce buffer
 .equ WS_BOOTBLK,     0x80005000   # 512B sector 0 buffer
 
@@ -214,7 +215,9 @@ probe_done:
     li      $t0, WS_RAM_BYTES
     sw      $s2, 0($t0)
 
-    # Clear env table and set defaults
+    # Clear env table and last-boot buffer, then set defaults
+    li      $t0, WS_LASTBOOT
+    sb      $zero, 0($t0)
     li      $a0, WS_ENV
     li      $a1, 0
     li      $a2, 1024
@@ -245,6 +248,11 @@ skip_cca_env:
 
     # Print banner
     la      $a0, str_banner
+    li      $t0, HAS_CCA
+    beqz    $t0, banner_print
+    nop
+    la      $a0, str_banner_kn5800
+banner_print:
     li      $t0, WS_RAM_BYTES
     lw      $a1, 0($t0)
     srl     $a1, $a1, 20
@@ -335,7 +343,7 @@ rex_callvec:
     .word rex_stub_zero     # 0x9C showfault
     .word rex_gettcinfo     # 0xA0
     .word rex_execute_cmd   # 0xA4
-    .word rex_stub_zero     # 0xA8 rex
+    .word rex_rex           # 0xA8 rex
     .word rex_stub_neg1     # 0xAC bootinit_i
 
 # ============================================================================
@@ -1694,13 +1702,13 @@ rex_bootwrite:
     nop
 
 do_boot:
-    # Build full command line starting with "boot " in KSEG0 0x80001240
+    # Build full command line starting with "boot " in KSEG1 WS_ARG_STRS
     addiu   $t0, $s0, 4
     lbu     $t1, 0($t0)
     li      $t2, 32
     beq     $t1, $t2, db_have_arg
     nop
-    li      $a0, 0x80001240
+    li      $a0, WS_ARG_STRS
     la      $a1, cmd_boot_sp
     jal     rex_strcpy
     nop
@@ -1708,19 +1716,24 @@ do_boot:
     jal     rex_getenv
     nop
     move    $a1, $v0
-    li      $a0, 0x80001240
+    li      $a0, WS_ARG_STRS
     jal     rex_strcat
     nop
-    b       db_tok
+    b       db_save_last
     nop
 db_have_arg:
-    li      $a0, 0x80001240
+    li      $a0, WS_ARG_STRS
     move    $a1, $s0
     jal     rex_strcpy
     nop
+db_save_last:
+    li      $a0, WS_LASTBOOT
+    li      $a1, WS_ARG_STRS
+    jal     rex_strcpy
+    nop
 db_tok:
-    li      $t0, 0x80001240
-    li      $t1, 0x80001200     # KSEG0 argv[]
+    li      $t0, WS_ARG_STRS
+    li      $t1, WS_ARGV        # KSEG1 argv[]
     li      $t2, 0              # argc
 db_tok_lp:
     lbu     $t3, 0($t0)
@@ -1752,7 +1765,7 @@ db_tok_done:
     li      $t3, 0xA0001008
     sw      $t2, 0($t3)     # save argc
 
-    li      $t1, 0x80001200
+    li      $t1, WS_ARGV
     lw      $a0, 4($t1)         # argv[1] = "3/rz0/vmunix"
     jal     rex_bootinit
     nop
@@ -1786,7 +1799,7 @@ db_tok_done:
 
     li      $t3, 0xA0001008
     lw      $a0, 0($t3)     # argc
-    li      $a1, 0x80001200     # KSEG0 argv
+    li      $a1, WS_ARGV        # KSEG1 argv
     li      $a2, DEC_REX_MAGIC
     la      $a3, rex_callvec
     jalr    $s1
@@ -1808,6 +1821,99 @@ rex_stub_zero:
 rex_stub_neg1:
     li      $v0, -1
     jr      $ra
+    nop
+
+# rex(int c) callback (0xA8): 'b' (0x62) = warm reboot, anything else = halt
+rex_rex:
+    li      $t0, 0x62           # 'b'
+    bne     $a0, $t0, rex_halt
+    nop
+
+    # Disable interrupts, enable BEV=1, CU0|CU1
+    li      $t0, 0x30400000
+    mtc0    $t0, $status
+
+    # Flush all TLB entries (64 for R2000/R3000, 48 for R4000/R4400)
+    mfc0    $t0, $prid
+    srl     $t0, $t0, 8
+    andi    $t0, $t0, 0xFF
+    sltiu   $t1, $t0, 4
+    beqz    $t1, rr_tlb_r4k
+    nop
+    li      $t0, 0
+    li      $t1, 64
+    li      $t2, 0x80000000
+    mtc0    $zero, $entrylo0
+rr_tlb_r3k_lp:
+    sll     $t3, $t0, 8
+    mtc0    $t3, $index
+    mtc0    $t2, $entryhi
+    tlbwi
+    addiu   $t0, $t0, 1
+    addiu   $t2, $t2, 0x1000
+    bne     $t0, $t1, rr_tlb_r3k_lp
+    nop
+    b       rr_tlb_done
+    nop
+rr_tlb_r4k:
+    mtc0    $zero, $wired
+    li      $t0, 0
+    li      $t1, 48
+    li      $t2, 0x80000000
+    mtc0    $zero, $pagemask
+    mtc0    $zero, $entrylo0
+    mtc0    $zero, $entrylo1
+rr_tlb_r4k_lp:
+    mtc0    $t0, $index
+    mtc0    $t2, $entryhi
+    tlbwi
+    addiu   $t0, $t0, 1
+    addiu   $t2, $t2, 0x2000
+    bne     $t0, $t1, rr_tlb_r4k_lp
+    nop
+rr_tlb_done:
+
+    # Mask interrupts and stop active IOASIC DMA
+    li      $t1, DMA_MODE_SII
+    bnez    $t1, rr_io_done
+    nop
+    li      $t1, DMA_MODE_UQ
+    bnez    $t1, rr_io_done
+    nop
+    li      $t1, DMA_MODE_PMAZ
+    bnez    $t1, rr_kn02_csr
+    nop
+    li      $t0, IOASIC_IMSK
+    sw      $zero, 0($t0)
+    li      $t0, IOASIC_CSR
+    sw      $zero, 0($t0)
+    b       rr_io_done
+    nop
+rr_kn02_csr:
+    li      $t0, KN02_CSR_ADDR
+    sw      $zero, 0($t0)
+rr_io_done:
+
+    li      $sp, 0x8000FFF0
+    li      $k1, 0
+
+    la      $a0, str_reboot
+    jal     rex_puts
+    nop
+
+    li      $t0, WS_LASTBOOT
+    lbu     $t1, 0($t0)
+    bnez    $t1, rr_exec_last
+    nop
+    la      $a0, cmd_boot
+    b       rr_exec
+    nop
+rr_exec_last:
+    move    $a0, $t0
+rr_exec:
+    jal     rex_execute_cmd
+    nop
+    b       prompt_loop
     nop
 
 # ============================================================================
@@ -1874,6 +1980,11 @@ rex_execute_cmd:
 
 do_cnfg:
     la      $a0, str_cnfg
+    li      $t0, HAS_CCA
+    beqz    $t0, cnfg_print
+    nop
+    la      $a0, str_cnfg_kn5800
+cnfg_print:
     li      $t0, WS_RAM_BYTES
     lw      $a1, 0($t0)
     srl     $a1, $a1, 20
@@ -2010,9 +2121,11 @@ tcinfo_data:
     .word 0     # reserved
 
 str_banner:   .asciiz "\nKN05-AA Clean-Room REX Firmware V1.0\nDECsystem 5900/260 (R4400SC, %d MB RAM)\n"
+str_banner_kn5800: .asciiz "\nKN5800 Clean-Room REX Firmware V1.0\nDECsystem 5800 Series (KN58A R3000, %d MB RAM)\n"
 str_prompt:   .asciiz ">> "
 str_exc:      .asciiz "\n?EXC cause=0x%x epc=0x%x badva=0x%x\n"
 str_cnfg:     .asciiz "KN05-AA  DECsystem 5900/260  R4400SC  %d MB\n"
+str_cnfg_kn5800: .asciiz "KN5800   DECsystem 5800 Series  R3000    %d MB\n"
 str_tc_slot:  .asciiz "TC%d: option present\n"
 str_envfmt:   .asciiz "%s=%s\n"
 str_unknown:  .asciiz "?Unknown command\n"
@@ -2024,6 +2137,7 @@ cmd_boot:     .asciiz "boot"
 cmd_boot_sp:  .asciiz "boot "
 cmd_halt:     .asciiz "halt"
 str_booterr:  .asciiz "?Boot failed\n"
+str_reboot:   .asciiz "\nRebooting...\n"
 env_boot_k:   .asciiz "boot"
 env_boot_v:   .asciiz "3/rz0/vmunix -a"
 env_cons_k:   .asciiz "console"

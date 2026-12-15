@@ -37,6 +37,7 @@
 .equ ARCS_DOORBELL_INIT, 0xBFBF8000
 .equ ARCS_DOORBELL_CALL, 0xBFBF8004
 .equ ARCS_DOORBELL_CMD,  0xBFBF8008
+.equ ARCS_DOORBELL_POLL, 0xBFBF800C
 .equ ARCS_LINEBUF,       0xA8001600
 
 .org 0xBFC00000
@@ -198,8 +199,13 @@ pgs_cr:
 # Common ARCS Firmware Vector Trampoline Dispatcher
 # Called with $t8 = vector index (0..38)
 arcs_fv_dispatch:
+fv_retry:
     li      $t9, ARCS_DOORBELL_CALL
     sw      $t8, 0($t9)
+    li      $t9, ARCS_DOORBELL_POLL
+    lw      $t9, 0($t9)
+    bnez    $t9, fv_retry
+    nop
     jr      $ra
     nop
 
@@ -362,6 +368,135 @@ arcs_fv_dispatch:
     nop
     nop
     li $t8, 39
+    j arcs_fv_dispatch
+    nop
+    nop
+# 32 Private Vector Trampoline Slots (indices 40..71, 0xBFC01280 + (i-40)*16)
+    li $t8, 40
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 41
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 42
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 43
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 44
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 45
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 46
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 47
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 48
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 49
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 50
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 51
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 52
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 53
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 54
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 55
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 56
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 57
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 58
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 59
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 60
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 61
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 62
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 63
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 64
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 65
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 66
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 67
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 68
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 69
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 70
+    j arcs_fv_dispatch
+    nop
+    nop
+    li $t8, 71
     j arcs_fv_dispatch
     nop
     nop
