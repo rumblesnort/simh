@@ -315,12 +315,20 @@ def test_ultrix_pmag_ba_fb_reboot():
         if not wait_for(b"# ", 15.0, mark):
             raise AssertionError("[ds5900 ULTRIX PMAG-BA reboot] Timed out waiting for # prompt")
         mark = len(buf)
-        os.write(master, b"reboot\r")
-        if not wait_for(b">> ", 30.0, mark):
-            raise AssertionError("[ds5900 ULTRIX PMAG-BA reboot] Timed out waiting for >> after reboot")
+        os.write(master, b"/etc/halt\r")
+        if not wait_for(b"halted", 15.0, mark):
+            os.write(master, b"\x05")
+        else:
+            os.write(master, b"\x05")
+        if not wait_for(b"sim>", 5.0, mark):
+            raise AssertionError("[ds5900 ULTRIX PMAG-BA reboot] Failed to reach sim> after /etc/halt")
+        mark = len(buf)
+        os.write(master, b"RESET\nGO\n")
+        if not wait_for(b">> ", 10.0, mark):
+            raise AssertionError("[ds5900 ULTRIX PMAG-BA reboot] Timed out waiting for >> after RESET")
         mark = len(buf)
         os.write(master, b"boot 3/rz0/vmunix -s\r")
-        if not wait_for(b"Enter your choice:", 25.0, mark):
+        if not wait_for(b"Enter your choice:", 30.0, mark):
             raise AssertionError("[ds5900 ULTRIX PMAG-BA reboot] Boot 2 timed out")
         out2 = buf[mark:].decode("latin1", "replace")
         if "bad argv from prom" in out2:

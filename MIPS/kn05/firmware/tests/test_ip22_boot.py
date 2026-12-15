@@ -42,6 +42,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../.."))
 SIMH = os.path.join(ROOT, "BIN/ip22")
 ROM = os.path.join(ROOT, "MIPS/kn05/firmware/build/ip22_arcs.bin")
 ISO = os.path.abspath(os.path.join(ROOT, "../simh-images/netbsd/sgimips/NetBSD-11.1-sgimips.iso"))
+IRIX_DISK = os.environ.get("IRIX_DISK_IMG", "/Volumes/Games/Atlas/MIPS/irix_rz1.dsk")
 
 MODELS = [
     "INDY-R4400", "INDY-R4600", "INDY-R5000", "INDY-R4000",
@@ -142,11 +143,113 @@ def test_ng1_device():
     print("[PASS] IP22 NG1 device (SET NG1 ENABLE/HEADLESS + ARCS hinv) verified")
 
 
+def test_irix_ng1_x11_and_reboot():
+    if not os.path.exists(IRIX_DISK) or not os.access(IRIX_DISK, os.R_OK | os.W_OK):
+        print(f"[SKIP] {IRIX_DISK} not accessible")
+        return
+    master, slave = pty.openpty()
+    proc = popen_tracked([SIMH], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    os.close(slave)
+    buf = b""
+
+    def wait_for(pat: bytes, timeout: float = 120.0, start: int = 0) -> bool:
+        nonlocal buf
+        dl = time.time() + timeout
+        while time.time() < dl:
+            if pat in buf[start:]:
+                return True
+            r, _, _ = select.select([master], [], [], 0.3)
+            if master in r:
+                try:
+                    d = os.read(master, 4096)
+                    if not d:
+                        break
+                    buf += d
+                except OSError:
+                    break
+        return False
+
+    def login_and_hinv(start_idx: int):
+        assert wait_for(b"login:", 240.0, start_idx), "Timed out waiting for IRIX login:"
+        m = len(buf)
+        os.write(master, b"root\r")
+        assert wait_for(b"TERM =", 30.0, m) or wait_for(b"# ", 5.0, m), "Login failed"
+        if b"TERM =" in buf[m:]:
+            m = len(buf)
+            os.write(master, b"\r")
+            assert wait_for(b"# ", 30.0, m), "Timed out waiting for # "
+        m = len(buf)
+        os.write(master, b"hinv\r")
+        assert wait_for(b"# ", 30.0, m), "Timed out on hinv"
+        out_h = buf[m:].decode("latin1", "replace")
+        assert "Graphics board: Indy" in out_h, f"Missing NG1 in hinv:\n{out_h}"
+
+    try:
+        assert wait_for(b"sim>", 10.0), "Timed out waiting for sim>"
+        m = len(buf)
+        ini = (f"set cpu INDY-R4400\nset cpu 128m\nset ng1 enable\nset ng1 headless\n"
+               f"load -r {ROM}\nattach rz1 {IRIX_DISK}\ngo\n")
+        os.write(master, ini.encode())
+        assert wait_for(b">> ", 15.0, m), "Timed out waiting for >> "
+        m = len(buf)
+        os.write(master, b"boot\r")
+        login_and_hinv(m)
+
+        m = len(buf)
+        os.write(master, b"/usr/bin/X11/Xsgi :0 >& /tmp/xsgi.log &\r")
+        assert wait_for(b"# ", 30.0, m)
+        time.sleep(5.0)
+        m = len(buf)
+        os.write(master, b"setenv DISPLAY :0; /usr/bin/X11/xdpyinfo | head -n 10\r")
+        assert wait_for(b"# ", 30.0, m)
+        assert b"Silicon Graphics" in buf[m:], "xdpyinfo did not connect to Xsgi"
+        m = len(buf)
+        os.write(master, b"/usr/bin/X11/4Dwm &\r")
+        assert wait_for(b"# ", 15.0, m)
+        m = len(buf)
+        os.write(master, b"/usr/bin/X11/xclock &\r")
+        assert wait_for(b"# ", 15.0, m)
+        time.sleep(2.0)
+        m = len(buf)
+        os.write(master, b"ps -ef | grep -E 'Xsgi|4Dwm|xclock'\r")
+        assert wait_for(b"# ", 30.0, m)
+        ps_out = buf[m:].decode("latin1", "replace")
+        assert "Xsgi" in ps_out and "4Dwm" in ps_out and "xclock" in ps_out, f"Missing X11 procs:\n{ps_out}"
+
+        # Reboot from framebuffer
+        m = len(buf)
+        os.write(master, b"reboot\r")
+        assert wait_for(b">> ", 120.0, m), "Timed out waiting for >> after reboot"
+        time.sleep(0.5)
+        m = len(buf)
+        os.write(master, b"boot\r")
+        login_and_hinv(m)
+
+        # Verify NG1 draw/pixel counters
+        m = len(buf)
+        os.write(master, b"\x05")
+        assert wait_for(b"sim>", 10.0, m)
+        m = len(buf)
+        os.write(master, b"e ng1 draw_ops\ne ng1 pixels\n")
+        assert wait_for(b"PIXELS:", 10.0, m)
+        ng1_out = buf[m:].decode("latin1", "replace")
+        import re
+        d_m = re.search(r"DRAW_OPS:\s*([0-9]+)", ng1_out)
+        p_m = re.search(r"PIXELS:\s*([0-9]+)", ng1_out)
+        d_ops = int(d_m.group(1)) if d_m else 0
+        pix = int(p_m.group(1)) if p_m else 0
+        assert d_ops > 1000 and pix > 1000, f"Expected DRAW_OPS/PIXELS > 1000, got {d_ops}/{pix}"
+        print(f"[PASS] IP22 IRIX 6.5.22m NG1 + Xsgi + 4Dwm + xclock + reboot from FB (DRAW_OPS={d_ops}, PIXELS={pix})")
+    finally:
+        safe_close_proc(proc, master)
+
+
 def main():
-    install_watchdog(120.0, os.path.basename(__file__))
+    install_watchdog(480.0, os.path.basename(__file__))
     test_models()
     test_ng1_device()
     test_arcs_and_ip2xboot()
+    test_irix_ng1_x11_and_reboot()
     print("All SGI IP22/IP24 checks PASSED!")
 
 

@@ -51,6 +51,8 @@
 
 extern UNIT cpu_unit;
 extern DEVICE rz_dev;
+extern DEVICE scc0_dev;
+extern DEVICE sq_dev;
 
 /* ======================================================================
    1. IP22 / IP24 Hardware Model Profiles
@@ -1242,6 +1244,7 @@ static void arcs_handle_fv_call(uint32 vec_idx)
         break;
     case 5: /* Restart */
     case 6: /* Reboot */
+    case 7: /* EnterInteractiveMode */
     {
         uint32 fi;
         for (fi = 2u; fi < 16u; fi++) {
@@ -1250,14 +1253,24 @@ static void arcs_handle_fv_call(uint32 vec_idx)
             arcs_fds[fi].open = FALSE;
         }
         int_local0_stat = 0;
+        int_local0_mask = 0;
         int_local1_stat = 0;
+        int_local1_mask = 0;
         int_map_stat = 0;
-        c->cp0[CP0_STATUS] = 0x00400000u; /* BEV=1 */
-        c->pc = SEXT32(0xBFC00000u);
+        if (scc0_dev.reset) scc0_dev.reset(&scc0_dev);
+        if (rz_dev.reset)   rz_dev.reset(&rz_dev);
+        if (sq_dev.reset)   sq_dev.reset(&sq_dev);
+        memset(c->tlb, 0, sizeof(c->tlb));
+        c->cp0[CP0_STATUS] = 0x00400000u; /* BEV=1, IE=0 */
+        c->cp0[CP0_CAUSE] = 0;
+        c->cp0[CP0_WIRED] = 0;
+        c->cp0[CP0_ENTRYHI] = 0;
+        c->cp0[CP0_COMPARE] = 0;
+        c->gpr[31] = SEXT32(0xBFC00000u); /* jr $ra in arcs_fv_dispatch -> _reset */
+        mips_utlb_invalidate(c);
         mips_ifetch_invalidate_all();
         return;
     }
-    case 7: /* EnterInteractiveMode */
     case 8: /* ReturnFromMain */
         c->halted = TRUE;
         break;

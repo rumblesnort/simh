@@ -395,13 +395,13 @@ static uint32 ng1_dcb_read(void)
             ng1.vc2_regs[0x1Fu] = (uint16)(raddr + 1u);
         }
     } else if (addr == DCB_CMAP0 || addr == DCB_CMAP1 || addr == DCB_CMAPALL) {
-        if (crs == 0)      v = 0x08u; /* FIFO ready */
+        if (crs == 0 || crs == 4) v = 0x08u; /* CMAP_STATUS_READY */
         else if (crs == 6) v = 0x05u; /* Rev 5 */
         else if (crs == 3) v = ng1.cmap[ng1.cmap_idx & 0x1FFFu];
     } else if (addr == DCB_XMAP0 || addr == DCB_XMAP1 || addr == DCB_XMAPALL) {
         if (crs == 0)      v = ng1.xmap_cfg;
         else if (crs == 1) v = 0x05u; /* Rev 5 */
-        else if (crs == 2) v = 0x03u; /* XM9_FIFO_3_AVAIL (slots available) */
+        else if (crs == 2) v = 0x02u; /* XM9_FIFO_EMPTY */
         else if (crs >= 4) v = ng1.xmap_modes[ng1.xmap_mode_idx & 0x1Fu];
     } else if (addr == DCB_BT445) {
         v = ng1.bt445_regs[ng1.bt445_addr];
