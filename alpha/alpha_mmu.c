@@ -60,6 +60,48 @@ extern uint32 cm_eacc, cm_racc, cm_wacc;
 extern jmp_buf save_env;
 extern UNIT cpu_unit;
 
+/* PERF [Portable C: macOS ARM64, Linux ARM64, Linux x86_64]: 256-entry
+   direct-mapped micro-TLB + 8 KB ifetch_page cache with generation-counter
+   invalidation. */
+ALPHA_UTLB_ENTRY alpha_utlb_ifetch[ALPHA_UTLB_SIZE];
+ALPHA_UTLB_ENTRY alpha_utlb_read[ALPHA_UTLB_SIZE];
+ALPHA_UTLB_ENTRY alpha_utlb_write[ALPHA_UTLB_SIZE];
+ALPHA_IFETCH_PAGE alpha_ifetch_page;
+uint32 alpha_utlb_gen = 1u;
+
+void alpha_utlb_flush (void)
+{
+alpha_utlb_gen++;
+if (alpha_utlb_gen == 0u) {
+    alpha_utlb_gen = 1u;
+    memset (alpha_utlb_ifetch, 0, sizeof (alpha_utlb_ifetch));
+    memset (alpha_utlb_read, 0, sizeof (alpha_utlb_read));
+    memset (alpha_utlb_write, 0, sizeof (alpha_utlb_write));
+    }
+alpha_ifetch_page.valid = 0u;
+}
+
+static inline t_uint64 alpha_utlb_translate_d (t_uint64 va, uint32 acc,
+                                               ALPHA_UTLB_ENTRY *tbl)
+{
+t_uint64 vpage = va & ~ALPHA_PAGE_MASK;
+uint32 idx = (uint32) ((va >> ALPHA_PAGE_SHIFT) & ALPHA_UTLB_MASK);
+ALPHA_UTLB_ENTRY *e = &tbl[idx];
+t_uint64 pa, ppage;
+
+if ((e->gen == alpha_utlb_gen) && (e->vpn_tag == vpage))
+    return e->phys_page | (va & ALPHA_PAGE_MASK);
+
+pa = trans_d (va, acc);
+ppage = pa & ~ALPHA_PAGE_MASK;
+e->vpn_tag = vpage;
+e->phys_page = ppage;
+e->host_page = (ADDR_IS_MEM (ppage) && ((ppage + ALPHA_PAGE_SIZE) <= MEMSIZE))
+    ? ((uint8 *) M + ppage) : NULL;
+e->gen = alpha_utlb_gen;
+return pa;
+}
+
 /* Read virtual aligned
 
    Inputs:
@@ -72,7 +114,7 @@ t_uint64 ReadB (t_uint64 va)
 {
 t_uint64 pa;
 
-if (dmapen) pa = trans_d (va, cm_racc);                 /* mapping on? */
+if (dmapen) pa = alpha_utlb_translate_d (va, cm_racc, alpha_utlb_read);
 else pa = va;
 return ReadPB (pa);
 }
@@ -82,7 +124,7 @@ t_uint64 ReadW (t_uint64 va)
 t_uint64 pa;
 
 if (va & 1) ABORT1 (va, EXC_ALIGN);                     /* must be W aligned */
-if (dmapen) pa = trans_d (va, cm_racc);                 /* mapping on? */
+if (dmapen) pa = alpha_utlb_translate_d (va, cm_racc, alpha_utlb_read);
 else pa = va;
 return ReadPW (pa);
 }
@@ -92,7 +134,7 @@ t_uint64 ReadL (t_uint64 va)
 t_uint64 pa;
 
 if (va & 3) ABORT1 (va, EXC_ALIGN);                     /* must be L aligned */
-if (dmapen) pa = trans_d (va, cm_racc);                 /* mapping on? */
+if (dmapen) pa = alpha_utlb_translate_d (va, cm_racc, alpha_utlb_read);
 else pa = va;
 return ReadPL (pa);
 }
@@ -102,7 +144,7 @@ t_uint64 ReadQ (t_uint64 va)
 t_uint64 pa;
 
 if (va & 7) ABORT1 (va, EXC_ALIGN);                     /* must be Q aligned */
-if (dmapen) pa = trans_d (va, cm_racc);                 /* mapping on? */
+if (dmapen) pa = alpha_utlb_translate_d (va, cm_racc, alpha_utlb_read);
 else pa = va;
 return ReadPQ (pa);
 }
@@ -129,14 +171,45 @@ else pa = va;
 return ReadPQ (pa);
 }
 
-/* Read instruction */
+/* Read instruction (slow path; populates 8 KB ifetch_page cache) */
 
-uint32 ReadI (t_uint64 va)
+uint32 ReadI_slow (t_uint64 va)
 {
-t_uint64 pa;
+t_uint64 pa, vpage, ppage;
 
-if (!pal_mode) pa = trans_i (va);                       /* mapping on? */
-else pa = va;
+va &= ~((t_uint64) 3);
+
+if (!pal_mode) {
+    vpage = va & ~ALPHA_PAGE_MASK;
+    uint32 idx = (uint32) ((va >> ALPHA_PAGE_SHIFT) & ALPHA_UTLB_MASK);
+    ALPHA_UTLB_ENTRY *e = &alpha_utlb_ifetch[idx];
+    if ((e->gen == alpha_utlb_gen) && (e->vpn_tag == vpage)) {
+        ppage = e->phys_page;
+        pa = ppage | (va & ALPHA_PAGE_MASK);
+        }
+    else {
+        pa = trans_i (va);
+        ppage = pa & ~ALPHA_PAGE_MASK;
+        e->vpn_tag = vpage;
+        e->phys_page = ppage;
+        e->host_page = (ADDR_IS_MEM (ppage) && ((ppage + ALPHA_PAGE_SIZE) <= MEMSIZE))
+            ? ((uint8 *) M + ppage) : NULL;
+        e->gen = alpha_utlb_gen;
+        }
+    }
+else {
+    vpage = va & ~ALPHA_PAGE_MASK;
+    pa = va;
+    ppage = pa & ~ALPHA_PAGE_MASK;
+    }
+
+if (ADDR_IS_MEM (ppage) && ((ppage + ALPHA_PAGE_SIZE) <= MEMSIZE)) {
+    alpha_ifetch_page.vpage_base = vpage;
+    alpha_ifetch_page.ppage_base = ppage;
+    alpha_ifetch_page.host_page = (const uint8 *) M + ppage;
+    alpha_ifetch_page.gen = alpha_utlb_gen;
+    alpha_ifetch_page.valid = 1u;
+    }
 return (uint32) ReadPL (pa);
 }
 
@@ -153,7 +226,7 @@ void WriteB (t_uint64 va, t_uint64 dat)
 {
 t_uint64 pa;
 
-if (dmapen) pa = trans_d (va, cm_wacc);                 /* mapping on? */
+if (dmapen) pa = alpha_utlb_translate_d (va, cm_wacc, alpha_utlb_write);
 else pa = va;
 WritePB (pa, dat);
 return;
@@ -164,7 +237,7 @@ void WriteW (t_uint64 va, t_uint64 dat)
 t_uint64 pa;
 
 if (va & 1) ABORT1 (va, EXC_ALIGN);                     /* must be W aligned */
-if (dmapen) pa = trans_d (va, cm_wacc);                 /* mapping on? */
+if (dmapen) pa = alpha_utlb_translate_d (va, cm_wacc, alpha_utlb_write);
 else pa = va;
 WritePW (pa, dat);
 return;
@@ -175,7 +248,7 @@ void WriteL (t_uint64 va, t_uint64 dat)
 t_uint64 pa;
 
 if (va & 3) ABORT1 (va, EXC_ALIGN);                     /* must be L aligned */
-if (dmapen) pa = trans_d (va, cm_wacc);                 /* mapping on? */
+if (dmapen) pa = alpha_utlb_translate_d (va, cm_wacc, alpha_utlb_write);
 else pa = va;
 WritePL (pa, dat);
 return;
@@ -186,7 +259,7 @@ void WriteQ (t_uint64 va, t_uint64 dat)
 t_uint64 pa;
 
 if (va & 7) ABORT1 (va, EXC_ALIGN);                     /* must be Q aligned */
-if (dmapen) pa = trans_d (va, cm_wacc);                 /* mapping on? */
+if (dmapen) pa = alpha_utlb_translate_d (va, cm_wacc, alpha_utlb_write);
 else pa = va;
 WritePQ (pa, dat);
 return;
@@ -216,93 +289,5 @@ WritePQ (pa, dat);
 return;
 }
 
-/* Read and write physical aligned - access point to I/O */
-
-INLINE t_uint64 ReadPB (t_uint64 pa)
-{
-t_uint64 val;
-
-if (ADDR_IS_MEM (pa)) {
-    uint32 bo = ((uint32) pa) & 07;
-    return (((M[pa >> 3] >> (bo << 3))) & M8);
-    }
-if (ReadIO (pa, &val, L_BYTE)) return val;
-return 0;
-}
-
-INLINE t_uint64 ReadPW (t_uint64 pa)
-{
-t_uint64 val;
-
-if (ADDR_IS_MEM (pa)) {
-    uint32 bo = ((uint32) pa) & 06;
-    return (((M[pa >> 3] >> (bo << 3))) & M16);
-    }
-if (ReadIO (pa, &val, L_WORD)) return val;
-return 0;
-}
-
-INLINE t_uint64 ReadPL (t_uint64 pa)
-{
-t_uint64 val;
-
-if (ADDR_IS_MEM (pa)) {
-    if (pa & 4) return (((M[pa >> 3] >> 32)) & M32);
-    return ((M[pa >> 3]) & M32);
-    }
-if (ReadIO (pa, &val, L_LONG)) return val;
-return 0;
-}
-
-INLINE t_uint64 ReadPQ (t_uint64 pa)
-{
-t_uint64 val;
-
-if (ADDR_IS_MEM (pa)) return M[pa >> 3];
-if (ReadIO (pa, &val, L_QUAD)) return val;
-return 0;
-}
-
-INLINE void WritePB (t_uint64 pa, t_uint64 dat)
-{
-dat = dat & M8;
-if (ADDR_IS_MEM (pa)) {
-    uint32 bo = ((uint32) pa) & 07;
-    M[pa >> 3] = (M[pa >> 3] & ~(((t_uint64) M8) << (bo << 3))) |
-        (dat << (bo << 3));
-    }
-else WriteIO (pa, dat, L_BYTE);
-return;
-}
-
-INLINE void WritePW (t_uint64 pa, t_uint64 dat)
-{
-dat = dat & M16;
-if (ADDR_IS_MEM (pa)) {
-    uint32 bo = ((uint32) pa) & 06;
-    M[pa >> 3] = (M[pa >> 3] & ~(((t_uint64) M16) << (bo << 3))) |
-        (dat << (bo << 3));
-    }
-else WriteIO (pa, dat, L_WORD);
-return;
-}
-
-INLINE void WritePL (t_uint64 pa, t_uint64 dat)
-{
-dat = dat & M32;
-if (ADDR_IS_MEM (pa)) {
-    if (pa & 4) M[pa >> 3] = (M[pa >> 3] & M32) |
-        (dat << 32);
-    else M[pa >> 3] = (M[pa >> 3] & ~((t_uint64) M32)) | dat;
-    }
-else WriteIO (pa, dat, L_LONG);
-return;
-}
-
-INLINE void WritePQ (t_uint64 pa, t_uint64 dat)
-{
-if (ADDR_IS_MEM (pa)) M[pa >> 3] = dat;
-else WriteIO (pa, dat, L_QUAD);
-return;
-}
+/* ReadPB..WritePQ are static inline in alpha_defs.h */
 

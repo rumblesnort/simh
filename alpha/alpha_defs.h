@@ -34,9 +34,10 @@
 #define _ALPHA_DEFS_H_  0
 
 #include "sim_defs.h"
+#include "alpha_caps.h"
 #include <setjmp.h>
 
-#define INLINE
+/* INLINE removed: physical RAM fast paths use static inline in alpha_defs.h */
 
 /* Rename of global PC variable to avoid namespace conflicts on some platforms */
 
@@ -462,19 +463,94 @@ enum opcodes {
     OP_BLBS,  OP_BNE,   OP_BGE,   OP_BGT
     };
 
+/* PERF [Portable C: macOS ARM64, Linux ARM64, Linux x86_64]: 256-entry
+   direct-mapped micro-TLB and 8 KB instruction-fetch page cache, plus true
+   static inline physical RAM fast paths (ReadPB..WritePQ, ReadI). */
+
+#define ALPHA_UTLB_SIZE  256u
+#define ALPHA_UTLB_MASK  (ALPHA_UTLB_SIZE - 1u)
+#define ALPHA_PAGE_SHIFT 13u
+#define ALPHA_PAGE_SIZE  8192ULL
+#define ALPHA_PAGE_MASK  (ALPHA_PAGE_SIZE - 1ULL)
+
+typedef struct {
+    t_uint64 vpn_tag;                                   /* VA & ~ALPHA_PAGE_MASK */
+    t_uint64 phys_page;                                 /* PA & ~ALPHA_PAGE_MASK */
+    uint8   *host_page;                                 /* (uint8 *)M + phys_page, or NULL */
+    uint32   gen;                                       /* matches alpha_utlb_gen */
+    uint32   pad;
+} ALPHA_UTLB_ENTRY;
+
+typedef struct {
+    t_uint64 vpage_base;                                /* VA & ~ALPHA_PAGE_MASK */
+    t_uint64 ppage_base;                                /* PA & ~ALPHA_PAGE_MASK */
+    const uint8 *host_page;                             /* (const uint8 *)M + ppage_base */
+    uint32   gen;                                       /* matches alpha_utlb_gen */
+    uint32   valid;                                     /* 1 if populated */
+} ALPHA_IFETCH_PAGE;
+
+extern t_uint64 *M;
+extern UNIT cpu_unit;
+extern uint32 alpha_irq_dirty;
+extern uint32 alpha_utlb_gen;
+extern ALPHA_UTLB_ENTRY alpha_utlb_ifetch[ALPHA_UTLB_SIZE];
+extern ALPHA_UTLB_ENTRY alpha_utlb_read[ALPHA_UTLB_SIZE];
+extern ALPHA_UTLB_ENTRY alpha_utlb_write[ALPHA_UTLB_SIZE];
+extern ALPHA_IFETCH_PAGE alpha_ifetch_page;
+
+void alpha_utlb_flush (void);
+uint32 ReadI_slow (t_uint64 va);
+
+#include "alpha_jit.h"
+
+static inline void alpha_ifetch_check_store_pa (t_uint64 pa, uint32 width)
+{
+if (alpha_ifetch_page.valid &&
+    ((pa & ~ALPHA_PAGE_MASK) == alpha_ifetch_page.ppage_base))
+    alpha_ifetch_page.valid = 0u;
+alpha_jit_invalidate_phys (pa, (t_uint64) width);
+}
+
+static inline void alpha_ifetch_invalidate_phys (t_uint64 pa, t_uint64 len)
+{
+if (len == 0)
+    return;
+if (alpha_ifetch_page.valid) {
+    t_uint64 p0 = pa & ~ALPHA_PAGE_MASK;
+    t_uint64 p1 = (pa + len - 1ULL) & ~ALPHA_PAGE_MASK;
+    if (alpha_ifetch_page.ppage_base >= p0 && alpha_ifetch_page.ppage_base <= p1)
+        alpha_ifetch_page.valid = 0u;
+    }
+alpha_jit_invalidate_phys (pa, len);
+}
+
 /* Function prototypes */
 
-uint32 ReadI (t_uint64 va);
+static inline uint32 ReadI (t_uint64 va)
+{
+va &= ~((t_uint64) 3);
+if (alpha_ifetch_page.valid &&
+    (alpha_ifetch_page.gen == alpha_utlb_gen) &&
+    ((va & ~ALPHA_PAGE_MASK) == alpha_ifetch_page.vpage_base)) {
+#if ALPHA_HOST_LITTLE_ENDIAN
+    uint32 insn;
+    memcpy (&insn, alpha_ifetch_page.host_page + (va & ALPHA_PAGE_MASK), 4u);
+    return insn;
+#else
+    t_uint64 pa = alpha_ifetch_page.ppage_base | (va & ALPHA_PAGE_MASK);
+    if (pa & 4u) return (uint32) ((M[pa >> 3] >> 32) & M32);
+    return (uint32) (M[pa >> 3] & M32);
+#endif
+    }
+return ReadI_slow (va);
+}
+
 t_uint64 ReadB (t_uint64 va);
 t_uint64 ReadW (t_uint64 va);
 t_uint64 ReadL (t_uint64 va);
 t_uint64 ReadQ (t_uint64 va);
 t_uint64 ReadAccL (t_uint64 va, uint32 acc);
 t_uint64 ReadAccQ (t_uint64 va, uint32 acc);
-INLINE t_uint64 ReadPB (t_uint64 pa);
-INLINE t_uint64 ReadPW (t_uint64 pa);
-INLINE t_uint64 ReadPL (t_uint64 pa);
-INLINE t_uint64 ReadPQ (t_uint64 pa);
 t_bool ReadIO (t_uint64 pa, t_uint64 *val, uint32 lnt);
 void WriteB (t_uint64 va, t_uint64 dat);
 void WriteW (t_uint64 va, t_uint64 dat);
@@ -482,11 +558,142 @@ void WriteL (t_uint64 va, t_uint64 dat);
 void WriteQ (t_uint64 va, t_uint64 dat);
 void WriteAccL (t_uint64 va, t_uint64 dat, uint32 acc);
 void WriteAccQ (t_uint64 va, t_uint64 dat, uint32 acc);
-INLINE void WritePB (t_uint64 pa, t_uint64 dat);
-INLINE void WritePW (t_uint64 pa, t_uint64 dat);
-INLINE void WritePL (t_uint64 pa, t_uint64 dat);
-INLINE void WritePQ (t_uint64 pa, t_uint64 dat);
 t_bool WriteIO (t_uint64 pa, t_uint64 val, uint32 lnt);
+
+/* PERF [Little-Endian 64-bit: ARM64 + Linux x86_64]: True static inline
+   physical RAM fast paths; MMIO falls through to ReadIO/WriteIO and marks
+   alpha_irq_dirty = 1u. */
+static inline t_uint64 ReadPB (t_uint64 pa)
+{
+t_uint64 val;
+if (ADDR_IS_MEM (pa)) {
+#if ALPHA_HOST_LITTLE_ENDIAN
+    return (t_uint64) ((const uint8 *) M)[pa];
+#else
+    uint32 bo = ((uint32) pa) & 07;
+    return (((M[pa >> 3] >> (bo << 3))) & M8);
+#endif
+    }
+alpha_irq_dirty = 1u;
+if (ReadIO (pa, &val, L_BYTE)) return val;
+return 0;
+}
+
+static inline t_uint64 ReadPW (t_uint64 pa)
+{
+t_uint64 val;
+if (ADDR_IS_MEM (pa)) {
+#if ALPHA_HOST_LITTLE_ENDIAN
+    uint16 v;
+    memcpy (&v, (const uint8 *) M + pa, 2u);
+    return (t_uint64) v;
+#else
+    uint32 bo = ((uint32) pa) & 06;
+    return (((M[pa >> 3] >> (bo << 3))) & M16);
+#endif
+    }
+alpha_irq_dirty = 1u;
+if (ReadIO (pa, &val, L_WORD)) return val;
+return 0;
+}
+
+static inline t_uint64 ReadPL (t_uint64 pa)
+{
+t_uint64 val;
+if (ADDR_IS_MEM (pa)) {
+#if ALPHA_HOST_LITTLE_ENDIAN
+    uint32 v;
+    memcpy (&v, (const uint8 *) M + pa, 4u);
+    return (t_uint64) v;
+#else
+    if (pa & 4) return (((M[pa >> 3] >> 32)) & M32);
+    return ((M[pa >> 3]) & M32);
+#endif
+    }
+alpha_irq_dirty = 1u;
+if (ReadIO (pa, &val, L_LONG)) return val;
+return 0;
+}
+
+static inline t_uint64 ReadPQ (t_uint64 pa)
+{
+t_uint64 val;
+if (ADDR_IS_MEM (pa)) return M[pa >> 3];
+alpha_irq_dirty = 1u;
+if (ReadIO (pa, &val, L_QUAD)) return val;
+return 0;
+}
+
+static inline void WritePB (t_uint64 pa, t_uint64 dat)
+{
+dat = dat & M8;
+if (ADDR_IS_MEM (pa)) {
+#if ALPHA_HOST_LITTLE_ENDIAN
+    ((uint8 *) M)[pa] = (uint8) dat;
+#else
+    uint32 bo = ((uint32) pa) & 07;
+    M[pa >> 3] = (M[pa >> 3] & ~(((t_uint64) M8) << (bo << 3))) |
+        (dat << (bo << 3));
+#endif
+    alpha_ifetch_check_store_pa (pa, 1u);
+    }
+else {
+    alpha_irq_dirty = 1u;
+    WriteIO (pa, dat, L_BYTE);
+    }
+}
+
+static inline void WritePW (t_uint64 pa, t_uint64 dat)
+{
+dat = dat & M16;
+if (ADDR_IS_MEM (pa)) {
+#if ALPHA_HOST_LITTLE_ENDIAN
+    uint16 v = (uint16) dat;
+    memcpy ((uint8 *) M + pa, &v, 2u);
+#else
+    uint32 bo = ((uint32) pa) & 06;
+    M[pa >> 3] = (M[pa >> 3] & ~(((t_uint64) M16) << (bo << 3))) |
+        (dat << (bo << 3));
+#endif
+    alpha_ifetch_check_store_pa (pa, 2u);
+    }
+else {
+    alpha_irq_dirty = 1u;
+    WriteIO (pa, dat, L_WORD);
+    }
+}
+
+static inline void WritePL (t_uint64 pa, t_uint64 dat)
+{
+dat = dat & M32;
+if (ADDR_IS_MEM (pa)) {
+#if ALPHA_HOST_LITTLE_ENDIAN
+    uint32 v = (uint32) dat;
+    memcpy ((uint8 *) M + pa, &v, 4u);
+#else
+    if (pa & 4) M[pa >> 3] = (M[pa >> 3] & M32) |
+        (dat << 32);
+    else M[pa >> 3] = (M[pa >> 3] & ~((t_uint64) M32)) | dat;
+#endif
+    alpha_ifetch_check_store_pa (pa, 4u);
+    }
+else {
+    alpha_irq_dirty = 1u;
+    WriteIO (pa, dat, L_LONG);
+    }
+}
+
+static inline void WritePQ (t_uint64 pa, t_uint64 dat)
+{
+if (ADDR_IS_MEM (pa)) {
+    M[pa >> 3] = dat;
+    alpha_ifetch_check_store_pa (pa, 8u);
+    }
+else {
+    alpha_irq_dirty = 1u;
+    WriteIO (pa, dat, L_QUAD);
+    }
+}
 uint32 mmu_set_cm (uint32 mode);
 void mmu_set_icm (uint32 mode);
 void mmu_set_dcm (uint32 mode);

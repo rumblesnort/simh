@@ -435,9 +435,9 @@ switch (abval) {
     case EXC_BVA+EXC_E:                                 /* instr bad VA */
     case EXC_ACV+EXC_E:                                 /* instr ACV */
         ev5_itb_tag = VA_GETVPN (PC);                   /* fault VPN */
-        if (ev5_icsr & ICSR_NT)                         /* formatted addr */
-            ev5_iva_form = ev5_ivptbr | FMT_IVA_NT (PC);
-        else ev5_iva_form = ev5_ivptbr | FMT_IVA_VMS (PC);
+        if (itlb_spage & SPEN_32)                       /* formatted addr */
+            ev5_iva_form = FMT_IVA_NT (PC);
+        else ev5_iva_form = FMT_IVA_VMS (PC);
         return ev5_palent (PC, PALO_IACV);
 
     case EXC_ACV+EXC_R:                                 /* data read ACV */
@@ -454,9 +454,9 @@ switch (abval) {
 
     case EXC_TBM + EXC_E:                               /* TLB miss */
         ev5_itb_tag = VA_GETVPN (PC);                   /* fault VPN */
-        if (ev5_icsr & ICSR_NT)                         /* formatted addr */
-            ev5_iva_form = ev5_ivptbr | FMT_IVA_NT (PC);
-        else ev5_iva_form = ev5_ivptbr | FMT_IVA_VMS (PC);
+        if (itlb_spage & SPEN_32)                       /* formatted addr */
+            ev5_iva_form = FMT_IVA_NT (PC);
+        else ev5_iva_form = FMT_IVA_VMS (PC);
         return ev5_palent (PC, PALO_ITBM);
 
     case EXC_TBM + EXC_R:                               /* data TB miss read */
@@ -494,11 +494,12 @@ t_stat pal_proc_inst (uint32 fnc)
 {
 uint32 off = (fnc & 0x3F) << 6;
 
+if (pal_mode && (fnc == 0)) return STOP_HALT;
 if (fnc & 0x80) return ev5_palent (PC, PALO_CALLUNPR + off);
-if (itlb_cm != MODE_K) ABORT (EXC_RSVI);
-if ((fnc == 0x3E) && sim_idle_enab && !pal_eval_intr (1))
+if (!pal_mode && (itlb_cm != MODE_K)) ABORT (EXC_RSVI);
+if ((pal_type != PAL_NT) && (fnc == 0x3E) && sim_idle_enab && !pal_eval_intr (1))
     sim_idle (TMR_CLK, 0);
-if ((fnc == 0x09) && (R[16] == 0x43) && srm_try_ccb ())
+if ((pal_type != PAL_NT) && (fnc == 0x09) && (R[16] == 0x43) && srm_try_ccb ())
     return SCPE_OK;
 return ev5_palent (PC, PALO_CALLPR + off);
 }
@@ -547,9 +548,9 @@ if (!ev5_va_lock) {                                     /* not locked? */
     ev5_mm_stat = sta |                                 /* merge IR<31:21> */
         ((ir >> (I_V_RA - MM_STAT_V_RA)) & MM_STAT_IMASK);
     ev5_va = p1;                                        /* fault address */
-    if (ev5_mcsr & MCSR_NT)                             /* formatted VA */
-        ev5_va_form = ev5_mvptbr | FMT_MVA_NT (p1);
-    else ev5_va_form = ev5_mvptbr | FMT_MVA_VMS (p1);
+    if (dtlb_spage & SPEN_32)                           /* formatted VA */
+        ev5_va_form = FMT_MVA_NT (p1);
+    else ev5_va_form = FMT_MVA_VMS (p1);
     ev5_va_lock = 1;                                    /* lock registers */
     }
 return ev5_palent (fpc, off);
@@ -565,7 +566,10 @@ PC = ev5_palbase + off;                                 /* new PC */
 if (!pal_mode && (ev5_icsr & ICSR_SDE)) {               /* entering PALmode? */
     PAL_USE_SHADOW;                                     /* swap in shadows */
     }
-pal_mode = 1;                                           /* in PAL mode */
+if (!pal_mode) {
+    pal_mode = 1;                                       /* in PAL mode */
+    alpha_utlb_flush ();
+    }
 return SCPE_OK;
 }
 
@@ -584,11 +588,11 @@ ra = I_GETRA (ir);                                      /* get ra */
 rb = I_GETRB (ir);                                      /* get rb */
 dsp = HW_LD_GETDSP (ir);                                /* get displacement */
 ea = (R[rb] + (SEXT_HW_LD_DSP (dsp))) & M64;            /* eff address */
-if (ir & HW_LD_PTE) ea = ea & ~((t_uint64) 7);
-else if (ir & HW_LD_Q) ea = ea & ~((t_uint64) 7);
+if (ir & HW_LD_Q) ea = ea & ~((t_uint64) 7);
 else ea = ea & ~((t_uint64) 3);
 if (!(ir & HW_LD_V)) {                                  /* virtual (bit 15 = 0)? */
-    mode = (ir & HW_LD_ALT)? ev5_alt_mode: dtlb_cm;     /* access mode */
+    mode = (ir & HW_LD_PTE) ? MODE_K :                       /* VPTE uses kernel mode */
+        ((ir & HW_LD_ALT)? ev5_alt_mode: dtlb_cm);          /* access mode */
     acc = (ir & HW_LD_WCH)? ACC_W (mode): ACC_R (mode);
     if (ir & HW_LD_Q) res = ReadAccQ (ea, acc);         /* quad? */
     else {                                              /* long, sext */
@@ -654,7 +658,10 @@ PC = ev5_excaddr & ~((t_uint64) 3);
 if (pal_mode && !new_pal && (ev5_icsr & ICSR_SDE)) {    /* leaving PAL mode? */
     PAL_USE_MAIN;                                       /* swap out shadows */
     }
-pal_mode = new_pal;
+if (pal_mode != new_pal) {
+    pal_mode = new_pal;
+    alpha_utlb_flush ();
+    }
 return SCPE_OK;
 }
 
@@ -910,7 +917,7 @@ switch (fnc) {
         break;
 
     case IVPTBR:
-        if (ev5_icsr & ICSR_NT) ev5_ivptbr = val & IVPTBR_NT;
+        if (itlb_spage & SPEN_32) ev5_ivptbr = val & IVPTBR_NT;
         else ev5_ivptbr = val & IVPTBR_VMS;
         break;
 
@@ -941,8 +948,9 @@ switch (fnc) {
         ev5_icsr = val & ICSR_RW;
         itlb_set_spage ((((uint32) val) >> ICSR_V_SPE) & ICSR_M_SPE);
         fpen = (((uint32) val) >> ICSR_V_FPE) & 1;
+        /* OS quirk: legacy EV5 PALcode (e.g. A221164.PAL) writes ICSR with bit 17=0;
+         * on EV56 (21164A) silicon, ICSR<17> does not disable BWX. */
         if (val & ICSR_BSE) arch_mask = arch_mask | AMASK_BWX;
-        else arch_mask = arch_mask & ~AMASK_BWX;
         break;
 
     case ICPERR_STAT:
@@ -1003,7 +1011,8 @@ switch (fnc) {
     case MCSR:
         ev5_mcsr = ((uint32) val) & MCSR_RW;
         dtlb_set_spage ((((uint32) val) >> MCSR_V_SPE) & MCSR_M_SPE);
-        if (ev5_mcsr & MCSR_NT) pal_type = PAL_NT;
+        pal_type = (dtlb_spage & SPEN_32) ? PAL_NT :
+                   ((pal_type == PAL_NT) ? PAL_UNDF : pal_type);
         break;
 
     case DC_MODE:
@@ -1044,6 +1053,7 @@ return SCPE_OK;
 t_stat pal_proc_reset_hwre (DEVICE *dptr)
 {
 ev5_palbase = 0;
+pal_type = PAL_UNDF;
 ev5_mchk = 0;
 ev5_pwrfl = 0;
 ev5_crd = 0;
@@ -1069,6 +1079,8 @@ const ALPHA_CPUTAB *m = &alpha_cpu_tab[(cpu_model < ALPHA_MOD_MAX) ? cpu_model :
 entry = entry & ~((t_uint64) 3);
 PC = entry;
 pal_mode = 1;
+pal_type = PAL_UNDF;
+alpha_utlb_flush ();
 ev5_palbase = entry & PAL_BASE_RW;
 ev5_ipl = IPL_1F;
 ev5_icsr = ICSR_SDE | ICSR_HWE | ICSR_BSE;

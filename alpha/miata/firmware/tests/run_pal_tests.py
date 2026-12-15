@@ -120,6 +120,12 @@ def run_simh_session(simh_bin: str, fw_bin: str, disk_img: str, timeout: float =
     finally:
         if proc.poll() is None:
             proc.kill()
+            proc.wait(timeout=3.0)
+        try:
+            os.kill(proc.pid, 0)
+            raise AssertionError(f"Simulator PID {proc.pid} still alive after cleanup")
+        except ProcessLookupError:
+            pass
         os.close(master)
 
 

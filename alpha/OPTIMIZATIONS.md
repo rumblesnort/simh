@@ -1,0 +1,49 @@
+# Alpha (`miata` EV56 & `clipper` EV6) Performance Optimizations
+
+This document catalogs every CPU, MMU, TLB, I/O, DMA, storage, framebuffer, and architecture-aware optimization in `alpha/`, its compile-time guard, and its behavior across all supported host targets.
+
+## Host Capability Guards (`alpha/alpha_caps.h`)
+
+| Macro | Meaning | macOS ARM64 | Linux ARM64 | Linux x86_64 | Portable C Fallback |
+|---|---|---|---|---|---|
+| `ALPHA_OS_APPLE` / `ALPHA_OS_LINUX` | Host OS detection | `1` / `0` | `0` / `1` | `0` / `1` | `0` / `0` |
+| `ALPHA_HOST_ARM64` / `ALPHA_HOST_X86_64` | Host ISA detection | `1` / `0` | `1` / `0` | `0` / `1` | `0` / `0` |
+| `ALPHA_HOST_LITTLE_ENDIAN` | Little-endian host RAM layout | `1` | `1` | `1` | `0` (or `1` if LE) |
+| `ALPHA_HAS_INT128` | `__SIZEOF_INT128__` available | `1` | `1` | `1` | `0` |
+| `ALPHA_HAS_BIT_BUILTINS` | GCC/Clang `__builtin_popcountll`/`clzll`/`ctzll` | `1` | `1` | `1` | `0` |
+| `ALPHA_HAS_NEON` | ARM64 NEON (`<arm_neon.h>`) | `1` | `1` | `0` | `0` |
+| `ALPHA_HAS_ARM64_JIT` | `ALPHA_JIT_ENABLE && ALPHA_HOST_ARM64 && (APPLE \|\| LINUX)` | `0` (default) / `1` | `0` (default) / `1` | `0` (forced) | `0` (forced) |
+
+---
+
+## Optimization Catalog
+
+### 1. I/O, DMA, Storage & Framebuffer
+
+| Optimization | Files / Functions | Guard | macOS ARM64 | Linux ARM64 | Linux x86_64 | Portable C Fallback |
+|---|---|---|---|---|---|---|
+| **8 KB Page-Chunked PCI / SG DMA** | `alpha/miata/miata_io.c`, `alpha/clipper/clipper_io.c` (`cia_dma_rd`, `cia_dma_wr`) | `ALPHA_HOST_LITTLE_ENDIAN` | 1 `cia_dma_trans()` + `memcpy` per 8 KB page; `alpha_ifetch_invalidate_phys()` on writes | Same | Same | 1 `cia_dma_trans()` per 8 KB page + byte-wise `ReadPB`/`WritePB` |
+| **Unified Zero-Copy Aligned Disk I/O & Multi-Threaded GZIP** | `alpha/alpha_storage.c` (`alpha_disk_read_bytes`, `alpha_disk_write_bytes`, `alpha_disk_attach`, `alpha_disk_detach`), `alpha/clipper/clipper_io.c`, `alpha/clipper/alpha_sys_defs.h` | `HAVE_ZLIB` / `HAVE_ZLIB_NG`, `ALPHA_HAS_PTHREAD` | Direct 512B-aligned `sim_disk_rdsect`/`wrsect` without `malloc`/`memcpy`; multi-threaded `.gz` | Same | Same | Same aligned fast-path; sequential `.gz` if `!ALPHA_HAS_PTHREAD` |
+| **Static 2 MB ISP1020 Transfer Buffer** | `alpha/clipper/clipper_io.c` (`isp_exec_iocb`) | Unconditional (Portable C) | Static 2 MB buffer for `READ(6/10)` & `WRITE(6/10)` (heap fallback only `>2 MB`) | Same | Same | Same |
+| **64 KB CMD646 IDE BMDMA Buffer** | `alpha/alpha_periph.c` (`ide_finish_dma`) | Unconditional (Portable C) | Static 64 KB buffer transfers a full PRD entry in one disk + DMA call | Same | Same | Same |
+| **Precomputed Host RGB LUTs** | `alpha/alpha_periph.c` (`vga_svc`) | `USE_SIM_VIDEO` | Cached `vga_dac_lut[256]`, `tga_cmap_lut[256]`, `tga_cur_lut[4]`, `vga_text_lut[16]` rebuilt only on `vga_cmap_dirty` | Same | Same | Same |
+
+### 2. CPU, MMU & TLB Fast Paths
+
+| Optimization | Files / Functions | Guard | macOS ARM64 | Linux ARM64 | Linux x86_64 | Portable C Fallback |
+|---|---|---|---|---|---|---|
+| **`static inline` Physical RAM Fast Paths** | `alpha/alpha_defs.h` (`ReadPB`..`WritePQ`), `alpha/alpha_mmu.c` | `ALPHA_HOST_LITTLE_ENDIAN` | Inlined RAM `memcpy`/`M[pa>>3]`; MMIO sets `alpha_irq_dirty = 1` | Same | Same | Inlined shift/mask `M[pa>>3]`; MMIO sets `alpha_irq_dirty = 1` |
+| **256-Entry Direct-Mapped `utlb` + 8 KB `ifetch_page`** | `alpha/alpha_defs.h`, `alpha/alpha_mmu.c` (`ReadI`, `ReadI_slow`, `ReadB..WriteQ`, `alpha_utlb_flush`) | Unconditional (Portable C) | O(1) `(va >> 13) & 0xFF` uTLB + 8 KB `ifetch_page` for PAL & virtual RAM | Same | Same | Same |
+| **Remove `qsort()` from Architectural TLB** | `alpha/alpha_ev5_tlb.c`, `alpha/alpha_ev6_tlb.c` | Unconditional (Portable C) | Linear scan only on `utlb` + `mini_tlb` misses; preserves NLU & `SHOW CPU ITLB/DTLB` | Same | Same | Same |
+| **Dirty-Flag Interrupt Evaluation** | `alpha/alpha_cpu.c` (`sim_instr`), `miata_io.c`, `clipper_io.c`, `alpha_ev6_pal.c` | Unconditional (Portable C) | Evaluates `pal_eval_intr(1)` only when `alpha_irq_dirty` is set | Same | Same | Same |
+| **16-Repeat Gated `idle_snap_r`** | `alpha/alpha_cpu.c` (`sim_instr`) | Unconditional (Portable C) | Avoids 248-byte `memcpy`/`memcmp` until 16 consecutive backward-branch repeats | Same | Same | Same |
+
+### 3. Architecture-Aware Intrinsics & Optional JIT
+
+| Optimization | Files / Functions | Guard | macOS ARM64 | Linux ARM64 | Linux x86_64 | Portable C Fallback |
+|---|---|---|---|---|---|---|
+| **128-bit Multiply (`uemul64`)** | `alpha/alpha_cpu.c` (`uemul64`) | `ALPHA_HAS_INT128` | Native `unsigned __int128` (`MUL` + `UMULH`) | Same | Native `unsigned __int128` (`MULQ`) | 32-bit split multiply |
+| **Bit Builtins (`CTPOP`, `CTLZ`, `CTTZ`, `ieee_norm`)** | `alpha/alpha_cpu.c`, `alpha/alpha_fpi.c` | `ALPHA_HAS_BIT_BUILTINS` | `__builtin_popcountll`/`clzll`/`ctzll` (`CNT`/`CLZ`) | Same | `__builtin_popcountll`/`clzll`/`ctzll` | Scalar bit loops / 5-step mask |
+| **Nibble-LUT `byte_zap()`** | `alpha/alpha_cpu.c` (`byte_zap`) | Unconditional (Portable C) | 2-lookup 16-entry LUT | Same | Same | Same |
+| **`CMPBGE` & EV6 MVI SIMD** | `alpha/alpha_cpu.c` (`alpha_cmpbge`, `PERR`, `MINSB8`/`MAXSB8`/`MINUB8`/`MAXUB8`/`MINSW4`/`MAXSW4`) | `ALPHA_HAS_NEON` / `ALPHA_HOST_X86_64 \|\| ALPHA_HOST_LITTLE_ENDIAN` | ARM64 NEON (`vcge_u8`, `vabd_u8`+`vaddlv_u8`, `vmin`/`vmax`) | Same | Branchless 64-bit SWAR `CMPBGE`; scalar MVI | Scalar loops |
+| **Optional ARM64 Basic-Block JIT** | `alpha/alpha_jit.h`, `alpha/alpha_jit.c`, `alpha/alpha_cpu.c` | `ALPHA_HAS_ARM64_JIT` | `MAP_JIT` + `pthread_jit_write_protect_np` + `sys_icache_invalidate` (opt-in) | `mprotect` W^X + `__builtin___clear_cache` (opt-in) | Compiled out (`typedef int alpha_jit_unused_tu_t;`) | Compiled out |

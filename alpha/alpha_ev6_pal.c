@@ -132,6 +132,7 @@ void ev6_set_irq_pin (uint32 pin, t_bool active)
 if (pin < 32u) {
     if (active) ev6_hw_int |= (1u << pin);
     else ev6_hw_int &= ~(1u << pin);
+    alpha_irq_dirty = 1u;
     }
 }
 
@@ -251,7 +252,7 @@ switch (ipr) {
             }
         ev6_i_ctl = val;
         fpen = (uint32) ((val >> 2) & 1);
-        itlb_spage = (itlb_spage & ~SPEN_48) | ((val & 0x40000000ULL) ? SPEN_48 : 0);
+        itlb_set_spage ((itlb_spage & ~SPEN_48) | ((val & 0x40000000ULL) ? SPEN_48 : 0));
         break;
         }
     case EV6_DTB_TAG0:   ev6_dtb_tag0 = VA_GETVPN (val); break;
@@ -388,6 +389,7 @@ PC = target & ~3ULL;
 if ((target & 1ULL) == 0) {
     pal_mode = 0;
     dmapen = 1;
+    alpha_utlb_flush ();
     if (ev6_sde_enabled ()) {
         PAL_USE_MAIN;
         }
@@ -405,6 +407,7 @@ if (off == PALO_ITBM)
 if (!pal_mode) {
     pal_mode = 1;
     dmapen = 0;
+    alpha_utlb_flush ();
     if (ev6_sde_enabled ()) {
         PAL_USE_SHADOW;
         }
@@ -518,6 +521,7 @@ entry = entry & ~((t_uint64) 3);
 PC = entry;
 pal_mode = 1;
 dmapen = 0;
+alpha_utlb_flush ();
 ev6_palbase = entry & EV6_PA_MASK;
 ev6_ipl = ev5_ipl = IPL_1F;
 ev6_ier = 0;

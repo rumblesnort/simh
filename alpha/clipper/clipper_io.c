@@ -106,6 +106,7 @@ static t_uint64 p1_perrmask = 0;
 static void tsunami_eval_irq (void)
 {
 ev6_set_irq_pin (20u, (cchip_drir & cchip_dim[0]) != 0);
+alpha_irq_dirty = 1u;
 }
 
 static t_stat tsunami_reset (DEVICE *dptr)
@@ -166,55 +167,7 @@ if (cfg3c > 0 && cfg3c < 16u) return (uint32) cfg3c;
 return default_bit;
 }
 
-t_stat alpha_disk_read_bytes (UNIT *uptr, t_offset byte_off, uint8 *buf, uint32 len, uint32 *bytes_read)
-{
-uint32 lbn = (uint32) (byte_off / 512u);
-uint32 off = (uint32) (byte_off % 512u);
-t_seccnt sects = (off + len + 511u) / 512u;
-t_seccnt done = 0;
-uint8 *tmp = (uint8 *) malloc (sects * 512u);
-t_stat r;
-if (!tmp) return SCPE_MEM;
-r = sim_disk_rdsect (uptr, lbn, tmp, &done, sects);
-if (r == SCPE_OK) {
-    memcpy (buf, tmp + off, len);
-    if (bytes_read) *bytes_read = len;
-    }
-free (tmp);
-return r;
-}
-
-t_stat alpha_disk_write_bytes (UNIT *uptr, t_offset byte_off, const uint8 *buf, uint32 len, uint32 *bytes_written)
-{
-uint32 lbn = (uint32) (byte_off / 512u);
-t_seccnt sects = (len + 511u) / 512u;
-t_seccnt done = 0;
-t_stat r = sim_disk_wrsect (uptr, lbn, (uint8 *) buf, &done, sects);
-if (r == SCPE_OK && bytes_written) *bytes_written = len;
-return r;
-}
-
-t_stat alpha_disk_attach (UNIT *uptr, CONST char *cptr, uint32 sector_size)
-{
-return sim_disk_attach (uptr, cptr, sector_size, 1u, TRUE, 0, "RZ28", 0, 0);
-}
-t_stat alpha_disk_detach (UNIT *uptr) { return sim_disk_detach (uptr); }
-t_stat alpha_disk_set_fmt (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
-{
-return sim_disk_set_fmt (uptr, val, cptr, desc);
-}
-t_stat alpha_disk_show_fmt (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
-{
-return sim_disk_show_fmt (st, uptr, val, desc);
-}
-t_offset alpha_disk_size (UNIT *uptr)
-{
-t_offset sz;
-if (uptr == NULL || !(uptr->flags & UNIT_ATT))
-    return 0;
-sz = sim_disk_size (uptr);
-return (sz == (t_offset) -1) ? 0 : sz;
-}
+/* Unified disk I/O and GZIP backing routines live in alpha_storage.c */
 void alpha_pci_cfg_wr_bytes (uint8 *cfg, uint32 reg, uint32 val, uint32 lnt, uint32 ro_lo, uint32 ro_hi)
 {
 uint32 i, n = (lnt == L_BYTE) ? 1u : ((lnt == L_WORD) ? 2u : 4u);
@@ -287,26 +240,54 @@ if (ADDR_IS_MEM ((t_uint64) pci_addr)) {
 return FALSE;
 }
 
+/* PERF [Little-Endian 64-bit: ARM64 + Linux x86_64]: Page-chunked 8 KB PCI/SG DMA
+   with direct memcpy in little-endian mode and byte-wise fallback otherwise;
+   DMA writes invalidate cached instruction pages and JIT blocks. */
 t_bool cia_dma_rd (uint32 pci_addr, uint8 *buf, uint32 len)
 {
-uint32 i;
-for (i = 0; i < len; i++) {
+uint32 pos = 0;
+while (pos < len) {
     t_uint64 pa = 0;
-    if (!cia_dma_trans (pci_addr + i, &pa) || !ADDR_IS_MEM (pa)) return FALSE;
-    buf[i] = (uint8) ((M[pa >> 3] >> ((pa & 7u) * 8u)) & 0xFFu);
+    uint32 page_rem = 0x2000u - ((pci_addr + pos) & 0x1FFFu);
+    uint32 chunk = ((len - pos) < page_rem) ? (len - pos) : page_rem;
+    if (!cia_dma_trans (pci_addr + pos, &pa) || !ADDR_IS_MEM (pa) ||
+        ((t_uint64) chunk > (MEMSIZE - pa)))
+        return FALSE;
+#if ALPHA_HOST_LITTLE_ENDIAN
+    memcpy (buf + pos, (const uint8 *) M + pa, chunk);
+#else
+    {
+        uint32 j;
+        for (j = 0; j < chunk; j++)
+            buf[pos + j] = (uint8) ReadPB (pa + j);
+    }
+#endif
+    pos += chunk;
     }
 return TRUE;
 }
 
 t_bool cia_dma_wr (uint32 pci_addr, const uint8 *buf, uint32 len)
 {
-uint32 i;
-for (i = 0; i < len; i++) {
-    t_uint64 pa = 0, shift, mask;
-    if (!cia_dma_trans (pci_addr + i, &pa) || !ADDR_IS_MEM (pa)) return FALSE;
-    shift = (pa & 7u) * 8u;
-    mask = 0xFFULL << shift;
-    M[pa >> 3] = (M[pa >> 3] & ~mask) | (((t_uint64) buf[i]) << shift);
+uint32 pos = 0;
+while (pos < len) {
+    t_uint64 pa = 0;
+    uint32 page_rem = 0x2000u - ((pci_addr + pos) & 0x1FFFu);
+    uint32 chunk = ((len - pos) < page_rem) ? (len - pos) : page_rem;
+    if (!cia_dma_trans (pci_addr + pos, &pa) || !ADDR_IS_MEM (pa) ||
+        ((t_uint64) chunk > (MEMSIZE - pa)))
+        return FALSE;
+#if ALPHA_HOST_LITTLE_ENDIAN
+    memcpy ((uint8 *) M + pa, buf + pos, chunk);
+#else
+    {
+        uint32 j;
+        for (j = 0; j < chunk; j++)
+            WritePB (pa + j, buf[pos + j]);
+    }
+#endif
+    alpha_ifetch_invalidate_phys (pa, chunk);
+    pos += chunk;
     }
 return TRUE;
 }
@@ -696,12 +677,12 @@ static t_stat dka_attach (UNIT *uptr, CONST char *cptr)
 t_stat r;
 if (uptr->u3 != 0)
     uptr->flags |= UNIT_RO;
-r = sim_disk_attach (uptr, cptr, 512u, 1u, TRUE, 0, "RZ28", 0, 0);
+r = alpha_disk_attach (uptr, cptr, 512u);
 if (r == SCPE_OK && uptr->capac == 0 && uptr->fileref)
     uptr->capac = (t_addr) (sim_fsize_ex (uptr->fileref) / 512u);
 return r;
 }
-static t_stat dka_detach (UNIT *uptr) { return sim_disk_detach (uptr); }
+static t_stat dka_detach (UNIT *uptr) { return alpha_disk_detach (uptr); }
 static t_stat dka_reset (DEVICE *dptr)
 {
 (void) dptr;
@@ -742,6 +723,7 @@ return SCPE_OK;
 static MTAB dka_mod[] = {
     { MTAB_XTD | MTAB_VUN, 0, NULL, "CDROM", &dka_set_cdrom, NULL, NULL, "CD-ROM" },
     { MTAB_XTD | MTAB_VUN, 0, NULL, "DISK", &dka_set_disk, NULL, NULL, "Disk" },
+    { MTAB_XTD | MTAB_VUN, 0, "FORMAT", "FORMAT", &alpha_disk_set_fmt, &alpha_disk_show_fmt, NULL, "Display/set disk format (AUTO/SIMH/RAW/VHD/GZIP)" },
     { 0 }
     };
 DEVICE dka_dev = {
@@ -983,25 +965,31 @@ switch (cdb[0]) {
         break;
         }
     case 0x08u: case 0x28u: {                           /* READ(6) / READ(10) */
+        /* PERF [Portable C: macOS ARM64, Linux ARM64, Linux x86_64]: Reuse a
+           static 2 MB transfer buffer in isp_exec_iocb() instead of malloc/memset/free. */
+        static uint8 isp_xfer_buf[2u * 1024u * 1024u];
         uint32 lba = (cdb[0] == 0x08u)
             ? ((((uint32) (cdb[1] & 0x1Fu)) << 16) | (((uint32) cdb[2]) << 8) | cdb[3])
             : ((((uint32) cdb[2]) << 24) | (((uint32) cdb[3]) << 16) | (((uint32) cdb[4]) << 8) | cdb[5]);
         uint32 cnt = (cdb[0] == 0x08u) ? (cdb[4] ? cdb[4] : 256u) : ((((uint32) cdb[7]) << 8) | cdb[8]);
         uint32 bytes = cnt * sec_sz;
-        uint8 *buf = (bytes > 0u) ? (uint8 *) malloc (bytes) : NULL;
+        uint8 *heap_buf = (bytes > sizeof (isp_xfer_buf)) ? (uint8 *) malloc (bytes) : NULL;
+        uint8 *buf = (bytes == 0u) ? NULL : ((heap_buf != NULL) ? heap_buf : ((bytes <= sizeof (isp_xfer_buf)) ? isp_xfer_buf : NULL));
         if (buf) {
             uint32 rd = 0;
-            memset (buf, 0, bytes);
             alpha_disk_read_bytes (u, (t_offset) (((t_uint64) lba) * sec_sz), buf, bytes, &rd);
+            if (rd < bytes)
+                memset (buf + rd, 0, bytes - rd);
             isp_dma_xfer (iocb, buf, bytes, TRUE, 0);
-            free (buf);
+            free (heap_buf);
             }
         isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
         break;
         }
     case 0x0Au: case 0x2Au: case 0x2Eu: {                /* WRITE(6/10) / WRITE AND VERIFY(10) */
+        static uint8 isp_wr_buf[2u * 1024u * 1024u];
         uint32 lba, cnt, bytes;
-        uint8 *buf;
+        uint8 *heap_buf, *buf;
         if (u->flags & UNIT_RO) {
             memset (isp_sense, 0, sizeof (isp_sense));
             isp_sense[0] = 0x70u; isp_sense[2] = 0x07u; isp_sense[7] = 10u; isp_sense[12] = 0x27u;
@@ -1013,12 +1001,13 @@ switch (cdb[0]) {
             : ((((uint32) cdb[2]) << 24) | (((uint32) cdb[3]) << 16) | (((uint32) cdb[4]) << 8) | cdb[5]);
         cnt = (cdb[0] == 0x0Au) ? (cdb[4] ? cdb[4] : 256u) : ((((uint32) cdb[7]) << 8) | cdb[8]);
         bytes = cnt * sec_sz;
-        buf = (bytes > 0u) ? (uint8 *) malloc (bytes) : NULL;
+        heap_buf = (bytes > sizeof (isp_wr_buf)) ? (uint8 *) malloc (bytes) : NULL;
+        buf = (bytes == 0u) ? NULL : ((heap_buf != NULL) ? heap_buf : ((bytes <= sizeof (isp_wr_buf)) ? isp_wr_buf : NULL));
         if (buf) {
             uint32 wr = 0;
             isp_dma_xfer (iocb, buf, bytes, FALSE, 0);
             alpha_disk_write_bytes (u, (t_offset) (((t_uint64) lba) * sec_sz), buf, bytes, &wr);
-            free (buf);
+            free (heap_buf);
             }
         isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
         break;
@@ -1723,11 +1712,48 @@ return TRUE;
 }
 
 extern t_uint64 trans_c (t_uint64 va);
+extern t_uint64 ev6_palbase;
 
 static t_uint64 ccb_va_to_pa (t_uint64 va)
 {
-t_uint64 pa = trans_c (va);
+t_uint64 pa, ptbr, pte1, pte2, pte3;
+uint32 l1, l2, l3;
+
+if (((va >> 41) & 0x7FFFFFULL) == 0x7FFFFEULL)
+    return va & PA_MASK;
+pa = trans_c (va);
 if (pa != M64) return pa;
+
+if (ev6_palbase == 0x28000ULL)
+    ptbr = ReadPQ (0x29018ULL) & ~0x1FFFULL;
+else {
+    t_uint64 pcb_pa = R[23] & PA_MASK;
+    if (pcb_pa != 0 && ADDR_IS_MEM (pcb_pa))
+        ptbr = (ReadPQ (pcb_pa + 0x10ULL) << 13) & PA_MASK;
+    else
+        ptbr = 0x84000ULL;
+    }
+
+if (ptbr != 0 && ADDR_IS_MEM (ptbr)) {
+    l1 = (uint32) ((va >> 33) & 0x3FFu);
+    l2 = (uint32) ((va >> 23) & 0x3FFu);
+    l3 = (uint32) ((va >> 13) & 0x3FFu);
+    pte1 = ReadPQ (ptbr + (t_uint64) l1 * 8u);
+    if (pte1 & 1ULL) {
+        t_uint64 l2_pa = ((pte1 >> 32) << 13) & PA_MASK;
+        if (ADDR_IS_MEM (l2_pa)) {
+            pte2 = ReadPQ (l2_pa + (t_uint64) l2 * 8u);
+            if (pte2 & 1ULL) {
+                t_uint64 l3_pa = ((pte2 >> 32) << 13) & PA_MASK;
+                if (ADDR_IS_MEM (l3_pa)) {
+                    pte3 = ReadPQ (l3_pa + (t_uint64) l3 * 8u);
+                    if (pte3 & 1ULL)
+                        return (((pte3 >> 32) << 13) | (va & 0x1FFFULL)) & PA_MASK;
+                    }
+                }
+            }
+        }
+    }
 return srm_va_to_pa (va);
 }
 
@@ -1758,13 +1784,25 @@ else if (ccb_op == 0x22u) {                             /* CCB_GET_ENV */
     uint32 maxlen = (uint32) (R[19] & M32), k;
     uint32 boot_tid = (uint32) (ReadPB (0x700F8ULL) & 7u);
     char booted_dev[64];
-    const char *val_str = "";
-    if (env_id == 0x04u) {
+    char srm_dev[16];
+    const char *val_str = NULL;
+    if (env_id == 0x01u) val_str = "B";
+    else if (env_id == 0x02u || env_id == 0x03u) {
+        snprintf (srm_dev, sizeof (srm_dev), "DKA%u", boot_tid);
+        val_str = srm_dev;
+        }
+    else if (env_id == 0x04u) {
         snprintf (booted_dev, sizeof (booted_dev), "SCSI 0 2 0 %u %u 0 0", boot_tid, boot_tid * 100u);
         val_str = booted_dev;
         }
+    else if (env_id >= 0x05u && env_id <= 0x08u) val_str = "";
+    else if (env_id == 0x09u) val_str = "ON";
     else if (env_id == 0x0Fu) val_str = alpha_vga_enabled () ? "1" : "0";
     else if (env_id == 0x12u) val_str = "serial";
+    if (val_str == NULL) {
+        R[0] = 0x8000000000000000ULL;
+        return TRUE;
+        }
     {
         uint32 clen = (uint32) strlen (val_str);
         if (clen > maxlen) clen = maxlen;
@@ -1798,6 +1836,52 @@ else if (ccb_op == 0x13u) {                             /* CCB_READ */
             }
         else R[0] = 0x8000000000000000ULL;
         free (tmp);
+        }
+    else R[0] = 0x8000000000000000ULL;
+    }
+else if (ccb_op == 0x14u) {                             /* CCB_WRITE */
+    uint32 bytes = (uint32) (R[18] & M32);
+    t_uint64 buf_va = R[19];
+    uint32 lbn = (uint32) (R[20] & M32);
+    uint32 boot_tid = (uint32) (ReadPB (0x700F8ULL) & 7u);
+    uint32 tid = (R[17] >= 1u && R[17] <= 8u) ? (uint32) (R[17] - 1u) : boot_tid;
+    UNIT *u = &dka_units[tid];
+    if ((u->flags & UNIT_ATT) && !(u->flags & UNIT_RO)) {
+        uint8 *tmp = (uint8 *) malloc (bytes);
+        uint32 wr = 0;
+        if (tmp) {
+            uint32 k;
+            for (k = 0; k < bytes; k++) tmp[k] = ReadPB (ccb_va_to_pa (buf_va + k));
+            if (alpha_disk_write_bytes (u, (t_offset) lbn * 512u, tmp, bytes, &wr) == SCPE_OK)
+                R[0] = bytes;
+            else
+                R[0] = 0x8000000000000000ULL;
+            free (tmp);
+            }
+        else R[0] = 0x8000000000000000ULL;
+        }
+    else R[0] = 0x8000000000000000ULL;
+    }
+else if (ccb_op == 0x14u) {                             /* CCB_WRITE */
+    uint32 bytes = (uint32) (R[18] & M32);
+    t_uint64 buf_va = R[19];
+    uint32 lbn = (uint32) (R[20] & M32);
+    uint32 boot_tid = (uint32) (ReadPB (0x700F8ULL) & 7u);
+    uint32 tid = (R[17] >= 1u && R[17] <= 8u) ? (uint32) (R[17] - 1u) : boot_tid;
+    UNIT *u = &dka_units[tid];
+    if ((u->flags & UNIT_ATT) && !(u->flags & UNIT_RO)) {
+        uint8 *tmp = (uint8 *) malloc (bytes);
+        uint32 wr = 0;
+        if (tmp) {
+            uint32 k;
+            for (k = 0; k < bytes; k++) tmp[k] = ReadPB (ccb_va_to_pa (buf_va + k));
+            if (alpha_disk_write_bytes (u, (t_offset) lbn * 512u, tmp, bytes, &wr) == SCPE_OK)
+                R[0] = bytes;
+            else
+                R[0] = 0x8000000000000000ULL;
+            free (tmp);
+            }
+        else R[0] = 0x8000000000000000ULL;
         }
     else R[0] = 0x8000000000000000ULL;
     }

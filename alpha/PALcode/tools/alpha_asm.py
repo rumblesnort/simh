@@ -1031,7 +1031,9 @@ def assemble(entry_path: str, default_base: int = 0, arch: str = "ev5") -> Tuple
                     raise AsmError("CALL_PAL requires 1 operand", sl.loc)
                 parg = args[0].strip()
                 key = parg.upper().replace("/", "")
-                if key in CALL_PAL_CODES:
+                if parg in syms:
+                    fn = parser.eval(parg)
+                elif key in CALL_PAL_CODES:
                     fn = CALL_PAL_CODES[key]
                 else:
                     fn = parser.eval(parg)

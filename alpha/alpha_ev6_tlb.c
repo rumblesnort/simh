@@ -11,8 +11,9 @@
 #include "alpha_defs.h"
 #include "alpha_ev6_defs.h"
 
-#define ITLB_SORT       qsort (itlb, ITLB_SIZE, sizeof (TLBENT), &tlb_comp);
-#define DTLB_SORT       qsort (dtlb, DTLB_SIZE, sizeof (TLBENT), &tlb_comp);
+/* PERF [Portable C: macOS ARM64, Linux ARM64, Linux x86_64]: Removed qsort()
+   on TLB loads/invalidates; utlb + mini_tlb handle the fast path, and misses
+   scan the 128-entry architectural TLB linearly while preserving NLU order. */
 #define TLB_ESIZE       (sizeof (TLBENT) / sizeof (uint32))
 #define MM_RW(x)        (((x) & PTE_FOW)? EXC_W: EXC_R)
 
@@ -66,12 +67,14 @@ for (i = 0; i < ITLB_SIZE; i++) {
     tlb_inval (&itlb[i]);
     itlb[i].idx = (uint8) i;
     }
+alpha_utlb_flush ();
+alpha_jit_invalidate_gen ();
 return SCPE_OK;
 }
 
 uint32 tlb_set_cm (int32 cm);
 
-static t_stat dtlb_reset (void)
+t_stat dtlb_reset (void)
 {
 uint32 i;
 dtlb_nlu = 0;
@@ -81,16 +84,8 @@ for (i = 0; i < DTLB_SIZE; i++) {
     dtlb[i].idx = (uint8) i;
     }
 tlb_set_cm (MODE_K);
+alpha_utlb_flush ();
 return SCPE_OK;
-}
-
-int tlb_comp (const void *e1, const void *e2)
-{
-const TLBENT *t1 = (const TLBENT *) e1;
-const TLBENT *t2 = (const TLBENT *) e2;
-if (t1->tag < t2->tag) return -1;
-if (t1->tag > t2->tag) return +1;
-return 0;
 }
 
 static t_stat tlb_reset (DEVICE *dptr)
@@ -142,8 +137,7 @@ DEVICE tlb_dev = {
 
 static t_bool tlb_lookup (TLBENT *tlb, TLBENT *mini, uint32 size, uint32 vpn, uint32 asn, TLBENT *found)
 {
-int32 lo, hi, p;
-uint32 tag;
+uint32 p;
 TLBENT *t;
 
 if ((mini->tag != INV_TAG) &&
@@ -153,41 +147,16 @@ if ((mini->tag != INV_TAG) &&
     return TRUE;
     }
 
-lo = 0;
-hi = (int32) size - 1;
-do {
-    p = (lo + hi) >> 1;
+for (p = 0; p < size; p++) {
     t = tlb + p;
-    tag = vpn & ~((uint32) t->gh_mask);
-    if (tag == t->tag) {
-        if ((t->pte & PTE_ASM) || (t->asn == asn)) {
-            *mini = *t;
-            *found = *t;
-            return TRUE;
-            }
-        for (p = p - 1; p >= lo; p--) {
-            t = tlb + p;
-            if ((vpn & ~((uint32) t->gh_mask)) != t->tag) break;
-            if ((t->pte & PTE_ASM) || (t->asn == asn)) {
-                *mini = *t;
-                *found = *t;
-                return TRUE;
-                }
-            }
-        for (p = ((lo + hi) >> 1) + 1; p <= hi; p++) {
-            t = tlb + p;
-            if ((vpn & ~((uint32) t->gh_mask)) != t->tag) break;
-            if ((t->pte & PTE_ASM) || (t->asn == asn)) {
-                *mini = *t;
-                *found = *t;
-                return TRUE;
-                }
-            }
-        return FALSE;
+    if ((t->tag != INV_TAG) &&
+        ((vpn & ~((uint32) t->gh_mask)) == t->tag) &&
+        ((t->pte & PTE_ASM) || (t->asn == asn))) {
+        *mini = *t;
+        *found = *t;
+        return TRUE;
         }
-    if (tag < t->tag) hi = p - 1;
-    else lo = p + 1;
-    } while (lo <= hi);
+    }
 return FALSE;
 }
 
@@ -261,6 +230,8 @@ for (i = 0; i < ITLB_SIZE; i++) {
         itlb[i].pte = (pte & PTE_MASK) ^ (PTE_FOR | PTE_FOW | PTE_FOE);
         itlb[i].gh_mask = (uint16) gh;
         tlb_inval (&i_mini_tlb);
+        alpha_utlb_flush ();
+        alpha_jit_invalidate_gen ();
         return;
         }
     }
@@ -268,9 +239,7 @@ for (i = 0; i < ITLB_SIZE; i++) {
     if (itlb[i].tag == INV_TAG) { vic = i; found_inv = TRUE; break; }
     }
 if (!found_inv) {
-    for (i = 0; i < ITLB_SIZE; i++) {
-        if (itlb[i].idx == itlb_nlu) { vic = i; break; }
-        }
+    vic = itlb_nlu & (ITLB_SIZE - 1u);
     itlb_nlu = (itlb_nlu + 1u) & (ITLB_SIZE - 1u);
     }
 itlb[vic].tag = tag;
@@ -278,8 +247,9 @@ itlb[vic].asn = (uint8) itlb_asn;
 itlb[vic].gh_mask = (uint16) gh;
 itlb[vic].pfn = pfn & ~gh;
 itlb[vic].pte = (pte & PTE_MASK) ^ (PTE_FOR | PTE_FOW | PTE_FOE);
-ITLB_SORT;
 tlb_inval (&i_mini_tlb);
+alpha_utlb_flush ();
+alpha_jit_invalidate_gen ();
 }
 
 void dtlb_load (uint32 vpn, uint32 pte, uint32 pfn)
@@ -292,6 +262,7 @@ for (i = 0; i < DTLB_SIZE; i++) {
         dtlb[i].pte = (pte & PTE_MASK) ^ (PTE_FOR | PTE_FOW | PTE_FOE);
         dtlb[i].gh_mask = (uint16) gh;
         tlb_inval (&d_mini_tlb);
+        alpha_utlb_flush ();
         return;
         }
     }
@@ -299,9 +270,7 @@ for (i = 0; i < DTLB_SIZE; i++) {
     if (dtlb[i].tag == INV_TAG) { vic = i; found_inv = TRUE; break; }
     }
 if (!found_inv) {
-    for (i = 0; i < DTLB_SIZE; i++) {
-        if (dtlb[i].idx == dtlb_nlu) { vic = i; break; }
-        }
+    vic = dtlb_nlu & (DTLB_SIZE - 1u);
     dtlb_nlu = (dtlb_nlu + 1u) & (DTLB_SIZE - 1u);
     }
 dtlb[vic].tag = tag;
@@ -309,8 +278,8 @@ dtlb[vic].asn = (uint8) dtlb_asn;
 dtlb[vic].gh_mask = (uint16) gh;
 dtlb[vic].pfn = pfn & ~gh;
 dtlb[vic].pte = (pte & PTE_MASK) ^ (PTE_FOR | PTE_FOW | PTE_FOE);
-DTLB_SORT;
 tlb_inval (&d_mini_tlb);
+alpha_utlb_flush ();
 }
 
 void tlb_ia (uint32 flg)
@@ -325,14 +294,15 @@ uint32 i;
 if (flg & TLB_CI) {
     for (i = 0; i < ITLB_SIZE; i++)
         if (!(itlb[i].pte & PTE_ASM)) tlb_inval (&itlb[i]);
-    ITLB_SORT;
     tlb_inval (&i_mini_tlb);
+    alpha_utlb_flush ();
+    alpha_jit_invalidate_gen ();
     }
 if (flg & TLB_CD) {
     for (i = 0; i < DTLB_SIZE; i++)
         if (!(dtlb[i].pte & PTE_ASM)) tlb_inval (&dtlb[i]);
-    DTLB_SORT;
     tlb_inval (&d_mini_tlb);
+    alpha_utlb_flush ();
     }
 }
 
@@ -342,14 +312,15 @@ uint32 i;
 if (flg & TLB_CI) {
     for (i = 0; i < ITLB_SIZE; i++)
         if ((vpn & ~((uint32) itlb[i].gh_mask)) == itlb[i].tag) tlb_inval (&itlb[i]);
-    ITLB_SORT;
     tlb_inval (&i_mini_tlb);
+    alpha_utlb_flush ();
+    alpha_jit_invalidate_gen ();
     }
 if (flg & TLB_CD) {
     for (i = 0; i < DTLB_SIZE; i++)
         if ((vpn & ~((uint32) dtlb[i].gh_mask)) == dtlb[i].tag) tlb_inval (&dtlb[i]);
-    DTLB_SORT;
     tlb_inval (&d_mini_tlb);
+    alpha_utlb_flush ();
     }
 }
 
@@ -361,11 +332,13 @@ cm_eacc = ACC_E (itlb_cm);
 cm_racc = ACC_R (dtlb_cm);
 cm_wacc = ACC_W (dtlb_cm);
 cm_macc = ACC_M (dtlb_cm);
+alpha_utlb_flush ();
+alpha_jit_invalidate_gen ();
 return dtlb_cm;
 }
 
-void itlb_set_cm (uint32 cm) { itlb_cm = cm & 3; cm_eacc = ACC_E (itlb_cm); }
-void dtlb_set_cm (uint32 cm) { dtlb_cm = cm & 3; cm_racc = ACC_R (dtlb_cm); cm_wacc = ACC_W (dtlb_cm); cm_macc = ACC_M (dtlb_cm); }
+void itlb_set_cm (uint32 cm) { itlb_cm = cm & 3; cm_eacc = ACC_E (itlb_cm); alpha_utlb_flush (); alpha_jit_invalidate_gen (); }
+void dtlb_set_cm (uint32 cm) { dtlb_cm = cm & 3; cm_racc = ACC_R (dtlb_cm); cm_wacc = ACC_W (dtlb_cm); cm_macc = ACC_M (dtlb_cm); alpha_utlb_flush (); }
 
 t_bool dtlb_lookup_cons (uint32 vpn, uint32 *pfn_out)
 {
@@ -407,7 +380,7 @@ do {
 
 return SCPE_OK;
 }
-void itlb_set_asn (uint32 asn) { itlb_asn = asn & ((1u << ITB_ASN_WIDTH) - 1); tlb_inval (&i_mini_tlb); }
-void dtlb_set_asn (uint32 asn) { dtlb_asn = asn & ((1u << DTB_ASN_WIDTH) - 1); tlb_inval (&d_mini_tlb); }
-void itlb_set_spage (uint32 sp) { itlb_spage = sp & 7; }
-void dtlb_set_spage (uint32 sp) { dtlb_spage = sp & 7; }
+void itlb_set_asn (uint32 asn) { itlb_asn = asn & ((1u << ITB_ASN_WIDTH) - 1); tlb_inval (&i_mini_tlb); alpha_utlb_flush (); alpha_jit_invalidate_gen (); }
+void dtlb_set_asn (uint32 asn) { dtlb_asn = asn & ((1u << DTB_ASN_WIDTH) - 1); tlb_inval (&d_mini_tlb); alpha_utlb_flush (); }
+void itlb_set_spage (uint32 sp) { itlb_spage = sp & 7; alpha_utlb_flush (); alpha_jit_invalidate_gen (); }
+void dtlb_set_spage (uint32 sp) { dtlb_spage = sp & 7; alpha_utlb_flush (); }

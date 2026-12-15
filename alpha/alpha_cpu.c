@@ -124,6 +124,9 @@
 
 #include "alpha_defs.h"
 #include "sim_timer.h"
+#if ALPHA_HAS_NEON
+#include <arm_neon.h>
+#endif
 
 extern uint32 ev5_ipl;
 extern uint32 itlb_cm;
@@ -179,6 +182,7 @@ uint32 impl_ver = IMPLV_EV5;                            /* impl version */
 uint32 lock_flag = 0;                                   /* load lock flag */
 uint32 vax_flag = 0;                                    /* vax intr flag */
 uint32 intr_summ = 0;                                   /* interrupt summary */
+uint32 alpha_irq_dirty = 1u;                            /* pending IRQ re-eval */
 uint32 pal_mode = 1;                                    /* PAL mode */
 uint32 pal_type = PAL_UNDF;                             /* PAL type */
 uint32 dmapen = 1;                                      /* data mapping enable */
@@ -206,6 +210,33 @@ const t_uint64 word_mask[4] = {
     0x000000000000FFFF, 0x00000000FFFF0000,
     0x0000FFFF00000000, 0xFFFF000000000000
     };
+
+/* PERF [ARM64 NEON / Branchless SWAR: Linux x86_64 + Little-Endian 64-bit]:
+   Accelerate Alpha CMPBGE using NEON vcge_u8 on ARM64, branchless 64-bit SWAR
+   on x86_64/little-endian hosts, and scalar loop fallback otherwise. */
+static inline t_uint64 alpha_cmpbge (t_uint64 a, t_uint64 b)
+{
+#if ALPHA_HAS_NEON
+static const uint8_t bit_w[8] = { 1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u };
+uint8x8_t va = vcreate_u8 ((uint64_t) a);
+uint8x8_t vb = vcreate_u8 ((uint64_t) b);
+uint8x8_t cmp = vcge_u8 (va, vb);
+uint8x8_t w = vld1_u8 (bit_w);
+return (t_uint64) vaddv_u8 (vand_u8 (cmp, w));
+#elif ALPHA_HOST_X86_64 || ALPHA_HOST_LITTLE_ENDIAN
+t_uint64 lo_diff = (a | 0x8080808080808080ULL) - (b & 0x7F7F7F7F7F7F7F7FULL);
+t_uint64 ge7 = ((a & ~b) | (~(a ^ b) & lo_diff)) & 0x8080808080808080ULL;
+return ((ge7 >> 7) * 0x0102040810204080ULL) >> 56;
+#else
+t_uint64 res = 0;
+int32 i;
+for (i = 0; i < 8; i++) {
+    if ((a & byte_mask[i]) >= (b & byte_mask[i]))
+        res = res | ((t_uint64) 1u << i);
+    }
+return res;
+#endif
+}
 
 t_uint64 uemul64 (t_uint64 a, t_uint64 b, t_uint64 *hi);
 t_uint64 byte_zap (t_uint64 op, uint32 mask);
@@ -460,6 +491,7 @@ tlb_set_cm (-1);                                        /* resync cm */
 tracing = ((hst_lnt != 0) || DEBUG_PRS (cpu_dev));
 
 intr_summ = pal_eval_intr (1);                          /* eval interrupts */
+alpha_irq_dirty = 0u;
 
 /* Main instruction loop */
 
@@ -468,14 +500,14 @@ t_uint64 idle_loop_pc = 0;
 t_uint64 idle_loop_end = 0;
 t_uint64 idle_snap_r[31] = { 0 };
 uint32 idle_loop_cnt = 0;
+uint32 idle_same_pc_cnt = 0;
 t_bool idle_loop_wr = FALSE;
 
 while (reason == 0) {
 
-    int32 i;
-    uint32 op, ra, rb, rc, fnc, sc, s32, t32, sgn;
+    uint32 op, ra, rb, rc, fnc, sc, t32, sgn;
     t_int64 s1, s2, sr;
-    t_uint64 ea, dsp, rbv, res, s64, t64, seq_pc;
+    t_uint64 ea, dsp, rbv, res, t64, seq_pc;
 
     if (cpu_astop) {                                    /* debug stop? */
         cpu_astop = 0;                                  /* clear */
@@ -486,13 +518,24 @@ while (reason == 0) {
     if (sim_interval <= 0) {                            /* chk clock queue */
         if ((reason = sim_process_event ())) break;
         intr_summ = pal_eval_intr (1);                  /* eval interrupts */
+        alpha_irq_dirty = 0u;
+        }
+
+    /* PERF [Portable C: macOS ARM64, Linux ARM64, Linux x86_64]: Evaluate
+       interrupts only when alpha_irq_dirty is set (MMIO/IRQ/PAL/event),
+       eliminating per-load/store pal_eval_intr(1) calls. */
+    if (alpha_irq_dirty) {
+        intr_summ = pal_eval_intr (1);
+        alpha_irq_dirty = 0u;
         }
 
     if (intr_summ && !pal_mode) {                       /* interrupt pending? */
         idle_loop_cnt = 0;
+        idle_same_pc_cnt = 0;
         idle_loop_wr = FALSE;
         reason = pal_proc_intr (intr_summ);             /* pal processing */
         intr_summ = pal_eval_intr (1);                  /* eval interrupts */
+        alpha_irq_dirty = 0u;
         continue;
         }
 
@@ -504,6 +547,40 @@ while (reason == 0) {
         ((R[16] == 0x22) || (R[16] == 0x21) || (R[16] == 0x23) || (R[16] == 0x20) ||
          (R[16] == 0x02)) && srm_try_ccb ())
         continue;
+
+#if ALPHA_HAS_ARM64_JIT
+    if (!pal_mode && dmapen && !tracing && !sim_brk_summ &&
+        alpha_ifetch_page.valid && (alpha_ifetch_page.gen == alpha_utlb_gen) &&
+        ((PC & ~ALPHA_PAGE_MASK) == alpha_ifetch_page.vpage_base) &&
+        (sim_interval > (int32) ALPHA_JIT_MAX_INSNS)) {
+        ALPHA_JIT_CTX jctx;
+        uint32 jn;
+        jctx.r = R;
+        jctx.pc = PC;
+        jctx.ram_size_bytes = (t_uint64) MEMSIZE;
+        jctx.arch_mask = arch_mask;
+        jctx.lock_flag = lock_flag;
+        jctx.utlb_gen = alpha_utlb_gen;
+        jctx.pad = 0u;
+        jctx.utlb_read = alpha_utlb_read;
+        jctx.utlb_write = alpha_utlb_write;
+        jctx.ifetch_ppage_base = alpha_ifetch_page.ppage_base;
+        jctx.ifetch_host_page = (void *) (uintptr_t) alpha_ifetch_page.host_page;
+        jctx.ifetch_valid = alpha_ifetch_page.valid;
+        jctx.ifetch_gen = alpha_ifetch_page.gen;
+        jctx.ifetch_vpage_base = alpha_ifetch_page.vpage_base;
+        jn = alpha_jit_exec (&jctx, PC, (uint16) itlb_cm,
+                             alpha_ifetch_page.host_page,
+                             alpha_ifetch_page.ppage_base);
+        if (jn > 0u) {
+            PC = jctx.pc;
+            alpha_ifetch_page.valid = jctx.ifetch_valid;
+            sim_interval -= (int32) jn;
+            pcc_l += pcc_enb * jn;
+            continue;
+            }
+        }
+#endif
 
     sim_interval = sim_interval - 1;                    /* count instr */
     pcc_l = pcc_l + pcc_enb;
@@ -553,7 +630,6 @@ while (reason == 0) {
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         res = ReadB (ea);
         if (ra != 31) R[ra] = res;
-        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_LDQ_U:                                      /* LDQ_U (UNOP if ra == 31) */
@@ -561,7 +637,6 @@ while (reason == 0) {
             dsp = I_GETMDSP (ir);
             ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
             R[ra] = ReadQ (ea & ~7);                    /* ignore ea<2:0> */
-            intr_summ = pal_eval_intr (1);
             }
         break;
 
@@ -571,7 +646,6 @@ while (reason == 0) {
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         res = ReadW (ea);
         if (ra != 31) R[ra] = res;
-        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_STW:                                        /* STW */
@@ -579,7 +653,6 @@ while (reason == 0) {
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         WriteW (ea, R[ra]);
-        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_STB:                                        /* STB */
@@ -587,14 +660,12 @@ while (reason == 0) {
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         WriteB (ea, R[ra]);
-        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_STQ_U:                                      /* STQ_U */
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         WriteQ (ea & ~7, R[ra]);                        /* ignore ea<2:0> */
-        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_LDF:                                        /* LDF */
@@ -667,7 +738,6 @@ while (reason == 0) {
             ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
             res = ReadL (ea);
             R[ra] = SEXT_L_Q (res);
-            intr_summ = pal_eval_intr (1);
             }
         break;
 
@@ -676,7 +746,6 @@ while (reason == 0) {
             dsp = I_GETMDSP (ir);
             ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
             R[ra] = ReadQ (ea);
-            intr_summ = pal_eval_intr (1);
             }
         break;
 
@@ -703,14 +772,12 @@ while (reason == 0) {
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         WriteL (ea, R[ra]);
-        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_STQ:                                        /* STQ */
         dsp = I_GETMDSP (ir);
         ea = (R[rb] + SEXT_MDSP (dsp)) & M64;
         WriteQ (ea, R[ra]);
-        intr_summ = pal_eval_intr (1);
         break;
 
     case OP_STL_C:                                      /* STL_C */
@@ -741,7 +808,7 @@ while (reason == 0) {
         PCQ_ENTRY;
         rbv = R[rb];                                    /* in case Ra = Rb */
         if (ra != 31) R[ra] = PC;                       /* save PC */
-        PC = rbv;                                       /* jump */
+        PC = rbv & ~((t_uint64) 3);                      /* jump ([AARM3] Sec. 4.3: clear PC<1:0>) */
         break;
 
     case OP_BR:                                         /* BR, BSR */
@@ -896,10 +963,7 @@ while (reason == 0) {
             break;
 
         case 0x0F:                                      /* CMPBGE */
-            for (i = 0, res = 0; i < 8; i++) {
-                if ((R[ra] & byte_mask[i]) >= (rbv & byte_mask[i]))
-                    res = res | ((t_uint64) 1u << i);
-                }
+            res = alpha_cmpbge (R[ra], rbv);
             break;
 
         case 0x12:                                      /* S8ADDL */
@@ -1483,34 +1547,69 @@ while (reason == 0) {
 
         case 0x30:                                      /* CTPOP */
             if (!(arch_mask & AMASK_CIX)) ABORT (EXC_RSVI);
+            /* PERF [GCC/Clang 64-bit: macOS ARM64, Linux ARM64, Linux x86_64]:
+               Use __builtin_popcountll for CTPOP. */
+#if ALPHA_HAS_BIT_BUILTINS
+            res = (t_uint64) __builtin_popcountll (rbv);
+#else
             for (res = 0; rbv != 0; res++) {
                 rbv = rbv & ~(rbv & NEG_Q (rbv));
                 }
+#endif
             break;
 
         case 0x31:                                      /* PERR */
             if (!(arch_mask & AMASK_MVI)) ABORT (EXC_RSVI);
-            for (i = 0, res = 0; i < 64; i = i + 8) {
-                s32 = (uint32) (R[ra] >> i) & M8;
-                t32 = (uint32) (rbv >> i) & M8;
-                res = res + ((t_uint64) (s32 >= t32)? (s32 - t32): (t32 - s32));
-                }
+            /* PERF [ARM64 NEON]: Use vabd_u8 + vaddlv_u8 (16-bit widening sum)
+               for EV6 PERR, avoiding 8-bit vaddv_u8 overflow. */
+#if ALPHA_HAS_NEON
+            res = (t_uint64) vaddlv_u8 (vabd_u8 (vcreate_u8 ((uint64_t) R[ra]),
+                                                 vcreate_u8 ((uint64_t) rbv)));
+#else
+            {
+                int32 i;
+                uint32 s32, t32_mvi;
+                for (i = 0, res = 0; i < 64; i = i + 8) {
+                    s32 = (uint32) (R[ra] >> i) & M8;
+                    t32_mvi = (uint32) (rbv >> i) & M8;
+                    res = res + ((t_uint64) (s32 >= t32_mvi)? (s32 - t32_mvi): (t32_mvi - s32));
+                    }
+            }
+#endif
             break;
 
         case 0x32:                                      /* CTLZ */
             if (!(arch_mask & AMASK_CIX)) ABORT (EXC_RSVI);
-            for (i = 0, res = 0; i < 64; i++) {
-                if ((rbv >> (63 - i)) & 1) break;
-                res = res + 1;
-                }
+            /* PERF [GCC/Clang 64-bit: macOS ARM64, Linux ARM64, Linux x86_64]:
+               Use __builtin_clzll for CTLZ (handling 0 -> 64). */
+#if ALPHA_HAS_BIT_BUILTINS
+            res = (rbv == 0) ? 64ULL : (t_uint64) __builtin_clzll (rbv);
+#else
+            {
+                int32 i;
+                for (i = 0, res = 0; i < 64; i++) {
+                    if ((rbv >> (63 - i)) & 1) break;
+                    res = res + 1;
+                    }
+            }
+#endif
             break;
 
         case 0x33:                                      /* CTTZ */
             if (!(arch_mask & AMASK_CIX)) ABORT (EXC_RSVI);
-            for (i = 0, res = 0; i < 64; i++) {
-                if ((rbv >> i) & 1) break;
-                res = res + 1;
-                }
+            /* PERF [GCC/Clang 64-bit: macOS ARM64, Linux ARM64, Linux x86_64]:
+               Use __builtin_ctzll for CTTZ (handling 0 -> 64). */
+#if ALPHA_HAS_BIT_BUILTINS
+            res = (rbv == 0) ? 64ULL : (t_uint64) __builtin_ctzll (rbv);
+#else
+            {
+                int32 i;
+                for (i = 0, res = 0; i < 64; i++) {
+                    if ((rbv >> i) & 1) break;
+                    res = res + 1;
+                    }
+            }
+#endif
             break;
 
         case 0x34:                                      /* UNPKBL */
@@ -1537,74 +1636,143 @@ while (reason == 0) {
 
         case 0x38:                                      /* MINSB8 */
             if (!(arch_mask & AMASK_MVI)) ABORT (EXC_RSVI);
-            for (i = 0, res = 0; i < 8; i++) {
-                s1 = SEXT_B_Q (R[ra] >> (i << 3));
-                s2 = SEXT_B_Q (rbv >> (i << 3));
-                res = res | (((s1 <= s2)? R[ra]: rbv) & byte_mask[i]);
-                }
+            /* PERF [ARM64 NEON]: Vectorize EV6 MVI byte/word min/max ops. */
+#if ALPHA_HAS_NEON
+            res = (t_uint64) vget_lane_u64 (vreinterpret_u64_s8 (
+                vmin_s8 (vcreate_s8 ((uint64_t) R[ra]), vcreate_s8 ((uint64_t) rbv))), 0);
+#else
+            {
+                int32 i;
+                for (i = 0, res = 0; i < 8; i++) {
+                    s1 = SEXT_B_Q (R[ra] >> (i << 3));
+                    s2 = SEXT_B_Q (rbv >> (i << 3));
+                    res = res | (((s1 <= s2)? R[ra]: rbv) & byte_mask[i]);
+                    }
+            }
+#endif
             break;
 
         case 0x39:                                      /* MINSW4 */
             if (!(arch_mask & AMASK_MVI)) ABORT (EXC_RSVI);
-            for (i = 0, res = 0; i < 4; i++) {
-                s1 = SEXT_W_Q (R[ra] >> (i << 4));
-                s2 = SEXT_W_Q (rbv >> (i << 4));
-                res = res | (((s1 <= s2)? R[ra]: rbv) & word_mask[i]);
-                }
+#if ALPHA_HAS_NEON
+            res = (t_uint64) vget_lane_u64 (vreinterpret_u64_s16 (
+                vmin_s16 (vcreate_s16 ((uint64_t) R[ra]), vcreate_s16 ((uint64_t) rbv))), 0);
+#else
+            {
+                int32 i;
+                for (i = 0, res = 0; i < 4; i++) {
+                    s1 = SEXT_W_Q (R[ra] >> (i << 4));
+                    s2 = SEXT_W_Q (rbv >> (i << 4));
+                    res = res | (((s1 <= s2)? R[ra]: rbv) & word_mask[i]);
+                    }
+            }
+#endif
             break;
 
         case 0x3A:                                      /* MINUB8 */
             if (!(arch_mask & AMASK_MVI)) ABORT (EXC_RSVI);
-            for (i = 0, res = 0; i < 8; i++) {
-                s64 = R[ra] & byte_mask[i];
-                t64 = rbv & byte_mask[i];
-                res = res | ((s64 <= t64)? s64: t64);
-                }
+#if ALPHA_HAS_NEON
+            res = (t_uint64) vget_lane_u64 (vreinterpret_u64_u8 (
+                vmin_u8 (vcreate_u8 ((uint64_t) R[ra]), vcreate_u8 ((uint64_t) rbv))), 0);
+#else
+            {
+                int32 i;
+                t_uint64 s64;
+                for (i = 0, res = 0; i < 8; i++) {
+                    s64 = R[ra] & byte_mask[i];
+                    t64 = rbv & byte_mask[i];
+                    res = res | ((s64 <= t64)? s64: t64);
+                    }
+            }
+#endif
             break;
 
         case 0x3B:                                      /* MINUW4 */
             if (!(arch_mask & AMASK_MVI)) ABORT (EXC_RSVI);
-            for (i = 0, res = 0; i < 4; i++) {
-                s64 = R[ra] & word_mask[i];
-                t64 = rbv & word_mask[i];
-                res = res | ((s64 <= t64)? s64: t64);
-                }
+#if ALPHA_HAS_NEON
+            res = (t_uint64) vget_lane_u64 (vreinterpret_u64_u16 (
+                vmin_u16 (vcreate_u16 ((uint64_t) R[ra]), vcreate_u16 ((uint64_t) rbv))), 0);
+#else
+            {
+                int32 i;
+                t_uint64 s64;
+                for (i = 0, res = 0; i < 4; i++) {
+                    s64 = R[ra] & word_mask[i];
+                    t64 = rbv & word_mask[i];
+                    res = res | ((s64 <= t64)? s64: t64);
+                    }
+            }
+#endif
             break;
 
         case 0x3C:                                      /* MAXUB8 */
             if (!(arch_mask & AMASK_MVI)) ABORT (EXC_RSVI);
-            for (i = 0, res = 0; i < 8; i++) {
-                s64 = R[ra] & byte_mask[i];
-                t64 = rbv & byte_mask[i];
-                res = res | ((s64 >= t64)? s64: t64);
-                }
+#if ALPHA_HAS_NEON
+            res = (t_uint64) vget_lane_u64 (vreinterpret_u64_u8 (
+                vmax_u8 (vcreate_u8 ((uint64_t) R[ra]), vcreate_u8 ((uint64_t) rbv))), 0);
+#else
+            {
+                int32 i;
+                t_uint64 s64;
+                for (i = 0, res = 0; i < 8; i++) {
+                    s64 = R[ra] & byte_mask[i];
+                    t64 = rbv & byte_mask[i];
+                    res = res | ((s64 >= t64)? s64: t64);
+                    }
+            }
+#endif
             break;
 
         case 0x3D:                                      /* MAXUW4 */
             if (!(arch_mask & AMASK_MVI)) ABORT (EXC_RSVI);
-            for (i = 0, res = 0; i < 4; i++) {
-                s64 = R[ra] & word_mask[i];
-                t64 = rbv & word_mask[i];
-                res = res | ((s64 >= t64)? s64: t64);
-                }
+#if ALPHA_HAS_NEON
+            res = (t_uint64) vget_lane_u64 (vreinterpret_u64_u16 (
+                vmax_u16 (vcreate_u16 ((uint64_t) R[ra]), vcreate_u16 ((uint64_t) rbv))), 0);
+#else
+            {
+                int32 i;
+                t_uint64 s64;
+                for (i = 0, res = 0; i < 4; i++) {
+                    s64 = R[ra] & word_mask[i];
+                    t64 = rbv & word_mask[i];
+                    res = res | ((s64 >= t64)? s64: t64);
+                    }
+            }
+#endif
             break;
 
         case 0x3E:                                      /* MAXSB8 */
             if (!(arch_mask & AMASK_MVI)) ABORT (EXC_RSVI);
-            for (i = 0, res = 0; i < 8; i++) {
-                s1 = SEXT_B_Q (R[ra] >> (i << 3));
-                s2 = SEXT_B_Q (rbv >> (i << 3));
-                res = res | (((s1 >= s2)? R[ra]: rbv) & byte_mask[i]);
-                }
+#if ALPHA_HAS_NEON
+            res = (t_uint64) vget_lane_u64 (vreinterpret_u64_s8 (
+                vmax_s8 (vcreate_s8 ((uint64_t) R[ra]), vcreate_s8 ((uint64_t) rbv))), 0);
+#else
+            {
+                int32 i;
+                for (i = 0, res = 0; i < 8; i++) {
+                    s1 = SEXT_B_Q (R[ra] >> (i << 3));
+                    s2 = SEXT_B_Q (rbv >> (i << 3));
+                    res = res | (((s1 >= s2)? R[ra]: rbv) & byte_mask[i]);
+                    }
+            }
+#endif
             break;
 
         case 0x3F:                                      /* MAXSW4 */
             if (!(arch_mask & AMASK_MVI)) ABORT (EXC_RSVI);
-            for (i = 0, res = 0; i < 4; i++) {
-                s1 = SEXT_W_Q (R[ra] >> (i << 4));
-                s2 = SEXT_W_Q (rbv >> (i << 4));
-                res = res | (((s1 >= s2)? R[ra]: rbv) & word_mask[i]);
-                }
+#if ALPHA_HAS_NEON
+            res = (t_uint64) vget_lane_u64 (vreinterpret_u64_s16 (
+                vmax_s16 (vcreate_s16 ((uint64_t) R[ra]), vcreate_s16 ((uint64_t) rbv))), 0);
+#else
+            {
+                int32 i;
+                for (i = 0, res = 0; i < 4; i++) {
+                    s1 = SEXT_W_Q (R[ra] >> (i << 4));
+                    s2 = SEXT_W_Q (rbv >> (i << 4));
+                    res = res | (((s1 >= s2)? R[ra]: rbv) & word_mask[i]);
+                    }
+            }
+#endif
             break;
 
         case 0x70:                                      /* FTOIT */
@@ -1671,32 +1839,49 @@ while (reason == 0) {
             op == OP_BSR || op == OP_JMP || op == OP_PAL)
             idle_loop_wr = TRUE;
         if (pal_mode || (itlb_cm != MODE_K) || (ev5_ipl != 0) ||
-            intr_summ || trap_summ) {
+            intr_summ || alpha_irq_dirty || trap_summ) {
             idle_loop_cnt = 0;
+            idle_same_pc_cnt = 0;
             idle_loop_wr = FALSE;
             }
         else if (PC < seq_pc) {
-            /* Only treat tight, read-only kernel IPL-0 spin-wait loops with
-               completely unchanged architectural GPR state over many consecutive
-               iterations as idle, avoiding false triggers on work/copy/scan loops. */
+            /* PERF [Portable C: macOS ARM64, Linux ARM64, Linux x86_64]: Gate
+               idle_snap_r 248-byte memcpy/memcmp behind 16 consecutive repeats
+               of the same read-only backward branch. */
             if (!idle_loop_wr && ((seq_pc - PC) <= 0x40u)) {
-                if (PC == idle_loop_pc && seq_pc == idle_loop_end &&
-                    memcmp (R, idle_snap_r, sizeof (idle_snap_r)) == 0) {
-                    if (++idle_loop_cnt >= 512u) {
-                        sim_idle (TMR_CLK, 0);
-                        intr_summ = pal_eval_intr (1);
-                        idle_loop_cnt = 0;
+                if (PC == idle_loop_pc && seq_pc == idle_loop_end) {
+                    if (idle_same_pc_cnt < 16u) {
+                        idle_same_pc_cnt++;
+                        if (idle_same_pc_cnt == 16u) {
+                            memcpy (idle_snap_r, R, sizeof (idle_snap_r));
+                            idle_loop_cnt = 1u;
+                            }
+                        }
+                    else if (memcmp (R, idle_snap_r, sizeof (idle_snap_r)) == 0) {
+                        if (++idle_loop_cnt >= 512u) {
+                            sim_idle (TMR_CLK, 0);
+                            intr_summ = pal_eval_intr (1);
+                            alpha_irq_dirty = 0u;
+                            idle_loop_cnt = 0;
+                            idle_same_pc_cnt = 0;
+                            }
+                        }
+                    else {
+                        memcpy (idle_snap_r, R, sizeof (idle_snap_r));
+                        idle_loop_cnt = 1u;
                         }
                     }
                 else {
                     idle_loop_pc = PC;
                     idle_loop_end = seq_pc;
-                    memcpy (idle_snap_r, R, sizeof (idle_snap_r));
-                    idle_loop_cnt = 1;
+                    idle_same_pc_cnt = 1u;
+                    idle_loop_cnt = 0;
                     }
                 }
-            else
+            else {
                 idle_loop_cnt = 0;
+                idle_same_pc_cnt = 0;
+                }
             idle_loop_wr = FALSE;
             }
         }
@@ -1719,21 +1904,37 @@ return reason;
 
 /* Byte zap function */
 
+/* PERF [Portable C: macOS ARM64, Linux ARM64, Linux x86_64]: 16-entry nibble
+   mask LUT computes the 64-bit byte-zap mask in two table lookups. */
 t_uint64 byte_zap (t_uint64 op, uint32 m)
 {
-int32 i;
-
-m = m & 0xFF;                                           /* 8 bit mask */
-for (i = 0; m != 0; m = m >> 1, i++) {
-    if (m & 1) op = op & ~byte_mask[i];
-    }
-return op;
+static const t_uint64 zap_nib_lut[16] = {
+    0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFF00ULL,
+    0xFFFFFFFFFFFF00FFULL, 0xFFFFFFFFFFFF0000ULL,
+    0xFFFFFFFFFF00FFFFULL, 0xFFFFFFFFFF00FF00ULL,
+    0xFFFFFFFFFF0000FFULL, 0xFFFFFFFFFF000000ULL,
+    0xFFFFFFFF00FFFFFFULL, 0xFFFFFFFF00FFFF00ULL,
+    0xFFFFFFFF00FF00FFULL, 0xFFFFFFFF00FF0000ULL,
+    0xFFFFFFFF0000FFFFULL, 0xFFFFFFFF0000FF00ULL,
+    0xFFFFFFFF000000FFULL, 0xFFFFFFFF00000000ULL
+    };
+t_uint64 lo = zap_nib_lut[m & 0xFu] & 0x00000000FFFFFFFFULL;
+t_uint64 hi = zap_nib_lut[(m >> 4) & 0xFu] << 32;
+return op & (hi | lo);
 }
 
 /* 64b * 64b unsigned multiply */
 
+/* PERF [GCC/Clang 64-bit: macOS ARM64, Linux ARM64, Linux x86_64]: Use native
+   unsigned __int128 for 64x64->128 multiply with 32-bit split fallback. */
 t_uint64 uemul64 (t_uint64 a, t_uint64 b, t_uint64 *hi)
 {
+#if ALPHA_HAS_INT128
+__extension__ typedef unsigned __int128 alpha_uint128_t;
+alpha_uint128_t prod = ((alpha_uint128_t) a) * ((alpha_uint128_t) b);
+if (hi) *hi = (t_uint64) (prod >> 64);
+return (t_uint64) prod;
+#else
 t_uint64 ahi, alo, bhi, blo, rhi, rmid1, rmid2, rlo;
 
 ahi = (a >> 32) & M32;
@@ -1753,6 +1954,7 @@ rlo = (rlo + rmid2) & M64;
 if (rlo < rmid2) rhi = rhi + 1;
 if (hi) *hi = rhi & M64;
 return rlo;
+#endif
 }
 
 /* 64b / 64b unsigned fraction divide */
@@ -1804,6 +2006,9 @@ trap_summ = 0;
 trap_mask = 0;
 if (M == NULL) M = (t_uint64 *) calloc (((uint32) MEMSIZE) >> 3, sizeof (t_uint64));
 if (M == NULL) return SCPE_MEM;
+alpha_utlb_flush ();
+alpha_jit_init ();
+alpha_irq_dirty = 1u;
 pcq_r = find_reg ("PCQ", NULL, dptr);
 if (pcq_r) pcq_r->qptr = 0;
 else return SCPE_IERR;
@@ -1815,6 +2020,11 @@ return SCPE_OK;
 
 t_stat cpu_boot (int32 unitno, DEVICE *dptr)
 {
+extern DEVICE rom_dev;
+(void) unitno; (void) dptr;
+if ((PC == 0) && (rom_dev.boot != NULL) && (rom_dev.units != NULL) &&
+    (rom_dev.units[0].flags & UNIT_ATT))
+    return rom_dev.boot (0, &rom_dev);
 pal_srom_init (PC, MEMSIZE);
 return SCPE_OK;
 }
@@ -1868,6 +2078,8 @@ for (i = 0; i < clim; i = i + 8) nM[i >> 3] = M[i >>3];
 free (M);
 M = nM;
 MEMSIZE = val;
+alpha_utlb_flush ();
+alpha_jit_invalidate_all ();
 return SCPE_OK;
 }
 
@@ -2065,6 +2277,15 @@ for (i = 0; i < (sizeof (amask_bits) / sizeof (amask_bits[0])); i++) {
 if (first)
     fprintf (st, "none");
 fprintf (st, ")");
+#if ALPHA_HAS_ARM64_JIT
+{
+    t_uint64 compiled, execs, insns, invals;
+    alpha_jit_stats (&compiled, &execs, &insns, &invals);
+    fprintf (st, ", jit=on (compiled=%llu, exec=%llu, insns=%llu, invals=%llu)",
+             (unsigned long long) compiled, (unsigned long long) execs,
+             (unsigned long long) insns, (unsigned long long) invals);
+}
+#endif
 return SCPE_OK;
 }
 

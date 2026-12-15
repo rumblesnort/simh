@@ -261,9 +261,9 @@ enum ev5_internal_reg {
 /* IVPTBR - virtual page table base - read/write */
 
 #define IVPTBR_VMS              0xFFFFFFFE00000000ULL
-#define IVPTBR_NT               0xFFFFFFFFC0000000
+#define IVPTBR_NT               0xFFFFFFFFC0000000ULL
 #define FMT_IVA_VMS(x)          (ev5_ivptbr | (((x) >> (VA_N_OFF - 3)) & 0x1FFFFFFF8ULL))
-#define FMT_IVA_NT(x)           (ev5_ivptbr | (((x) >> (VA_N_OFF - 3)) & 0x0003FFFF8ULL))
+#define FMT_IVA_NT(x)           (ev5_ivptbr | (((x) >> (VA_N_OFF - 3)) & 0x003FFFF8ULL))
 
 /* HWINT_CLR - hardware interrupt clear - write only */
 
@@ -396,7 +396,7 @@ enum ev5_internal_reg {
 /* VA_FORM - data fault formated virtual address - read only */
 
 #define FMT_MVA_VMS(x)          (ev5_mvptbr | (((x) >> (VA_N_OFF - 3)) & 0x1FFFFFFF8ULL))
-#define FMT_MVA_NT(x)           (ev5_mvptbr | (((x) >> (VA_N_OFF - 3)) & 0x0003FFFF8ULL))
+#define FMT_MVA_NT(x)           (ev5_mvptbr | (((x) >> (VA_N_OFF - 3)) & 0x003FFFF8ULL))
 
 /* MVPTBR - DTB virtual page table base - write only */
 

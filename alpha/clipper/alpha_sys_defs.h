@@ -13,6 +13,9 @@
 
 #include "sim_disk.h"
 
+#define ADK_V_GZIP              (DKUF_V_UF + 0)
+#define ADK_GZIP                (1u << ADK_V_GZIP)
+
 #define PA_SIZE                 44                      /* 44-bit PA (EV6) */
 #define PA_MASK                 0x00000FFFFFFFFFFFULL
 

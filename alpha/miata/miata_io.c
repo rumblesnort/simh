@@ -31,19 +31,6 @@
 #include "alpha_ev5_defs.h"
 #include "sim_timer.h"
 #include "sim_tmxr.h"
-#if defined (HAVE_ZLIB_NG)
-#include <zlib-ng.h>
-#elif defined (HAVE_ZLIB)
-#include <zlib.h>
-#endif
-#if !defined (_WIN32)
-#include <unistd.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-#if defined (HAVE_ZLIB)
-#include <pthread.h>
-#endif
-#endif
 #include <ctype.h>
 #include <errno.h>
 #include <time.h>
@@ -173,12 +160,16 @@ REG cia_reg[] = {
 #define CIA_DBG_CCB     0x0002u
 #define CIA_DBG_RTC     0x0004u
 #define CIA_DBG_IRQ     0x0008u
+#define CIA_DBG_IO      0x0010u
+#define CIA_DBG_PCI     0x0020u
 
 DEBTAB cia_deb[] = {
     { "ISP", CIA_DBG_ISP, "QLogic ISP1020 SCSI mailbox & IOCB activity" },
     { "CCB", CIA_DBG_CCB, "SRM Console Callback interceptions" },
     { "RTC", CIA_DBG_RTC, "MC146818 RTC register accesses" },
     { "IRQ", CIA_DBG_IRQ, "Pyxis interrupt controller activity" },
+    { "IO",  CIA_DBG_IO,  "ISA PIT/PIC/Port61/EB164 I/O accesses" },
+    { "PCI", CIA_DBG_PCI, "PCI configuration space accesses" },
     { NULL, 0 }
     };
 
@@ -274,6 +265,8 @@ for (i = 0; sim_devices[i] != NULL; i++) {
             return dibp->read (pa, dat, lnt);
         }
     }
+sim_debug (CIA_DBG_PCI, &cia_dev, "unmapped ReadIO pa=0x%010llX lnt=%u\n",
+           (unsigned long long) pa, lnt);
 return FALSE;
 }
 
@@ -301,6 +294,8 @@ for (i = 0; sim_devices[i] != NULL; i++) {
             return dibp->write (pa, dat, lnt);
         }
     }
+sim_debug (CIA_DBG_PCI, &cia_dev, "unmapped WriteIO pa=0x%010llX dat=0x%llX lnt=%u\n",
+           (unsigned long long) pa, (unsigned long long) dat, lnt);
 return FALSE;
 }
 
@@ -498,15 +493,41 @@ return SCPE_OK;
    21172 CIA / 21174 Pyxis Core Logic Chipset & PCI/ISA Fabric (Milestone 3)
    ====================================================================== */
 
+extern uint32 pal_type;
+
+/* OS quirk: Windows NT HALEB164.DLL uses EB164 24-bit PLD IRQ mask/summary
+ * at I/O ports 0x804..0x806 (1=masked on write, active&~mask on read;
+ * bit 4 = SIO 8259A cascade, other bits = PCI IRQ 16+bit). */
+static uint8 eb164_irq_mask[3] = { 0xFF, 0xFF, 0xFF };
+
+static uint32 eb164_pld_pending (void)
+{
+uint32 mask24 = (uint32) eb164_irq_mask[0] |
+                ((uint32) eb164_irq_mask[1] << 8) |
+                ((uint32) eb164_irq_mask[2] << 16);
+uint32 req24 = (uint32) ((pyxis_int_req >> 8) & 0xFFFFFFu);
+if (pyxis_int_req & (1ULL << 7))
+    req24 |= (1u << 4);
+return req24 & ~mask24;
+}
+
 static void pyxis_eval_irq (void)
 {
 t_uint64 pend = pyxis_int_req & pyxis_int_mask;
-if (pend & ~1ULL)
-    int_req[1] = int_req[1] | 1;
-else int_req[1] = int_req[1] & ~1u;
+if (pal_type == PAL_NT) {
+    if (eb164_pld_pending () != 0u)
+        int_req[1] = int_req[1] | 1;
+    else int_req[1] = int_req[1] & ~1u;
+    }
+else {
+    if (pend & ~1ULL)
+        int_req[1] = int_req[1] | 1;
+    else int_req[1] = int_req[1] & ~1u;
+    }
 if (pend & 1ULL)
     int_req[0] = int_req[0] | 1;
 else int_req[0] = int_req[0] & ~1u;
+alpha_irq_dirty = 1u;
 sim_debug (CIA_DBG_IRQ, &cia_dev,
            "pyxis_eval_irq req=0x%016llX mask=0x%016llX pend=0x%016llX int_req[0..1]=%u,%u\n",
            (unsigned long long) pyxis_int_req, (unsigned long long) pyxis_int_mask,
@@ -534,6 +555,13 @@ pyxis_eval_irq ();
    SRM/Tru64/BSD write (bit - 8) in 0..23; Linux Miata writes (16 + bit) in 24..47. */
 uint32 pyxis_resolve_pci_irq (uint8 cfg3c, uint32 default_bit)
 {
+if (pal_type == PAL_NT) {
+    if (cfg3c >= 16u && cfg3c < 40u)
+        return (cfg3c - 16u) + 8u;
+    if (cfg3c > 0u && cfg3c < 16u)
+        return cfg3c + 8u;
+    return default_bit;
+    }
 uint32 lbit = (cfg3c >= 16u) ? ((cfg3c & 0x3Fu) - 16u) : 64u;
 if (lbit >= 8u && lbit < 32u)
     return lbit;
@@ -721,8 +749,15 @@ return ((uint32) isp_cfg[0x14]) | ((uint32) isp_cfg[0x15] << 8) |
 
 uint32 pci_cfg_rd (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 lnt)
 {
-/* Bus 0, Slot 20, Function 0: DEC 21152 PCI-to-PCI Bridge */
-if ((bus == 0) && (slot == 20) && (func == 0)) {
+/* OS quirk: Windows NT HALEB164.DLL scans EB164 PCI Bus 0 (Slot 6=PCI0/ISP1020,
+ * Slot 7=PCI1/VGA, Slot 8=SIO) and does not traverse Miata's 21152 P2P bridge. */
+t_bool is_p2p = (pal_type != PAL_NT) && (bus == 0) && (slot == 20) && (func == 0);
+t_bool is_isp = (pal_type == PAL_NT) ? ((bus == 0) && (slot == 6) && (func == 0))
+                                     : ((bus == 1) && (slot == 8) && (func == 0));
+t_bool is_sio = (pal_type == PAL_NT) ? ((bus == 0) && (slot == 8) && (func == 0))
+                                     : ((bus == 0) && (slot == 7) && (func == 0));
+
+if (is_p2p) {
     uint32 r = reg & 0xFF;
     uint32 v = p2p_cfg[r];
     if (lnt >= L_WORD) v |= ((uint32) p2p_cfg[(r + 1) & 0xFF]) << 8;
@@ -733,8 +768,7 @@ if ((bus == 0) && (slot == 20) && (func == 0)) {
     return v;
     }
 
-/* Bus 1, Slot 8, Function 0: QLogic ISP1020 SCSI Controller */
-if ((bus == 1) && (slot == 8) && (func == 0)) {
+if (is_isp) {
     uint32 r = reg & 0xFF;
     uint32 v = isp_cfg[r];
     if (lnt >= L_WORD) v |= ((uint32) isp_cfg[(r + 1) & 0xFF]) << 8;
@@ -742,11 +776,11 @@ if ((bus == 1) && (slot == 8) && (func == 0)) {
         v |= ((uint32) isp_cfg[(r + 2) & 0xFF]) << 16;
         v |= ((uint32) isp_cfg[(r + 3) & 0xFF]) << 24;
         }
+    sim_debug (CIA_DBG_PCI, &cia_dev, "pci_cfg_rd ISP b=%u s=%u r=0x%02X -> 0x%08X\n", bus, slot, r, v);
     return v;
     }
 
-/* Bus 0, Slot 7, Function 0: Intel 82378ZB PCI-ISA Southbridge */
-if ((bus == 0) && (slot == 7) && (func == 0)) {
+if (is_sio) {
     uint32 r = reg & 0xFF;
     uint32 v = sio_cfg[r];
     if (lnt >= L_WORD) v |= ((uint32) sio_cfg[(r + 1) & 0xFF]) << 8;
@@ -766,8 +800,14 @@ if ((bus == 0) && (slot == 7) && (func == 0)) {
     tv = ide_pci_cfg_rd (bus, slot, func, reg, lnt, &tu_hit);
     if (tu_hit) return tv;
     tv = vga_pci_cfg_rd (bus, slot, func, reg, lnt, &tu_hit);
-    if (tu_hit) return tv;
+    if (tu_hit) {
+        sim_debug (CIA_DBG_PCI, &cia_dev, "pci_cfg_rd VGA b=%u s=%u r=0x%02X -> 0x%08X\n", bus, slot, reg, tv);
+        return tv;
+        }
 }
+if (reg == 0u && func == 0u)
+    sim_debug (CIA_DBG_PCI, &cia_dev, "pci_cfg_rd b=%u s=%u f=%u r=0x%02X -> 0xFFFFFFFF\n",
+               bus, slot, func, reg);
 
 {
 uint32 cfg_addr = ((bus & 0xFF) << 16) | ((slot & 0x1F) << 11) |
@@ -810,7 +850,16 @@ for (i = 0; i < nbytes; i++) {
 
 void pci_cfg_wr (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 val, uint32 lnt)
 {
-if ((bus == 0) && (slot == 20) && (func == 0)) {
+t_bool is_p2p = (pal_type != PAL_NT) && (bus == 0) && (slot == 20) && (func == 0);
+t_bool is_isp = (pal_type == PAL_NT) ? ((bus == 0) && (slot == 6) && (func == 0))
+                                     : ((bus == 1) && (slot == 8) && (func == 0));
+t_bool is_sio = (pal_type == PAL_NT) ? ((bus == 0) && (slot == 8) && (func == 0))
+                                     : ((bus == 0) && (slot == 7) && (func == 0));
+
+sim_debug (CIA_DBG_PCI, &cia_dev, "pci_cfg_wr b=%u s=%u f=%u r=0x%02X l=%u val=0x%08X\n",
+           bus, slot, func, reg, lnt, val);
+
+if (is_p2p) {
     uint32 r = reg & 0xFF;
     if ((r == 0x10 || r == 0x14 || r == 0x38) && lnt == L_LONG &&
         (val == 0xFFFFFFFFu || val == 0xFFFFFFFEu)) {
@@ -821,7 +870,7 @@ if ((bus == 0) && (slot == 20) && (func == 0)) {
     return;
     }
 
-if ((bus == 1) && (slot == 8) && (func == 0)) {
+if (is_isp) {
     uint32 r = reg & 0xFF;
     if (r == 0x10 && lnt == L_LONG) {
         uint32 b = (val == 0xFFFFFFFFu || val == 0xFFFFFFFEu)? 0xFFFFFF01u: ((val & ~0xFFu) | 1u);
@@ -849,7 +898,7 @@ if ((bus == 1) && (slot == 8) && (func == 0)) {
     return;
     }
 
-if ((bus == 0) && (slot == 7) && (func == 0)) {
+if (is_sio) {
     uint32 r = reg & 0xFF;
     /* 82378ZB PCI-ISA bridge implements no BARs or Expansion ROM (0x10..0x3B RO=0) */
     alpha_pci_cfg_wr_bytes (sio_cfg, r, val, lnt, 0x10u, 0x3Bu);
@@ -896,15 +945,33 @@ else if ((p >= 0x0040) && (p <= 0x0043))
 else if (p == 0x0061) {
     /* Toggle refresh bit <4> on read; reflect Timer 2 out on bit <5> */
     port_b_61 ^= 0x10;
-    if (pit_ch[2].count > 1) {
-        pit_ch[2].count--;
-        if (pit_ch[2].count == 1) pit_ch[2].out = 1;
+    if (port_b_61 & 1) {
+        uint16 rld = pit_ch[2].reload ? pit_ch[2].reload : 0xFFFFu;
+        if (pit_ch[2].mode == 2 || pit_ch[2].mode == 3) {
+            if (pit_ch[2].count > 16u) pit_ch[2].count -= 16u;
+            else pit_ch[2].count = rld;
+            if (pit_ch[2].mode == 3)
+                pit_ch[2].out = (pit_ch[2].count > (rld >> 1)) ? 1 : 0;
+            else
+                pit_ch[2].out = (pit_ch[2].count <= 16u) ? 0 : 1;
+            }
+        else {
+            if (pit_ch[2].count > 16u) {
+                pit_ch[2].count -= 16u;
+                pit_ch[2].out = 0;
+                }
+            else {
+                pit_ch[2].count = 0;
+                pit_ch[2].out = 1;
+                }
+            }
         }
-    else pit_ch[2].out = 1;
     if (pit_ch[2].out) port_b_61 |= 0x20;
     else port_b_61 &= ~0x20;
     v = port_b_61;
     }
+else if (p >= 0x0804 && p <= 0x0806)
+    v = (uint8) ((eb164_pld_pending () >> ((p - 0x0804u) * 8u)) & 0xFFu);
 else if ((p >= 0x0070) && (p <= 0x0073))
     v = rtc_rd (p);
 else if ((p >= 0x03F8) && (p <= 0x03FF))
@@ -939,6 +1006,11 @@ else {
     if (hit) v = tv;
     }
 
+if (!((p >= 0x20u && p <= 0x21u) || (p >= 0x70u && p <= 0x73u) ||
+      (p >= 0xA0u && p <= 0xA1u) || (p >= 0x3F8u && p <= 0x3FFu) ||
+      (p >= 0x8400u && p <= 0x84FFu)))
+    sim_debug (CIA_DBG_IO, &cia_dev, "pci_io_rd port=0x%04X l=%u -> 0x%X\n", p, lnt, v);
+
 switch (lnt) {
     case L_BYTE: return v & M8;
     case L_WORD: return v & M16;
@@ -960,11 +1032,19 @@ else if ((p >= 0x04D0) && (p <= 0x04D1))
 else if ((p >= 0x0040) && (p <= 0x0043))
     pit_wr (p, b);
 else if (p == 0x0061) {
+    uint8 prev_gate = port_b_61 & 1;
+    sim_debug (CIA_DBG_IO, &cia_dev, "wr port 0x61 <- 0x%02X (mode=%u cnt=%u)\n", b, pit_ch[2].mode, pit_ch[2].count);
     port_b_61 = (port_b_61 & 0x30) | (b & 0x0F);
-    if (b & 1) {
-        pit_ch[2].out = 0;
-        if (pit_ch[2].count == 0) pit_ch[2].count = 4;
+    if (!prev_gate && (b & 1)) {
+        pit_ch[2].count = pit_ch[2].reload ? pit_ch[2].reload : 0xFFFFu;
+        pit_ch[2].out = (pit_ch[2].mode == 0 || pit_ch[2].mode == 1) ? 0 : 1;
         }
+    }
+else if (p >= 0x0804 && p <= 0x0806) {
+    eb164_irq_mask[p - 0x0804u] = b;
+    sim_debug (CIA_DBG_IO, &cia_dev, "wr eb164_irq_mask[0x%03X] <- 0x%02X\n", p, b);
+    if (pal_type == PAL_NT)
+        pyxis_eval_irq ();
     }
 else if ((p >= 0x0070) && (p <= 0x0073))
     rtc_wr (p, b);
@@ -1004,6 +1084,10 @@ else {
     if (!hit) kbd_io_wr (p, val, lnt, &hit);
     if (!hit) vga_pci_io_wr (p, val, lnt, &hit);
     }
+if (!((p >= 0x20u && p <= 0x21u) || (p >= 0x70u && p <= 0x73u) ||
+      (p >= 0xA0u && p <= 0xA1u) || (p >= 0x3F8u && p <= 0x3FFu) ||
+      (p >= 0x8400u && p <= 0x84FFu)))
+    sim_debug (CIA_DBG_IO, &cia_dev, "pci_io_wr port=0x%04X l=%u <- 0x%X\n", p, lnt, val);
 return;
 }
 
@@ -1094,26 +1178,54 @@ for (w = 0; w < 4; w++) {
 return FALSE;
 }
 
+/* PERF [Little-Endian 64-bit: ARM64 + Linux x86_64]: Page-chunked 8 KB PCI/SG DMA
+   with direct memcpy in little-endian mode and byte-wise fallback otherwise;
+   DMA writes invalidate cached instruction pages and JIT blocks. */
 t_bool cia_dma_rd (uint32 pci_addr, uint8 *buf, uint32 len)
 {
-uint32 i;
-for (i = 0; i < len; i++) {
+uint32 pos = 0;
+while (pos < len) {
     t_uint64 pa = 0;
-    if (!cia_dma_trans (pci_addr + i, &pa) || !ADDR_IS_MEM (pa))
+    uint32 page_rem = 0x2000u - ((pci_addr + pos) & 0x1FFFu);
+    uint32 chunk = ((len - pos) < page_rem) ? (len - pos) : page_rem;
+    if (!cia_dma_trans (pci_addr + pos, &pa) || !ADDR_IS_MEM (pa) ||
+        ((t_uint64) chunk > (MEMSIZE - pa)))
         return FALSE;
-    buf[i] = (uint8) ReadPB (pa);
+#if ALPHA_HOST_LITTLE_ENDIAN
+    memcpy (buf + pos, (const uint8 *) M + pa, chunk);
+#else
+    {
+        uint32 j;
+        for (j = 0; j < chunk; j++)
+            buf[pos + j] = (uint8) ReadPB (pa + j);
+    }
+#endif
+    pos += chunk;
     }
 return TRUE;
 }
 
 t_bool cia_dma_wr (uint32 pci_addr, const uint8 *buf, uint32 len)
 {
-uint32 i;
-for (i = 0; i < len; i++) {
+uint32 pos = 0;
+while (pos < len) {
     t_uint64 pa = 0;
-    if (!cia_dma_trans (pci_addr + i, &pa) || !ADDR_IS_MEM (pa))
+    uint32 page_rem = 0x2000u - ((pci_addr + pos) & 0x1FFFu);
+    uint32 chunk = ((len - pos) < page_rem) ? (len - pos) : page_rem;
+    if (!cia_dma_trans (pci_addr + pos, &pa) || !ADDR_IS_MEM (pa) ||
+        ((t_uint64) chunk > (MEMSIZE - pa)))
         return FALSE;
-    WritePB (pa, buf[i]);
+#if ALPHA_HOST_LITTLE_ENDIAN
+    memcpy ((uint8 *) M + pa, buf + pos, chunk);
+#else
+    {
+        uint32 j;
+        for (j = 0; j < chunk; j++)
+            WritePB (pa + j, buf[pos + j]);
+    }
+#endif
+    alpha_ifetch_invalidate_phys (pa, chunk);
+    pos += chunk;
     }
 return TRUE;
 }
@@ -1180,6 +1292,8 @@ if ((pa >= CIA_SPARSE_CFG_BASE) && (pa < CIA_SPARSE_CFG_END)) {
     shift = (reg & 3) * 8;
     v32 = pci_cfg_rd (bus, slot, func, reg, slnt);
     *val = ((t_uint64) v32) << shift;
+    sim_debug (CIA_DBG_PCI, &cia_dev, "sparse_cfg_rd pa=0x%010llX cfg=%u b=%u s=%u f=%u r=0x%02X -> 0x%08X\n",
+               (unsigned long long) pa, cia_cfg, bus, slot, func, reg, v32);
     return TRUE;
     }
 
@@ -1192,7 +1306,7 @@ if ((pa >= CIA_PCI_IACK_BASE) && (pa < CIA_PCI_IACK_END)) {
 /* 6. CIA General & Error CSRs (0x87_4000_0000 - 0x87_4FFF_FFFF) */
 if ((pa >= CIA_CSR_BASE) && (pa < CIA_CSR_END)) {
     switch (off & 0xFFC0) {
-        case CIA_CSR_REV:        *val = cia_rev; break;
+        case CIA_CSR_REV:        *val = (pal_type == PAL_NT) ? 0x00000002u : cia_rev; break;
         case CIA_CSR_PCI_LAT:    *val = cia_pci_lat; break;
         case CIA_CSR_CTRL:       *val = cia_ctrl; break;
         case CIA_CSR_CNFG:       *val = cia_cnfg; break;
@@ -1217,6 +1331,8 @@ if ((pa >= CIA_CSR_BASE) && (pa < CIA_CSR_END)) {
         case CIA_CSR_PCI_ERR2:   *val = cia_pci_err2; break;
         default:                 *val = 0; break;
         }
+    sim_debug (CIA_DBG_PCI, &cia_dev, "cia_csr_rd off=0x%04X -> 0x%llX\n",
+               off & 0xFFC0u, (unsigned long long) *val);
     return TRUE;
     }
 
@@ -1253,6 +1369,8 @@ if ((pa >= CIA_WIN_BASE) && (pa < CIA_WIN_END)) {
         case CIA_WIN_W_DAC:   *val = cia_wdac; break;
         default:              *val = 0; break;
         }
+    sim_debug (CIA_DBG_PCI, &cia_dev, "cia_win_rd off=0x%04X -> 0x%llX\n",
+               off & 0xFFC0u, (unsigned long long) *val);
     return TRUE;
     }
 
@@ -1274,6 +1392,8 @@ if ((pa >= PYXIS_INT_BASE) && (pa < PYXIS_INT_END)) {
         case PYXIS_IIC_CTRL:  *val = pyxis_iic_ctrl; break;
         default:              *val = 0; break;
         }
+    sim_debug (CIA_DBG_PCI, &cia_dev, "cia_win_rd off=0x%04X -> 0x%llX\n",
+               off & 0xFFC0u, (unsigned long long) *val);
     return TRUE;
     }
 
@@ -1355,12 +1475,15 @@ if ((pa >= CIA_SPARSE_CFG_BASE) && (pa < CIA_SPARSE_CFG_END)) {
     slot = (uint32) ((pa >> 16) & 0x1F);
     bus = ((cia_cfg & 3) != 0)? ((uint32) ((pa >> 21) & 0xFF)): 0;
     shift = (reg & 3) * 8;
+    sim_debug (CIA_DBG_PCI, &cia_dev, "sparse_cfg_wr pa=0x%010llX cfg=%u b=%u s=%u f=%u r=0x%02X val=0x%08X\n",
+               (unsigned long long) pa, cia_cfg, bus, slot, func, reg, v32);
     pci_cfg_wr (bus, slot, func, reg, (uint32) ((val >> shift) & M32), slnt);
     return TRUE;
     }
 
 /* 5. CIA General & Error CSRs */
 if ((pa >= CIA_CSR_BASE) && (pa < CIA_CSR_END)) {
+    sim_debug (CIA_DBG_PCI, &cia_dev, "cia_csr_wr off=0x%04X <- 0x%08X\n", off & 0xFFC0u, v32);
     switch (off & 0xFFC0) {
         case CIA_CSR_PCI_LAT:    cia_pci_lat = v32; break;
         case CIA_CSR_CTRL:       cia_ctrl = v32; break;
@@ -1408,6 +1531,7 @@ if ((pa >= CIA_MCR_BASE) && (pa < CIA_MCR_END)) {
 
 /* 7. CIA PCI DMA Windows & SG TLB */
 if ((pa >= CIA_WIN_BASE) && (pa < CIA_WIN_END)) {
+    sim_debug (CIA_DBG_PCI, &cia_dev, "cia_win_wr off=0x%04X <- 0x%08X\n", off & 0xFFC0u, v32);
     switch (off & 0xFFC0) {
         case CIA_WIN_TBIA:    break;          /* INTENTIONAL QUIRK: CIA_BROKEN_TBIA_SIZE erratum; OSes use dummy-page/arena invalidation */
         case CIA_WIN_W0_BASE: cia_wbase[0] = v32; break;
@@ -1722,6 +1846,8 @@ static void pit_wr (uint32 port, uint8 val)
 uint32 ch = port & 3;
 PIT_CH *c;
 
+sim_debug (CIA_DBG_IO, &cia_dev, "pit_wr port=0x%02X <- 0x%02X\n", port, val);
+
 if (ch == 3) {
     uint32 sel = (val >> 6) & 3;
     uint32 rw = (val >> 4) & 3;
@@ -1748,10 +1874,12 @@ switch (c->rw_mode) {
     case 1:
         c->reload = (c->reload & 0xFF00) | val;
         c->count = c->reload;
+        c->out = (c->mode == 0 || c->mode == 1) ? 0 : 1;
         break;
     case 2:
         c->reload = (c->reload & 0x00FF) | (((uint16) val) << 8);
         c->count = c->reload;
+        c->out = (c->mode == 0 || c->mode == 1) ? 0 : 1;
         break;
     case 3:
     default:
@@ -1762,6 +1890,7 @@ switch (c->rw_mode) {
         else {
             c->reload = (c->reload & 0x00FF) | (((uint16) val) << 8);
             c->count = c->reload;
+            c->out = (c->mode == 0 || c->mode == 1) ? 0 : 1;
             c->w_msb = 0;
             }
         break;
@@ -1779,8 +1908,20 @@ static uint32 rtc_tick_div = 0;
 
 /* DEC OSF/1 (Digital UNIX / Tru64) SRM TOY epoch offset: CMOS year = (year - 1952) */
 #define ALPHA_UNIX_YEAR_OFFSET  52
+#define RTC_EPOCH_AUTO          0
+#define RTC_EPOCH_SRM           1
+#define RTC_EPOCH_ARC           2
 
+extern uint32 pal_type;
+static uint32 rtc_epoch = RTC_EPOCH_AUTO;
 static t_int64 rtc_host_offset = 0;
+
+static t_bool rtc_use_arc_epoch (void)
+{
+if (rtc_epoch == RTC_EPOCH_ARC) return TRUE;
+if (rtc_epoch == RTC_EPOCH_SRM) return FALSE;
+return (pal_type == PAL_NT);
+}
 
 static uint8 rtc_enc (int v, t_bool bin)
 {
@@ -1816,8 +1957,9 @@ if (localtime_r (&t, &tm_val) == NULL)
     return;
 #endif
 yr_full = tm_val.tm_year + 1900;
-yr_srm = (tm_val.tm_year >= ALPHA_UNIX_YEAR_OFFSET)?
-         (tm_val.tm_year - ALPHA_UNIX_YEAR_OFFSET): (yr_full % 100);
+yr_srm = rtc_use_arc_epoch ()? (yr_full % 100):
+         ((tm_val.tm_year >= ALPHA_UNIX_YEAR_OFFSET)?
+          (tm_val.tm_year - ALPHA_UNIX_YEAR_OFFSET): (yr_full % 100));
 hr = tm_val.tm_hour;
 rtc_ram[0x00] = rtc_enc (tm_val.tm_sec, bin);
 rtc_ram[0x02] = rtc_enc (tm_val.tm_min, bin);
@@ -1857,7 +1999,14 @@ tm_set.tm_hour = hr_raw;
 tm_set.tm_mday = rtc_dec (rtc_ram[0x07], bin);
 tm_set.tm_mon  = rtc_dec (rtc_ram[0x08], bin) - 1;
 yr = rtc_dec (rtc_ram[0x09], bin);
-tm_set.tm_year = yr + ALPHA_UNIX_YEAR_OFFSET;
+if (rtc_use_arc_epoch ()) {
+    int cent = rtc_dec (rtc_ram[0x32], bin);
+    if (cent < 19 || cent > 21)
+        cent = (yr >= 80)? 19: 20;
+    tm_set.tm_year = (cent * 100 + yr) - 1900;
+    }
+else
+    tm_set.tm_year = yr + ALPHA_UNIX_YEAR_OFFSET;
 tm_set.tm_isdst = -1;
 t_set = mktime (&tm_set);
 if (t_set != (time_t) -1) {
@@ -1903,11 +2052,13 @@ static void rtc_update_irq_line (void)
 uint8 pending = (uint8) (rtc_ram[0x0C] & (rtc_ram[0x0B] & 0x70u));
 if (pending) {
     rtc_ram[0x0C] |= 0x80u;                             /* IRQF */
-    isa_set_irq (8, TRUE);
+    if (pal_type != PAL_NT)
+        isa_set_irq (8, TRUE);
     }
 else {
     rtc_ram[0x0C] &= ~0x80u;
-    isa_set_irq (8, FALSE);
+    if (pal_type != PAL_NT)
+        isa_set_irq (8, FALSE);
     }
 }
 
@@ -1942,7 +2093,8 @@ if (idx == 0x0B) {
         rtc_update_offset_from_ram ();
     }
 else if ((idx <= 0x09 || idx == 0x32) && !(rtc_ram[0x0B] & 0x80)) {
-    if (idx == 0x00 || idx == 0x02 || idx == 0x04 || (idx >= 0x06 && idx <= 0x09))
+    if (idx == 0x00 || idx == 0x02 || idx == 0x04 ||
+        (idx >= 0x06 && idx <= 0x09) || idx == 0x32)
         rtc_update_offset_from_ram ();
     }
 }
@@ -1957,6 +2109,7 @@ sim_activate (uptr, t);
 if (rs != 0 && ((rtc_ram[0x0A] & 0x70u) == 0x20u)) {
     rtc_ram[0x0C] |= 0x40u;
     int_req[2] |= 1u;
+    alpha_irq_dirty = 1u;
     }
 /* 1 Hz Update-Ended (UF=0x10) & DS1287 Alarm match (AF=0x20) */
 if (++rtc_tick_div >= 1024u) {
@@ -1973,7 +2126,8 @@ if (++rtc_tick_div >= 1024u) {
 rtc_update_irq_line ();
 if ((rtc_ram[0x0C] & 0x80u) == 0 && (rtc_ram[0x0B] & 0x40u)) {
     rtc_ram[0x0C] |= 0x80u;
-    isa_set_irq (8, TRUE);
+    if (pal_type != PAL_NT)
+        isa_set_irq (8, TRUE);
     }
 return SCPE_OK;
 }
@@ -2016,12 +2170,40 @@ fprintf (st, "%s", (rtc_model == RTC_MODEL_DS1287)?
 return SCPE_OK;
 }
 
+static t_stat rtc_set_epoch (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+(void) uptr; (void) val; (void) desc;
+if (cptr == NULL || *cptr == 0) return SCPE_ARG;
+if (strcmp (cptr, "AUTO") == 0 || strcmp (cptr, "auto") == 0)
+    rtc_epoch = RTC_EPOCH_AUTO;
+else if (strcmp (cptr, "SRM") == 0 || strcmp (cptr, "srm") == 0)
+    rtc_epoch = RTC_EPOCH_SRM;
+else if (strcmp (cptr, "ARC") == 0 || strcmp (cptr, "arc") == 0)
+    rtc_epoch = RTC_EPOCH_ARC;
+else return SCPE_ARG;
+rtc_sync_to_ram ();
+return SCPE_OK;
+}
+
+static t_stat rtc_show_epoch (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+(void) uptr; (void) val; (void) desc;
+if (rtc_epoch == RTC_EPOCH_SRM)
+    fprintf (st, "EPOCH=SRM (+52)");
+else if (rtc_epoch == RTC_EPOCH_ARC)
+    fprintf (st, "EPOCH=ARC (2-digit year + CMOS 0x32 century)");
+else
+    fprintf (st, "EPOCH=AUTO (active: %s)", rtc_use_arc_epoch ()? "ARC": "SRM");
+return SCPE_OK;
+}
+
 UNIT rtc_unit = { UDATA (&rtc_svc, UNIT_IDLE, 0) };
 
 REG rtc_reg[] = {
     { HRDATA (IDX, rtc_idx, 8) },
     { HRDATA (EXT_IDX, rtc_ext_idx, 8) },
     { DRDATA (MODEL, rtc_model, 2) },
+    { DRDATA (EPOCH, rtc_epoch, 2) },
     { HRDATA (REGA, rtc_ram[0x0A], 8) },
     { HRDATA (REGB, rtc_ram[0x0B], 8) },
     { HRDATA (REGC, rtc_ram[0x0C], 8) },
@@ -2043,6 +2225,8 @@ static MTAB rtc_mod[] = {
       &rtc_set_model, NULL, NULL, "Select Dallas DS1287/DS12887 RTC (Miata default)" },
     { MTAB_XTD|MTAB_VDV, RTC_MODEL_MC146818, NULL, "MC146818",
       &rtc_set_model, NULL, NULL, "Select Motorola MC146818 TOY RTC" },
+    { MTAB_XTD|MTAB_VDV|MTAB_VALR, 0, "EPOCH", "EPOCH",
+      &rtc_set_epoch, &rtc_show_epoch, NULL, "Select RTC year epoch (AUTO|SRM|ARC)" },
     { MTAB_XTD|MTAB_VDV, 0, "ISA 0x70-0x73, IRQ 8", NULL,
       NULL, NULL, NULL, "Display RTC I/O ports and IRQ" },
     { 0 }
@@ -2420,6 +2604,7 @@ for (i = 0; i < 3; i++) {
     pit_ch[i].out = 1;
     }
 port_b_61 = 0x20;
+eb164_irq_mask[0] = eb164_irq_mask[1] = eb164_irq_mask[2] = 0xFFu;
 int_req[0] = 0;
 /* Initialize SMC FDC37C935 Ultra Super I/O configuration table */
 superio_unlocked = 0;
@@ -2514,1685 +2699,7 @@ UNIT dka_units[6] = {
 #define dka_unit dka_units[0]
 static uint32 dka_blk_sz[6] = { 2048u, 512u, 512u, 512u, 2048u, 512u };
 
-typedef struct {
-    uint32 saved_flags;
-    t_bool dirty;
-    char   *gz_filename;
-    char   *tmp_path;
-} ALPHA_GZ_STATE;
-
-static t_bool alpha_disk_ends_with (const char *s, const char *ext)
-{
-size_t len, elen, i;
-if (s == NULL || ext == NULL)
-    return FALSE;
-len = strlen (s);
-elen = strlen (ext);
-if (len < elen)
-    return FALSE;
-for (i = 0; i < elen; i++) {
-    if (tolower ((unsigned char) s[len - elen + i]) != tolower ((unsigned char) ext[i]))
-        return FALSE;
-    }
-return TRUE;
-}
-
-static void alpha_disk_mark_dirty (UNIT *uptr)
-{
-if (uptr != NULL && uptr->up7 != NULL)
-    ((ALPHA_GZ_STATE *) uptr->up7)->dirty = TRUE;
-}
-
-#if defined (HAVE_ZLIB)
-static t_bool alpha_disk_is_all_zero (const uint8 *buf, size_t len)
-{
-size_t i = 0;
-while (i + 8u <= len) {
-    t_uint64 v;
-    memcpy (&v, buf + i, sizeof (v));
-    if (v != 0ULL)
-        return FALSE;
-    i += 8u;
-    }
-while (i < len) {
-    if (buf[i] != 0u)
-        return FALSE;
-    i++;
-    }
-return TRUE;
-}
-
-static t_stat alpha_disk_open_temp (char **out_path, FILE **out_fp)
-{
-const char *tmpdir = getenv ("TMPDIR");
-char *tmpl;
-size_t len;
-FILE *fp = NULL;
-
-if (tmpdir == NULL || *tmpdir == '\0')
-    tmpdir = "/tmp";
-len = strlen (tmpdir) + 32u;
-tmpl = (char *) malloc (len);
-if (tmpl == NULL)
-    return SCPE_MEM;
-#if !defined (_WIN32)
-{
-    int fd;
-    size_t tlen = strlen (tmpdir);
-    if (tlen > 0 && tmpdir[tlen - 1u] == '/')
-        snprintf (tmpl, len, "%ssimh_alpha_gz_XXXXXX", tmpdir);
-    else
-        snprintf (tmpl, len, "%s/simh_alpha_gz_XXXXXX", tmpdir);
-    fd = mkstemp (tmpl);
-    if (fd < 0) {
-        free (tmpl);
-        return SCPE_OPENERR;
-        }
-    fp = fdopen (fd, "wb+");
-    if (fp == NULL) {
-        close (fd);
-        remove (tmpl);
-        free (tmpl);
-        return SCPE_OPENERR;
-        }
-}
-#else
-snprintf (tmpl, len, "%s\\simh_alpha_gz_%lu.tmp", tmpdir, (unsigned long) clock ());
-fp = fopen (tmpl, "wb+");
-if (fp == NULL) {
-    free (tmpl);
-    return SCPE_OPENERR;
-    }
-#endif
-*out_path = tmpl;
-*out_fp = fp;
-return SCPE_OK;
-}
-
-#if defined (HAVE_ZLIB_NG)
-typedef zng_stream alpha_z_stream;
-#define az_deflateInit2(s,l,m,w,ml,st) zng_deflateInit2 ((s), (l), (m), (w), (ml), (st))
-#define az_deflate(s,f)                zng_deflate ((s), (f))
-#define az_deflateEnd(s)               zng_deflateEnd ((s))
-#define az_deflateReset(s)             zng_deflateReset ((s))
-#define az_deflateBound(s,len)         zng_deflateBound ((s), (len))
-#define az_inflateInit2(s,w)           zng_inflateInit2 ((s), (w))
-#define az_inflate(s,f)                zng_inflate ((s), (f))
-#define az_inflateEnd(s)               zng_inflateEnd ((s))
-#define az_inflateReset(s)             zng_inflateReset ((s))
-#define az_crc32(c,b,l)                zng_crc32 ((c), (b), (l))
-#define az_gzopen                      zng_gzopen
-#define az_gzbuffer(f,sz)              zng_gzbuffer ((f), (sz))
-#define az_gzread                      zng_gzread
-#define az_gzwrite                     zng_gzwrite
-#define az_gzerror                     zng_gzerror
-#define az_gzclose                     zng_gzclose
-#define ALPHA_ZLIB_NAME                "zlib-ng"
-#else
-typedef z_stream alpha_z_stream;
-#define az_deflateInit2(s,l,m,w,ml,st) deflateInit2 ((s), (l), (m), (w), (ml), (st))
-#define az_deflate(s,f)                deflate ((s), (f))
-#define az_deflateEnd(s)               deflateEnd ((s))
-#define az_deflateReset(s)             deflateReset ((s))
-#define az_deflateBound(s,len)         deflateBound ((s), (len))
-#define az_inflateInit2(s,w)           inflateInit2 ((s), (w))
-#define az_inflate(s,f)                inflate ((s), (f))
-#define az_inflateEnd(s)               inflateEnd ((s))
-#define az_inflateReset(s)             inflateReset ((s))
-#define az_crc32(c,b,l)                crc32 ((c), (b), (l))
-#define az_gzopen                      gzopen
-#if defined (ZLIB_VERNUM) && (ZLIB_VERNUM >= 0x1240)
-#define az_gzbuffer(f,sz)              gzbuffer ((f), (sz))
-#else
-#define az_gzbuffer(f,sz)              ((void) (f), (void) (sz))
-#endif
-#define az_gzread                      gzread
-#define az_gzwrite                     gzwrite
-#define az_gzerror                     gzerror
-#define az_gzclose                     gzclose
-#define ALPHA_ZLIB_NAME                "zlib"
-#endif
-
-#if !defined (_WIN32)
-#define ALPHA_GZ_CHUNK_SZ              (4u * 1024u * 1024u)
-#define ALPHA_GZ_HDR_LEN               24u
-#define ALPHA_GZ_TRL_LEN               8u
-#define ALPHA_GZ_MAX_THREADS           8u
-#define ALPHA_GZ_RD_BLK                (256u * 1024u)
-#define ALPHA_GZ_RD_SLOTS              8u
-#define ALPHA_GZ_WR_BLK                (1024u * 1024u)
-#define ALPHA_GZ_WR_SLOTS              4u
-
-static uint32 alpha_disk_get_le32 (const uint8 *p)
-{
-return ((uint32) p[0]) | (((uint32) p[1]) << 8) | (((uint32) p[2]) << 16) | (((uint32) p[3]) << 24);
-}
-
-static void alpha_disk_put_le32 (uint8 *p, uint32 v)
-{
-p[0] = (uint8) (v & 0xFFu);
-p[1] = (uint8) ((v >> 8) & 0xFFu);
-p[2] = (uint8) ((v >> 16) & 0xFFu);
-p[3] = (uint8) ((v >> 24) & 0xFFu);
-}
-
-static uint32 alpha_disk_thread_count (void)
-{
-long n = sysconf (_SC_NPROCESSORS_ONLN);
-if (n < 1)
-    return 2u;
-if ((unsigned long) n > ALPHA_GZ_MAX_THREADS)
-    return ALPHA_GZ_MAX_THREADS;
-return (uint32) n;
-}
-
-static t_bool alpha_disk_pread_full (int fd, uint8 *buf, size_t len, off_t off)
-{
-size_t done = 0;
-while (done < len) {
-    ssize_t n = pread (fd, buf + done, len - done, off + (off_t) done);
-    if (n < 0) {
-        if (errno == EINTR)
-            continue;
-        return FALSE;
-        }
-    if (n == 0)
-        return FALSE;
-    done += (size_t) n;
-    }
-return TRUE;
-}
-
-static t_bool alpha_disk_pwrite_full (int fd, const uint8 *buf, size_t len, off_t off)
-{
-size_t done = 0;
-while (done < len) {
-    ssize_t n = pwrite (fd, buf + done, len - done, off + (off_t) done);
-    if (n < 0) {
-        if (errno == EINTR)
-            continue;
-        return FALSE;
-        }
-    if (n == 0)
-        return FALSE;
-    done += (size_t) n;
-    }
-return TRUE;
-}
-
-/* Parallel multi-member SH-tagged gzip decompression */
-typedef struct {
-    off_t file_off;
-    uint32 comp_len;
-    off_t out_off;
-    uint32 orig_len;
-    } ALPHA_GZ_CHUNK;
-
-typedef struct {
-    int in_fd;
-    int out_fd;
-    const ALPHA_GZ_CHUNK *chunks;
-    size_t nchunks;
-    size_t next_idx;
-    t_bool failed;
-    pthread_mutex_t mtx;
-    } ALPHA_GZ_SH_CTX;
-
-static void *alpha_gz_sh_worker (void *arg)
-{
-ALPHA_GZ_SH_CTX *ctx = (ALPHA_GZ_SH_CTX *) arg;
-alpha_z_stream zs;
-uint8 *comp_buf = NULL;
-size_t comp_cap = 0;
-uint8 *out_buf = (uint8 *) malloc (ALPHA_GZ_CHUNK_SZ);
-t_bool zs_init = FALSE;
-
-if (out_buf == NULL) {
-    pthread_mutex_lock (&ctx->mtx);
-    ctx->failed = TRUE;
-    pthread_mutex_unlock (&ctx->mtx);
-    return NULL;
-    }
-
-memset (&zs, 0, sizeof (zs));
-if (az_inflateInit2 (&zs, -15) != Z_OK) {
-    free (out_buf);
-    pthread_mutex_lock (&ctx->mtx);
-    ctx->failed = TRUE;
-    pthread_mutex_unlock (&ctx->mtx);
-    return NULL;
-    }
-zs_init = TRUE;
-
-for (;;) {
-    size_t idx;
-    const ALPHA_GZ_CHUNK *ck;
-    uint32 payload_len, exp_crc, exp_isize, got_crc;
-    size_t sub_off;
-    int zr;
-
-    pthread_mutex_lock (&ctx->mtx);
-    if (ctx->failed || ctx->next_idx >= ctx->nchunks) {
-        pthread_mutex_unlock (&ctx->mtx);
-        break;
-        }
-    idx = ctx->next_idx++;
-    pthread_mutex_unlock (&ctx->mtx);
-
-    ck = &ctx->chunks[idx];
-    if (ck->comp_len < ALPHA_GZ_HDR_LEN + ALPHA_GZ_TRL_LEN || ck->orig_len > ALPHA_GZ_CHUNK_SZ) {
-        pthread_mutex_lock (&ctx->mtx);
-        ctx->failed = TRUE;
-        pthread_mutex_unlock (&ctx->mtx);
-        break;
-        }
-    if ((size_t) ck->comp_len > comp_cap) {
-        uint8 *nb = (uint8 *) realloc (comp_buf, ck->comp_len);
-        if (nb == NULL) {
-            pthread_mutex_lock (&ctx->mtx);
-            ctx->failed = TRUE;
-            pthread_mutex_unlock (&ctx->mtx);
-            break;
-            }
-        comp_buf = nb;
-        comp_cap = ck->comp_len;
-        }
-    if (!alpha_disk_pread_full (ctx->in_fd, comp_buf, ck->comp_len, ck->file_off)) {
-        pthread_mutex_lock (&ctx->mtx);
-        ctx->failed = TRUE;
-        pthread_mutex_unlock (&ctx->mtx);
-        break;
-        }
-
-    payload_len = ck->comp_len - (ALPHA_GZ_HDR_LEN + ALPHA_GZ_TRL_LEN);
-    exp_crc = alpha_disk_get_le32 (comp_buf + ck->comp_len - 8u);
-    exp_isize = alpha_disk_get_le32 (comp_buf + ck->comp_len - 4u);
-    if (exp_isize != ck->orig_len) {
-        pthread_mutex_lock (&ctx->mtx);
-        ctx->failed = TRUE;
-        pthread_mutex_unlock (&ctx->mtx);
-        break;
-        }
-
-    az_inflateReset (&zs);
-    zs.next_in = comp_buf + ALPHA_GZ_HDR_LEN;
-    zs.avail_in = payload_len;
-    zs.next_out = out_buf;
-    zs.avail_out = ck->orig_len;
-    zr = az_inflate (&zs, Z_FINISH);
-    if (zr != Z_STREAM_END || zs.total_out != (uLong) ck->orig_len) {
-        pthread_mutex_lock (&ctx->mtx);
-        ctx->failed = TRUE;
-        pthread_mutex_unlock (&ctx->mtx);
-        break;
-        }
-    got_crc = (ck->orig_len > 0u) ? (uint32) az_crc32 (0u, out_buf, ck->orig_len) : 0u;
-    if (got_crc != exp_crc) {
-        pthread_mutex_lock (&ctx->mtx);
-        ctx->failed = TRUE;
-        pthread_mutex_unlock (&ctx->mtx);
-        break;
-        }
-
-    for (sub_off = 0; sub_off < (size_t) ck->orig_len; sub_off += 65536u) {
-        size_t step = (size_t) ck->orig_len - sub_off;
-        if (step > 65536u)
-            step = 65536u;
-        if (!alpha_disk_is_all_zero (out_buf + sub_off, step)) {
-            if (!alpha_disk_pwrite_full (ctx->out_fd, out_buf + sub_off, step,
-                                         ck->out_off + (off_t) sub_off)) {
-                pthread_mutex_lock (&ctx->mtx);
-                ctx->failed = TRUE;
-                pthread_mutex_unlock (&ctx->mtx);
-                break;
-                }
-            }
-        }
-    }
-
-if (zs_init)
-    az_inflateEnd (&zs);
-free (comp_buf);
-free (out_buf);
-return NULL;
-}
-
-static int alpha_disk_decompress_sh_parallel (int in_fd, off_t file_size, int out_fd,
-                                            uint32 nthreads, t_offset *out_total,
-                                            uint32 *out_used_threads)
-{
-ALPHA_GZ_CHUNK *chunks = NULL;
-size_t cap = 0, nchunks = 0;
-off_t pos = 0, total_out = 0;
-ALPHA_GZ_SH_CTX ctx;
-pthread_t *tids;
-uint32 i, threads_to_run;
-
-if (file_size < (off_t) (ALPHA_GZ_HDR_LEN + ALPHA_GZ_TRL_LEN))
-    return 0;
-
-while (pos < file_size) {
-    uint8 hdr[ALPHA_GZ_HDR_LEN];
-    uint32 comp_len, orig_len;
-    if (!alpha_disk_pread_full (in_fd, hdr, sizeof (hdr), pos)) {
-        free (chunks);
-        return (nchunks == 0) ? 0 : -1;
-        }
-    if (hdr[0] != 0x1Fu || hdr[1] != 0x8Bu || hdr[2] != 0x08u || hdr[3] != 0x04u ||
-        hdr[10] != 0x0Cu || hdr[11] != 0x00u ||
-        hdr[12] != 'S' || hdr[13] != 'H' || hdr[14] != 0x08u || hdr[15] != 0x00u) {
-        free (chunks);
-        return 0;
-        }
-    comp_len = alpha_disk_get_le32 (hdr + 16);
-    orig_len = alpha_disk_get_le32 (hdr + 20);
-    if (comp_len < ALPHA_GZ_HDR_LEN + ALPHA_GZ_TRL_LEN ||
-        orig_len > ALPHA_GZ_CHUNK_SZ ||
-        pos + (off_t) comp_len > file_size) {
-        free (chunks);
-        return (nchunks == 0) ? 0 : -1;
-        }
-    if (nchunks == cap) {
-        size_t ncap = (cap == 0) ? 64u : cap * 2u;
-        ALPHA_GZ_CHUNK *nc = (ALPHA_GZ_CHUNK *) realloc (chunks, ncap * sizeof (ALPHA_GZ_CHUNK));
-        if (nc == NULL) {
-            free (chunks);
-            return -1;
-            }
-        chunks = nc;
-        cap = ncap;
-        }
-    chunks[nchunks].file_off = pos;
-    chunks[nchunks].comp_len = comp_len;
-    chunks[nchunks].out_off = total_out;
-    chunks[nchunks].orig_len = orig_len;
-    nchunks++;
-    pos += (off_t) comp_len;
-    total_out += (off_t) orig_len;
-    }
-
-if (nchunks == 0) {
-    free (chunks);
-    return 0;
-    }
-if (ftruncate (out_fd, total_out) != 0) {
-    free (chunks);
-    return -1;
-    }
-
-threads_to_run = nthreads;
-if ((size_t) threads_to_run > nchunks)
-    threads_to_run = (uint32) nchunks;
-if (threads_to_run < 1u)
-    threads_to_run = 1u;
-
-ctx.in_fd = in_fd;
-ctx.out_fd = out_fd;
-ctx.chunks = chunks;
-ctx.nchunks = nchunks;
-ctx.next_idx = 0;
-ctx.failed = FALSE;
-pthread_mutex_init (&ctx.mtx, NULL);
-
-tids = (pthread_t *) calloc (threads_to_run, sizeof (pthread_t));
-if (tids == NULL) {
-    pthread_mutex_destroy (&ctx.mtx);
-    free (chunks);
-    return -1;
-    }
-for (i = 0; i < threads_to_run; i++) {
-    if (pthread_create (&tids[i], NULL, alpha_gz_sh_worker, &ctx) != 0) {
-        pthread_mutex_lock (&ctx.mtx);
-        ctx.failed = TRUE;
-        pthread_mutex_unlock (&ctx.mtx);
-        break;
-        }
-    }
-for (uint32 j = 0; j < i; j++)
-    pthread_join (tids[j], NULL);
-
-free (tids);
-pthread_mutex_destroy (&ctx.mtx);
-free (chunks);
-if (ctx.failed)
-    return -1;
-*out_total = (t_offset) total_out;
-*out_used_threads = threads_to_run;
-return 1;
-}
-
-/* 3-stage pipelined decompression (Reader -> SIMD zlib-ng -> Sparse Writer) */
-typedef struct {
-    FILE *inf;
-    uint8 *buf[ALPHA_GZ_RD_SLOTS];
-    size_t len[ALPHA_GZ_RD_SLOTS];
-    uint32 head;
-    uint32 tail;
-    uint32 count;
-    t_bool eof;
-    t_bool err;
-    t_bool abort;
-    pthread_mutex_t mtx;
-    pthread_cond_t not_empty;
-    pthread_cond_t not_full;
-    } ALPHA_GZ_RD_RING;
-
-typedef struct {
-    FILE *outf;
-    uint8 *buf[ALPHA_GZ_WR_SLOTS];
-    size_t len[ALPHA_GZ_WR_SLOTS];
-    uint32 head;
-    uint32 tail;
-    uint32 count;
-    t_bool done;
-    t_bool err;
-    t_offset total;
-    pthread_mutex_t mtx;
-    pthread_cond_t not_empty;
-    pthread_cond_t not_full;
-    } ALPHA_GZ_WR_RING;
-
-static void *alpha_gz_reader_thread (void *arg)
-{
-ALPHA_GZ_RD_RING *r = (ALPHA_GZ_RD_RING *) arg;
-for (;;) {
-    uint8 *slot;
-    size_t nr;
-    t_bool is_eof, is_err;
-
-    pthread_mutex_lock (&r->mtx);
-    while (r->count == ALPHA_GZ_RD_SLOTS && !r->abort)
-        pthread_cond_wait (&r->not_full, &r->mtx);
-    if (r->abort) {
-        pthread_mutex_unlock (&r->mtx);
-        break;
-        }
-    slot = r->buf[r->tail];
-    pthread_mutex_unlock (&r->mtx);
-
-    nr = fread (slot, 1, ALPHA_GZ_RD_BLK, r->inf);
-    is_err = (ferror (r->inf) != 0);
-    is_eof = (nr == 0 && feof (r->inf) != 0);
-
-    pthread_mutex_lock (&r->mtx);
-    if (is_err) {
-        r->err = TRUE;
-        r->eof = TRUE;
-        pthread_cond_broadcast (&r->not_empty);
-        pthread_mutex_unlock (&r->mtx);
-        break;
-        }
-    if (nr > 0) {
-        r->len[r->tail] = nr;
-        r->tail = (r->tail + 1u) % ALPHA_GZ_RD_SLOTS;
-        r->count++;
-        }
-    if (is_eof) {
-        r->eof = TRUE;
-        pthread_cond_broadcast (&r->not_empty);
-        pthread_mutex_unlock (&r->mtx);
-        break;
-        }
-    pthread_cond_signal (&r->not_empty);
-    pthread_mutex_unlock (&r->mtx);
-    }
-return NULL;
-}
-
-static void *alpha_gz_writer_thread (void *arg)
-{
-ALPHA_GZ_WR_RING *w = (ALPHA_GZ_WR_RING *) arg;
-t_offset total = 0;
-t_bool tail_zero = FALSE;
-t_bool err = FALSE;
-
-for (;;) {
-    uint8 *slot;
-    size_t len, off;
-
-    pthread_mutex_lock (&w->mtx);
-    while (w->count == 0u && !w->done)
-        pthread_cond_wait (&w->not_empty, &w->mtx);
-    if (w->count == 0u && w->done) {
-        pthread_mutex_unlock (&w->mtx);
-        break;
-        }
-    slot = w->buf[w->head];
-    len = w->len[w->head];
-    pthread_mutex_unlock (&w->mtx);
-
-    for (off = 0; off < len && !err; off += 65536u) {
-        size_t step = len - off;
-        if (step > 65536u)
-            step = 65536u;
-        if (total > 0 && alpha_disk_is_all_zero (slot + off, step)) {
-            if (sim_fseeko (w->outf, (t_offset) step, SEEK_CUR) != 0)
-                err = TRUE;
-            else
-                tail_zero = TRUE;
-            }
-        else {
-            if (fwrite (slot + off, 1, step, w->outf) != step)
-                err = TRUE;
-            else
-                tail_zero = FALSE;
-            }
-        total += (t_offset) step;
-        }
-
-    pthread_mutex_lock (&w->mtx);
-    w->head = (w->head + 1u) % ALPHA_GZ_WR_SLOTS;
-    w->count--;
-    if (err)
-        w->err = TRUE;
-    pthread_cond_signal (&w->not_full);
-    pthread_mutex_unlock (&w->mtx);
-    if (err)
-        break;
-    }
-
-if (!err && tail_zero && total > 0) {
-    if (sim_fseeko (w->outf, total - 1, SEEK_SET) != 0 || fputc (0, w->outf) == EOF)
-        err = TRUE;
-    }
-pthread_mutex_lock (&w->mtx);
-w->err = w->err || err;
-w->total = total;
-pthread_mutex_unlock (&w->mtx);
-return NULL;
-}
-
-static t_bool alpha_disk_decompress_stream_threaded (FILE *inf, FILE *tmpf, t_offset *out_total)
-{
-ALPHA_GZ_RD_RING rd;
-ALPHA_GZ_WR_RING wr;
-pthread_t rt, wt;
-t_bool rt_ok = FALSE, wt_ok = FALSE, zs_ok = FALSE, ok = TRUE;
-alpha_z_stream zs;
-uint32 i;
-int cur_rd_slot = -1;
-
-memset (&rd, 0, sizeof (rd));
-memset (&wr, 0, sizeof (wr));
-memset (&zs, 0, sizeof (zs));
-rd.inf = inf;
-wr.outf = tmpf;
-pthread_mutex_init (&rd.mtx, NULL);
-pthread_cond_init (&rd.not_empty, NULL);
-pthread_cond_init (&rd.not_full, NULL);
-pthread_mutex_init (&wr.mtx, NULL);
-pthread_cond_init (&wr.not_empty, NULL);
-pthread_cond_init (&wr.not_full, NULL);
-
-for (i = 0; i < ALPHA_GZ_RD_SLOTS; i++) {
-    rd.buf[i] = (uint8 *) malloc (ALPHA_GZ_RD_BLK);
-    if (rd.buf[i] == NULL) ok = FALSE;
-    }
-for (i = 0; i < ALPHA_GZ_WR_SLOTS; i++) {
-    wr.buf[i] = (uint8 *) malloc (ALPHA_GZ_WR_BLK);
-    if (wr.buf[i] == NULL) ok = FALSE;
-    }
-if (ok && az_inflateInit2 (&zs, 15 + 32) == Z_OK)
-    zs_ok = TRUE;
-else
-    ok = FALSE;
-
-if (ok && pthread_create (&rt, NULL, alpha_gz_reader_thread, &rd) == 0)
-    rt_ok = TRUE;
-else
-    ok = FALSE;
-
-if (ok && pthread_create (&wt, NULL, alpha_gz_writer_thread, &wr) == 0)
-    wt_ok = TRUE;
-else
-    ok = FALSE;
-
-if (ok) {
-    t_bool stream_finished = FALSE;
-    uint32 wr_idx = 0;
-    uint8 *wr_buf = NULL;
-    size_t wr_pos = 0;
-
-    for (;;) {
-        int zr;
-        if (wr_buf == NULL) {
-            pthread_mutex_lock (&wr.mtx);
-            while (wr.count == ALPHA_GZ_WR_SLOTS && !wr.err)
-                pthread_cond_wait (&wr.not_full, &wr.mtx);
-            if (wr.err) {
-                ok = FALSE;
-                pthread_mutex_unlock (&wr.mtx);
-                break;
-                }
-            wr_idx = wr.tail;
-            wr_buf = wr.buf[wr_idx];
-            wr_pos = 0;
-            pthread_mutex_unlock (&wr.mtx);
-            }
-
-        if (zs.avail_in == 0u) {
-            if (cur_rd_slot >= 0) {
-                pthread_mutex_lock (&rd.mtx);
-                rd.head = (rd.head + 1u) % ALPHA_GZ_RD_SLOTS;
-                rd.count--;
-                pthread_cond_signal (&rd.not_full);
-                pthread_mutex_unlock (&rd.mtx);
-                cur_rd_slot = -1;
-                }
-            pthread_mutex_lock (&rd.mtx);
-            while (rd.count == 0u && !rd.eof)
-                pthread_cond_wait (&rd.not_empty, &rd.mtx);
-            if (rd.err) {
-                ok = FALSE;
-                pthread_mutex_unlock (&rd.mtx);
-                break;
-                }
-            if (rd.count == 0u && rd.eof) {
-                pthread_mutex_unlock (&rd.mtx);
-                if (!stream_finished)
-                    ok = FALSE;
-                break;
-                }
-            cur_rd_slot = (int) rd.head;
-            zs.next_in = rd.buf[rd.head];
-            zs.avail_in = (uint32) rd.len[rd.head];
-            pthread_mutex_unlock (&rd.mtx);
-            if (stream_finished) {
-                if (az_inflateReset (&zs) != Z_OK) {
-                    ok = FALSE;
-                    break;
-                    }
-                stream_finished = FALSE;
-                }
-            }
-
-        if (stream_finished) {
-            if (az_inflateReset (&zs) != Z_OK) {
-                ok = FALSE;
-                break;
-                }
-            stream_finished = FALSE;
-            }
-
-        zs.next_out = wr_buf + wr_pos;
-        zs.avail_out = (uint32) (ALPHA_GZ_WR_BLK - wr_pos);
-        zr = az_inflate (&zs, Z_NO_FLUSH);
-        wr_pos = ALPHA_GZ_WR_BLK - zs.avail_out;
-        if (zr == Z_STREAM_END) {
-            stream_finished = TRUE;
-            }
-        else if (zr != Z_OK) {
-            ok = FALSE;
-            break;
-            }
-
-        if (wr_pos == ALPHA_GZ_WR_BLK || stream_finished) {
-            if (wr_pos > 0u) {
-                pthread_mutex_lock (&wr.mtx);
-                wr.len[wr_idx] = wr_pos;
-                wr.tail = (wr.tail + 1u) % ALPHA_GZ_WR_SLOTS;
-                wr.count++;
-                pthread_cond_signal (&wr.not_empty);
-                pthread_mutex_unlock (&wr.mtx);
-                wr_buf = NULL;
-                wr_pos = 0;
-                }
-            }
-        }
-
-    if (ok && wr_buf != NULL && wr_pos > 0u) {
-        pthread_mutex_lock (&wr.mtx);
-        wr.len[wr_idx] = wr_pos;
-        wr.tail = (wr.tail + 1u) % ALPHA_GZ_WR_SLOTS;
-        wr.count++;
-        pthread_cond_signal (&wr.not_empty);
-        pthread_mutex_unlock (&wr.mtx);
-        }
-    }
-
-pthread_mutex_lock (&rd.mtx);
-rd.abort = TRUE;
-pthread_cond_broadcast (&rd.not_full);
-pthread_mutex_unlock (&rd.mtx);
-if (rt_ok) pthread_join (rt, NULL);
-
-pthread_mutex_lock (&wr.mtx);
-wr.done = TRUE;
-pthread_cond_broadcast (&wr.not_empty);
-pthread_mutex_unlock (&wr.mtx);
-if (wt_ok) pthread_join (wt, NULL);
-
-if (wr.err) ok = FALSE;
-if (ok) *out_total = wr.total;
-if (zs_ok) az_inflateEnd (&zs);
-for (i = 0; i < ALPHA_GZ_RD_SLOTS; i++) free (rd.buf[i]);
-for (i = 0; i < ALPHA_GZ_WR_SLOTS; i++) free (wr.buf[i]);
-pthread_mutex_destroy (&rd.mtx);
-pthread_cond_destroy (&rd.not_empty);
-pthread_cond_destroy (&rd.not_full);
-pthread_mutex_destroy (&wr.mtx);
-pthread_cond_destroy (&wr.not_empty);
-pthread_cond_destroy (&wr.not_full);
-return ok;
-}
-
-static t_stat alpha_disk_decompress_to_path (UNIT *uptr, const char *gzpath, char **out_tmppath)
-{
-FILE *tmpf = NULL;
-char *tmppath = NULL;
-t_offset total = 0;
-uint32 nthreads = alpha_disk_thread_count ();
-uint32 used_threads = 3u;
-int in_fd;
-struct stat st;
-t_stat r;
-int sh_rc = 0;
-
-in_fd = open (gzpath, O_RDONLY);
-if (in_fd < 0)
-    return sim_messagef (SCPE_OPENERR, "%s: Can't open gzip image '%s': %s\n",
-                         sim_uname (uptr), gzpath, strerror (errno));
-if (fstat (in_fd, &st) != 0) {
-    close (in_fd);
-    return sim_messagef (SCPE_IOERR, "%s: Can't stat gzip image '%s': %s\n",
-                         sim_uname (uptr), gzpath, strerror (errno));
-    }
-r = alpha_disk_open_temp (&tmppath, &tmpf);
-if (r != SCPE_OK) {
-    close (in_fd);
-    return sim_messagef (r, "%s: Can't create temporary backing file: %s\n",
-                         sim_uname (uptr), strerror (errno));
-    }
-
-sh_rc = alpha_disk_decompress_sh_parallel (in_fd, st.st_size, fileno (tmpf), nthreads,
-                                           &total, &used_threads);
-if (sh_rc == 0) {
-    FILE *inf = fdopen (in_fd, "rb");
-    if (inf == NULL) {
-        close (in_fd);
-        fclose (tmpf);
-        remove (tmppath);
-        free (tmppath);
-        return sim_messagef (SCPE_OPENERR, "%s: Can't reopen gzip image '%s'\n",
-                             sim_uname (uptr), gzpath);
-        }
-    (void) lseek (in_fd, 0, SEEK_SET);
-    used_threads = 3u;
-    if (!alpha_disk_decompress_stream_threaded (inf, tmpf, &total))
-        sh_rc = -1;
-    fclose (inf);
-    }
-else {
-    close (in_fd);
-    }
-
-if (sh_rc < 0 || fflush (tmpf) != 0 || fclose (tmpf) != 0) {
-    if (sh_rc < 0)
-        fclose (tmpf);
-    remove (tmppath);
-    free (tmppath);
-    return sim_messagef (SCPE_IOERR, "%s: Gzip decompression error on '%s'\n",
-                         sim_uname (uptr), gzpath);
-    }
-sim_messagef (SCPE_OK, "%s: uncompressed '%s' (%llu bytes, %s %uT)\n",
-              sim_uname (uptr), gzpath, (unsigned long long) total,
-              ALPHA_ZLIB_NAME, used_threads);
-*out_tmppath = tmppath;
-return SCPE_OK;
-}
-
-/* Parallel multi-member chunked gzip compression */
-typedef struct {
-    uint8 *in_buf;
-    size_t in_len;
-    uint8 *out_buf;
-    size_t out_cap;
-    size_t out_len;
-    t_uint64 seq;
-    int state;                                          /* 0=FREE, 1=READY, 2=BUSY, 3=DONE */
-    t_bool err;
-    } ALPHA_GZ_CSLOT;
-
-typedef struct {
-    ALPHA_GZ_CSLOT *slots;
-    uint32 nslots;
-    t_bool stop;
-    pthread_mutex_t mtx;
-    pthread_cond_t cond_work;
-    pthread_cond_t cond_done;
-    } ALPHA_GZ_CP_CTX;
-
-static void *alpha_gz_compress_worker (void *arg)
-{
-ALPHA_GZ_CP_CTX *ctx = (ALPHA_GZ_CP_CTX *) arg;
-alpha_z_stream zs;
-t_bool zs_ok = FALSE;
-
-memset (&zs, 0, sizeof (zs));
-if (az_deflateInit2 (&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) == Z_OK)
-    zs_ok = TRUE;
-
-for (;;) {
-    ALPHA_GZ_CSLOT *best = NULL;
-    uint32 i;
-
-    pthread_mutex_lock (&ctx->mtx);
-    for (;;) {
-        t_uint64 best_seq = ~(t_uint64) 0;
-        best = NULL;
-        for (i = 0; i < ctx->nslots; i++) {
-            if (ctx->slots[i].state == 1 && ctx->slots[i].seq < best_seq) {
-                best_seq = ctx->slots[i].seq;
-                best = &ctx->slots[i];
-                }
-            }
-        if (best != NULL || ctx->stop)
-            break;
-        pthread_cond_wait (&ctx->cond_work, &ctx->mtx);
-        }
-    if (best == NULL) {
-        pthread_mutex_unlock (&ctx->mtx);
-        break;
-        }
-    best->state = 2;
-    pthread_mutex_unlock (&ctx->mtx);
-
-    if (!zs_ok) {
-        best->err = TRUE;
-        }
-    else {
-        uint8 *ob = best->out_buf;
-        int zr;
-        uint32 crc, orig_len, comp_total;
-
-        az_deflateReset (&zs);
-        orig_len = (uint32) best->in_len;
-        zs.next_in = best->in_buf;
-        zs.avail_in = orig_len;
-        zs.next_out = ob + ALPHA_GZ_HDR_LEN;
-        zs.avail_out = (uint32) (best->out_cap - (ALPHA_GZ_HDR_LEN + ALPHA_GZ_TRL_LEN));
-        zr = az_deflate (&zs, Z_FINISH);
-        if (zr != Z_STREAM_END) {
-            best->err = TRUE;
-            }
-        else {
-            comp_total = ALPHA_GZ_HDR_LEN + (uint32) zs.total_out + ALPHA_GZ_TRL_LEN;
-            crc = (orig_len > 0u) ? (uint32) az_crc32 (0u, best->in_buf, orig_len) : 0u;
-            memset (ob, 0, ALPHA_GZ_HDR_LEN);
-            ob[0] = 0x1Fu; ob[1] = 0x8Bu; ob[2] = 0x08u; ob[3] = 0x04u;
-            ob[8] = 0x00u; ob[9] = 0x03u;
-            ob[10] = 0x0Cu; ob[11] = 0x00u;
-            ob[12] = 'S'; ob[13] = 'H'; ob[14] = 0x08u; ob[15] = 0x00u;
-            alpha_disk_put_le32 (ob + 16, comp_total);
-            alpha_disk_put_le32 (ob + 20, orig_len);
-            alpha_disk_put_le32 (ob + comp_total - 8u, crc);
-            alpha_disk_put_le32 (ob + comp_total - 4u, orig_len);
-            best->out_len = (size_t) comp_total;
-            best->err = FALSE;
-            }
-        }
-
-    pthread_mutex_lock (&ctx->mtx);
-    best->state = 3;
-    pthread_cond_signal (&ctx->cond_done);
-    pthread_mutex_unlock (&ctx->mtx);
-    }
-
-if (zs_ok)
-    az_deflateEnd (&zs);
-return NULL;
-}
-
-static size_t alpha_disk_read_chunk_full (FILE *fp, uint8 *buf, size_t max_len)
-{
-size_t got = 0;
-while (got < max_len) {
-    size_t n = fread (buf + got, 1, max_len - got, fp);
-    if (n == 0u)
-        break;
-    got += n;
-    }
-return got;
-}
-
-static t_stat alpha_disk_compress_from_path (UNIT *uptr, const char *src_path, const char *dst_gzpath)
-{
-FILE *srcf, *outf = NULL;
-size_t path_len, tmplen, out_cap;
-char *tmppath = NULL;
-t_bool use_tmp = FALSE;
-uint32 nthreads = alpha_disk_thread_count ();
-uint32 nslots = nthreads + 2u;
-ALPHA_GZ_CSLOT *slots = NULL;
-ALPHA_GZ_CP_CTX ctx;
-pthread_t *tids = NULL;
-alpha_z_stream bound_zs;
-t_uint64 next_seq = 0, write_seq = 0;
-t_bool eof_hit = FALSE;
-t_stat r = SCPE_OK;
-uint32 i, started = 0;
-
-srcf = sim_fopen (src_path, "rb");
-if (srcf == NULL)
-    return sim_messagef (SCPE_IOERR, "%s: Can't reopen temp image '%s': %s\n",
-                         sim_uname (uptr), src_path, strerror (errno));
-
-path_len = strlen (dst_gzpath);
-tmplen = path_len + 16u;
-tmppath = (char *) malloc (tmplen);
-if (tmppath != NULL) {
-    snprintf (tmppath, tmplen, "%s.tmp.gz", dst_gzpath);
-    outf = sim_fopen (tmppath, "wb");
-    if (outf != NULL)
-        use_tmp = TRUE;
-    else {
-        free (tmppath);
-        tmppath = NULL;
-        outf = sim_fopen (dst_gzpath, "wb");
-        }
-    }
-else
-    outf = sim_fopen (dst_gzpath, "wb");
-if (outf == NULL) {
-    fclose (srcf);
-    free (tmppath);
-    return sim_messagef (SCPE_IOERR, "%s: Can't write gzip image '%s': %s\n",
-                         sim_uname (uptr), dst_gzpath, strerror (errno));
-    }
-
-memset (&bound_zs, 0, sizeof (bound_zs));
-out_cap = (size_t) az_deflateBound (&bound_zs, ALPHA_GZ_CHUNK_SZ) +
-          ALPHA_GZ_HDR_LEN + ALPHA_GZ_TRL_LEN + 128u;
-slots = (ALPHA_GZ_CSLOT *) calloc (nslots, sizeof (ALPHA_GZ_CSLOT));
-tids = (pthread_t *) calloc (nthreads, sizeof (pthread_t));
-if (slots == NULL || tids == NULL) {
-    free (slots);
-    free (tids);
-    fclose (outf);
-    fclose (srcf);
-    if (use_tmp) remove (tmppath);
-    free (tmppath);
-    return SCPE_MEM;
-    }
-for (i = 0; i < nslots; i++) {
-    slots[i].in_buf = (uint8 *) malloc (ALPHA_GZ_CHUNK_SZ);
-    slots[i].out_buf = (uint8 *) malloc (out_cap);
-    slots[i].out_cap = out_cap;
-    if (slots[i].in_buf == NULL || slots[i].out_buf == NULL)
-        r = SCPE_MEM;
-    }
-
-ctx.slots = slots;
-ctx.nslots = nslots;
-ctx.stop = FALSE;
-pthread_mutex_init (&ctx.mtx, NULL);
-pthread_cond_init (&ctx.cond_work, NULL);
-pthread_cond_init (&ctx.cond_done, NULL);
-
-if (r == SCPE_OK) {
-    for (i = 0; i < nslots && !eof_hit; i++) {
-        size_t nr = alpha_disk_read_chunk_full (srcf, slots[i].in_buf, ALPHA_GZ_CHUNK_SZ);
-        if (ferror (srcf)) {
-            r = SCPE_IOERR;
-            break;
-            }
-        if (nr == 0u) {
-            eof_hit = TRUE;
-            if (next_seq == 0) {
-                slots[i].in_len = 0;
-                slots[i].seq = next_seq++;
-                slots[i].state = 1;
-                }
-            break;
-            }
-        slots[i].in_len = nr;
-        slots[i].seq = next_seq++;
-        slots[i].state = 1;
-        }
-    }
-
-if (r == SCPE_OK) {
-    for (started = 0; started < nthreads; started++) {
-        if (pthread_create (&tids[started], NULL, alpha_gz_compress_worker, &ctx) != 0) {
-            if (started == 0u)
-                r = SCPE_MEM;
-            break;
-            }
-        }
-    }
-
-while (r == SCPE_OK && write_seq < next_seq) {
-    uint32 widx = (uint32) (write_seq % nslots);
-    size_t nr = 0;
-
-    pthread_mutex_lock (&ctx.mtx);
-    while (slots[widx].state != 3)
-        pthread_cond_wait (&ctx.cond_done, &ctx.mtx);
-    pthread_mutex_unlock (&ctx.mtx);
-
-    if (slots[widx].err) {
-        r = SCPE_IOERR;
-        break;
-        }
-    if (fwrite (slots[widx].out_buf, 1, slots[widx].out_len, outf) != slots[widx].out_len) {
-        r = SCPE_IOERR;
-        break;
-        }
-    write_seq++;
-
-    if (!eof_hit) {
-        nr = alpha_disk_read_chunk_full (srcf, slots[widx].in_buf, ALPHA_GZ_CHUNK_SZ);
-        if (ferror (srcf)) {
-            r = SCPE_IOERR;
-            break;
-            }
-        }
-    pthread_mutex_lock (&ctx.mtx);
-    if (!eof_hit && nr > 0u) {
-        slots[widx].in_len = nr;
-        slots[widx].seq = next_seq++;
-        slots[widx].state = 1;
-        pthread_cond_signal (&ctx.cond_work);
-        }
-    else {
-        eof_hit = TRUE;
-        slots[widx].state = 0;
-        }
-    pthread_mutex_unlock (&ctx.mtx);
-    }
-
-pthread_mutex_lock (&ctx.mtx);
-ctx.stop = TRUE;
-pthread_cond_broadcast (&ctx.cond_work);
-pthread_mutex_unlock (&ctx.mtx);
-for (i = 0; i < started; i++)
-    pthread_join (tids[i], NULL);
-
-pthread_mutex_destroy (&ctx.mtx);
-pthread_cond_destroy (&ctx.cond_work);
-pthread_cond_destroy (&ctx.cond_done);
-for (i = 0; i < nslots; i++) {
-    free (slots[i].in_buf);
-    free (slots[i].out_buf);
-    }
-free (slots);
-free (tids);
-fclose (srcf);
-if (fflush (outf) != 0 || fclose (outf) != 0)
-    r = SCPE_IOERR;
-
-if (use_tmp) {
-    if (r == SCPE_OK) {
-        if (rename (tmppath, dst_gzpath) != 0) {
-            remove (dst_gzpath);
-            if (rename (tmppath, dst_gzpath) != 0)
-                r = SCPE_IOERR;
-            }
-        }
-    if (r != SCPE_OK)
-        remove (tmppath);
-    free (tmppath);
-    }
-if (r != SCPE_OK)
-    sim_messagef (r, "%s: Gzip compression error saving '%s'\n",
-                  sim_uname (uptr), dst_gzpath);
-return r;
-}
-
-#else /* _WIN32 sequential fallback */
-static t_stat alpha_disk_decompress_to_path (UNIT *uptr, const char *gzpath, char **out_tmppath)
-{
-gzFile gzf;
-FILE *tmpf = NULL;
-char *tmppath = NULL;
-uint8 *buf;
-int nr, zerr = Z_OK;
-t_offset total = 0;
-t_bool tail_zero = FALSE;
-t_stat r;
-
-gzf = az_gzopen (gzpath, "rb");
-if (gzf == NULL)
-    return sim_messagef (SCPE_OPENERR, "%s: Can't open gzip image '%s': %s\n",
-                         sim_uname (uptr), gzpath, strerror (errno));
-az_gzbuffer (gzf, 65536u);
-r = alpha_disk_open_temp (&tmppath, &tmpf);
-if (r != SCPE_OK) {
-    az_gzclose (gzf);
-    return sim_messagef (r, "%s: Can't create temporary backing file: %s\n",
-                         sim_uname (uptr), strerror (errno));
-    }
-buf = (uint8 *) malloc (65536u);
-if (buf == NULL) {
-    fclose (tmpf);
-    remove (tmppath);
-    free (tmppath);
-    az_gzclose (gzf);
-    return SCPE_MEM;
-    }
-while ((nr = az_gzread (gzf, buf, 65536u)) > 0) {
-    if (total > 0 && alpha_disk_is_all_zero (buf, (size_t) nr)) {
-        if (sim_fseeko (tmpf, (t_offset) nr, SEEK_CUR) != 0) {
-            r = SCPE_IOERR;
-            break;
-            }
-        tail_zero = TRUE;
-        }
-    else {
-        if (fwrite (buf, 1, (size_t) nr, tmpf) != (size_t) nr) {
-            r = SCPE_IOERR;
-            break;
-            }
-        tail_zero = FALSE;
-        }
-    total += (t_offset) nr;
-    }
-if (nr < 0)
-    (void) az_gzerror (gzf, &zerr);
-free (buf);
-az_gzclose (gzf);
-if (r != SCPE_OK || nr < 0 || (zerr != Z_OK && zerr != Z_STREAM_END)) {
-    fclose (tmpf);
-    remove (tmppath);
-    free (tmppath);
-    return sim_messagef (SCPE_IOERR, "%s: Gzip decompression error on '%s'\n",
-                         sim_uname (uptr), gzpath);
-    }
-if (tail_zero && total > 0) {
-    if (sim_fseeko (tmpf, total - 1, SEEK_SET) != 0 || fputc (0, tmpf) == EOF) {
-        fclose (tmpf);
-        remove (tmppath);
-        free (tmppath);
-        return SCPE_IOERR;
-        }
-    }
-if (fflush (tmpf) != 0 || fclose (tmpf) != 0) {
-    remove (tmppath);
-    free (tmppath);
-    return SCPE_IOERR;
-    }
-sim_messagef (SCPE_OK, "%s: uncompressed '%s' (%llu bytes)\n",
-              sim_uname (uptr), gzpath, (unsigned long long) total);
-*out_tmppath = tmppath;
-return SCPE_OK;
-}
-
-static t_stat alpha_disk_compress_from_path (UNIT *uptr, const char *src_path, const char *dst_gzpath)
-{
-FILE *srcf;
-size_t path_len, tmplen;
-char *tmppath = NULL;
-t_bool use_tmp = FALSE;
-gzFile gzf;
-uint8 *buf;
-size_t nr;
-int zclose;
-t_stat r = SCPE_OK;
-
-srcf = sim_fopen (src_path, "rb");
-if (srcf == NULL)
-    return sim_messagef (SCPE_IOERR, "%s: Can't reopen temp image '%s': %s\n",
-                         sim_uname (uptr), src_path, strerror (errno));
-path_len = strlen (dst_gzpath);
-tmplen = path_len + 16u;
-tmppath = (char *) malloc (tmplen);
-if (tmppath != NULL) {
-    snprintf (tmppath, tmplen, "%s.tmp.gz", dst_gzpath);
-    gzf = az_gzopen (tmppath, "wb");
-    if (gzf != NULL)
-        use_tmp = TRUE;
-    else {
-        free (tmppath);
-        tmppath = NULL;
-        gzf = az_gzopen (dst_gzpath, "wb");
-        }
-    }
-else
-    gzf = az_gzopen (dst_gzpath, "wb");
-if (gzf == NULL) {
-    fclose (srcf);
-    free (tmppath);
-    return sim_messagef (SCPE_IOERR, "%s: Can't write gzip image '%s': %s\n",
-                         sim_uname (uptr), dst_gzpath, strerror (errno));
-    }
-az_gzbuffer (gzf, 65536u);
-buf = (uint8 *) malloc (65536u);
-if (buf == NULL) {
-    az_gzclose (gzf);
-    fclose (srcf);
-    if (use_tmp) remove (tmppath);
-    free (tmppath);
-    return SCPE_MEM;
-    }
-while ((nr = fread (buf, 1, 65536u, srcf)) > 0) {
-    if (az_gzwrite (gzf, buf, (unsigned int) nr) != (int) nr) {
-        r = SCPE_IOERR;
-        break;
-        }
-    }
-if (ferror (srcf))
-    r = SCPE_IOERR;
-free (buf);
-fclose (srcf);
-zclose = az_gzclose (gzf);
-if (zclose != Z_OK)
-    r = SCPE_IOERR;
-if (use_tmp) {
-    if (r == SCPE_OK) {
-        if (rename (tmppath, dst_gzpath) != 0) {
-            remove (dst_gzpath);
-            if (rename (tmppath, dst_gzpath) != 0)
-                r = SCPE_IOERR;
-            }
-        }
-    if (r != SCPE_OK)
-        remove (tmppath);
-    free (tmppath);
-    }
-if (r != SCPE_OK)
-    sim_messagef (r, "%s: Gzip compression error saving '%s'\n",
-                  sim_uname (uptr), dst_gzpath);
-return r;
-}
-#endif
-#endif
-
-t_stat alpha_disk_set_fmt (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
-{
-t_stat r;
-(void) val;
-(void) desc;
-if (uptr == NULL)
-    return SCPE_IERR;
-if (uptr->flags & UNIT_ATT)
-    return SCPE_ALATT;
-if ((cptr == NULL) || (*cptr == '\0'))
-    return SCPE_ARG;
-if (MATCH_CMD (cptr, "GZIP") == 0 || MATCH_CMD (cptr, "COMPRESSED") == 0 || MATCH_CMD (cptr, "GZ") == 0) {
-#if !defined (HAVE_ZLIB)
-    return sim_messagef (SCPE_NOFNC, "%s: GZIP format requires zlib support\n", sim_uname (uptr));
-#else
-    uptr->flags = (uptr->flags & ~DKUF_FMT) | (DKUF_F_AUTO << DKUF_V_FMT) | ADK_GZIP;
-    return SCPE_OK;
-#endif
-    }
-r = sim_disk_set_fmt (uptr, val, cptr, desc);
-if (r == SCPE_OK)
-    uptr->flags &= ~ADK_GZIP;
-return r;
-}
-
-t_stat alpha_disk_show_fmt (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
-{
-if (uptr == NULL)
-    return SCPE_IERR;
-if (uptr->flags & ADK_GZIP) {
-    if (uptr->flags & UNIT_ATT) {
-        uint32 inner = DK_GET_FMT (uptr);
-        fprintf (st, "GZIP (%s) format",
-                 (inner == DKUF_F_VHD) ? "VHD" : (inner == DKUF_F_STD) ? "SIMH" : "RAW");
-        }
-    else
-        fprintf (st, "GZIP format");
-    return SCPE_OK;
-    }
-return sim_disk_show_fmt (st, uptr, val, desc);
-}
-
-t_stat alpha_disk_attach (UNIT *uptr, CONST char *cptr, uint32 sector_size)
-{
-uint32 saved_flags;
-t_bool is_gzip = FALSE;
-t_bool ro_only, create_vhd = FALSE;
-char fbuf[CBUFSIZE];
-const char *path = cptr;
-t_offset saved_capac;
-t_stat r;
-
-if (!(uptr->flags & UNIT_ATTABLE))
-    return SCPE_NOATT;
-saved_flags = uptr->flags & (DKUF_FMT | ADK_GZIP);
-saved_capac = (t_offset) uptr->capac;
-
-if (sim_switches & SWMASK ('F')) {
-    char fmtbuf[CBUFSIZE];
-    CONST char *rest = get_glyph (cptr, fmtbuf, 0);
-    if (*rest == '\0')
-        return SCPE_2FARG;
-    r = alpha_disk_set_fmt (uptr, 0, fmtbuf, NULL);
-    if (r != SCPE_OK)
-        return r;
-    if (!(uptr->flags & ADK_GZIP) && (DK_GET_FMT (uptr) == DKUF_F_AUTO)) {
-        uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-        return sim_messagef (SCPE_ARG, "Invalid override disk format: %s\n", fmtbuf);
-        }
-    sim_switches &= ~SWMASK ('F');
-    strlcpy (fbuf, rest, sizeof (fbuf));
-    path = fbuf;
-    }
-
-ro_only = ((sim_switches & SWMASK ('R')) != 0) || ((uptr->flags & UNIT_RO) != 0);
-
-if (uptr->flags & ADK_GZIP)
-    is_gzip = TRUE;
-else if ((DK_GET_FMT (uptr) == DKUF_F_AUTO) &&
-         !(sim_switches & (SWMASK ('C') | SWMASK ('D') | SWMASK ('M')))) {
-    if (sim_switches & SWMASK ('N'))
-        is_gzip = alpha_disk_ends_with (path, ".gz");
-    else {
-        FILE *probe = sim_fopen (path, "rb");
-        if (probe != NULL) {
-            uint8 mag[2] = { 0, 0 };
-            size_t rd = fread (mag, 1, 2, probe);
-            fclose (probe);
-            is_gzip = (rd == 2u && mag[0] == 0x1Fu && mag[1] == 0x8Bu);
-            }
-        else
-            is_gzip = alpha_disk_ends_with (path, ".gz");
-        }
-    }
-
-if (!is_gzip) {
-    /* When creating a brand-new .vhd file, auto-select VHD and a 2 GiB default capacity if unset */
-    if (!(sim_switches & (SWMASK ('C') | SWMASK ('D') | SWMASK ('M'))) && !ro_only) {
-        FILE *ex_chk = (sim_switches & SWMASK ('N')) ? NULL : sim_fopen (path, "rb");
-        if (ex_chk != NULL)
-            fclose (ex_chk);
-        else {
-            if ((DK_GET_FMT (uptr) == DKUF_F_AUTO) && alpha_disk_ends_with (path, ".vhd")) {
-                sim_disk_set_fmt (uptr, 0, "VHD", NULL);
-                create_vhd = TRUE;
-                }
-            else if (DK_GET_FMT (uptr) == DKUF_F_VHD)
-                create_vhd = TRUE;
-            if (create_vhd && uptr->capac == 0)
-                uptr->capac = (t_addr) (2048ULL * 1024ULL * 1024ULL);
-            }
-        }
-    r = sim_disk_attach_ex2 (uptr, path, sector_size, 1u, FALSE, 0, NULL, 0, 0, NULL, 0);
-    if (r != SCPE_OK) {
-        uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-        uptr->capac = (t_addr) saved_capac;
-        }
-    else if (create_vhd && uptr->up8 != NULL && ((saved_flags & DKUF_FMT) == (DKUF_F_AUTO << DKUF_V_FMT))) {
-        ALPHA_GZ_STATE *gs = (ALPHA_GZ_STATE *) calloc (1, sizeof (ALPHA_GZ_STATE));
-        if (gs != NULL) {
-            gs->saved_flags = saved_flags;
-            uptr->up7 = gs;
-            }
-        }
-    return r;
-    }
-
-#if !defined (HAVE_ZLIB)
-uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-return sim_messagef (SCPE_NOFNC, "%s: GZIP format requires zlib support\n", sim_uname (uptr));
-#else
-{
-    char *tmppath = NULL;
-    t_bool new_file = FALSE;
-    t_bool eff_ro = ro_only;
-    int32 inner_sw = sim_switches;
-
-    if (ro_only) {
-        FILE *chk = sim_fopen (path, "rb");
-        if (chk == NULL) {
-            uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-            return sim_messagef (SCPE_OPENERR, "%s: Can't open '%s': %s\n",
-                                 sim_uname (uptr), path, strerror (errno));
-            }
-        fclose (chk);
-        }
-    else if (sim_switches & SWMASK ('N')) {
-        FILE *chk = sim_fopen (path, "wb+");
-        if (chk == NULL) {
-            uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-            return sim_messagef (SCPE_OPENERR, "%s: Can't open '%s': %s\n",
-                                 sim_uname (uptr), path, strerror (errno));
-            }
-        fclose (chk);
-        new_file = TRUE;
-        }
-    else {
-        FILE *chk = sim_fopen (path, "rb+");
-        if (chk != NULL)
-            fclose (chk);
-        else {
-#if defined (EPERM)
-            if (errno == EROFS || errno == EACCES || errno == EPERM) {
-#else
-            if (errno == EROFS || errno == EACCES) {
-#endif
-                if ((uptr->flags & UNIT_ROABLE) == 0) {
-                    uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-                    return sim_messagef (SCPE_NORO, "%s: Read Only operation not allowed\n", sim_uname (uptr));
-                    }
-                chk = sim_fopen (path, "rb");
-                if (chk == NULL) {
-                    uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-                    return sim_messagef (SCPE_OPENERR, "%s: Can't open '%s': %s\n",
-                                         sim_uname (uptr), path, strerror (errno));
-                    }
-                fclose (chk);
-                eff_ro = TRUE;
-                uptr->flags |= UNIT_RO;
-                sim_switches |= SWMASK ('R');
-                }
-            else {
-                if (sim_switches & SWMASK ('E')) {
-                    uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-                    return sim_messagef (SCPE_OPENERR, "%s: Can't open '%s': %s\n",
-                                         sim_uname (uptr), path, strerror (errno));
-                    }
-                chk = sim_fopen (path, "wb+");
-                if (chk == NULL) {
-                    uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-                    return sim_messagef (SCPE_OPENERR, "%s: Can't open '%s': %s\n",
-                                         sim_uname (uptr), path, strerror (errno));
-                    }
-                fclose (chk);
-                new_file = TRUE;
-                }
-            }
-        }
-
-    if (new_file) {
-        FILE *tmpf = NULL;
-        r = alpha_disk_open_temp (&tmppath, &tmpf);
-        if (r != SCPE_OK) {
-            uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-            sim_switches = inner_sw;
-            return sim_messagef (r, "%s: Can't create temporary backing file\n", sim_uname (uptr));
-            }
-        fclose (tmpf);
-        remove (tmppath);
-        }
-    else {
-        r = alpha_disk_decompress_to_path (uptr, path, &tmppath);
-        if (r != SCPE_OK) {
-            uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-            sim_switches = inner_sw;
-            return r;
-            }
-        }
-
-    /* Attach the uncompressed temp backing image via sim_disk (supports both raw and VHD inside .gz) */
-    uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | (DKUF_F_AUTO << DKUF_V_FMT);
-    if (alpha_disk_ends_with (path, ".vhd.gz") && new_file) {
-        sim_disk_set_fmt (uptr, 0, "VHD", NULL);
-        if (uptr->capac == 0)
-            uptr->capac = (t_addr) (2048ULL * 1024ULL * 1024ULL);
-        }
-    r = sim_disk_attach_ex2 (uptr, tmppath, sector_size, 1u, FALSE, 0, NULL, 0, 0, NULL, 0);
-    sim_switches = inner_sw;
-    if (r != SCPE_OK) {
-        remove (tmppath);
-        free (tmppath);
-        uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-        uptr->capac = (t_addr) saved_capac;
-        return r;
-        }
-    {
-        ALPHA_GZ_STATE *gs = (ALPHA_GZ_STATE *) calloc (1, sizeof (ALPHA_GZ_STATE));
-        char *orig_name = (char *) calloc (CBUFSIZE, sizeof (char));
-        if (gs == NULL || orig_name == NULL) {
-            free (gs);
-            free (orig_name);
-            sim_disk_detach (uptr);
-            remove (tmppath);
-            free (tmppath);
-            uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | saved_flags;
-            return SCPE_MEM;
-            }
-        strlcpy (orig_name, path, CBUFSIZE);
-        free (uptr->filename);
-        uptr->filename = orig_name;
-        uptr->flags |= ADK_GZIP;
-        if (eff_ro)
-            uptr->flags |= UNIT_RO;
-        gs->saved_flags = saved_flags;
-        gs->dirty = new_file;
-        gs->gz_filename = strdup (path);
-        gs->tmp_path = tmppath;
-        uptr->up7 = gs;
-    }
-    return SCPE_OK;
-}
-#endif
-}
-
-t_stat alpha_disk_detach (UNIT *uptr)
-{
-ALPHA_GZ_STATE *gs = (ALPHA_GZ_STATE *) uptr->up7;
-t_stat cr = SCPE_OK;
-t_stat dr;
-t_bool ro_on_detach = ((uptr->flags & UNIT_RO) != 0);
-
-uptr->up7 = NULL;
-dr = sim_disk_detach (uptr);
-if (gs != NULL) {
-#if defined (HAVE_ZLIB)
-    if (gs->tmp_path != NULL && gs->gz_filename != NULL && gs->dirty && !ro_on_detach)
-        cr = alpha_disk_compress_from_path (uptr, gs->tmp_path, gs->gz_filename);
-#endif
-    if (gs->tmp_path != NULL) {
-        remove (gs->tmp_path);
-        free (gs->tmp_path);
-        }
-    free (gs->gz_filename);
-    uptr->flags = (uptr->flags & ~(DKUF_FMT | ADK_GZIP)) | gs->saved_flags;
-    free (gs);
-    }
-return (cr != SCPE_OK) ? cr : dr;
-}
-
-t_offset alpha_disk_size (UNIT *uptr)
-{
-t_offset sz;
-if (uptr == NULL || !(uptr->flags & UNIT_ATT))
-    return 0;
-sz = sim_disk_size (uptr);
-if (sz == (t_offset) -1)
-    return 0;
-return sz;
-}
-
-t_stat alpha_disk_read_bytes (UNIT *uptr, t_offset offset, uint8 *buf, uint32 len, uint32 *bytes_read)
-{
-uint32 sec_sz = 512u;
-t_lba start_lba;
-uint32 head_off;
-t_seccnt nsecs, sread = 0;
-t_stat r;
-
-if (bytes_read)
-    *bytes_read = 0;
-if (uptr == NULL || !(uptr->flags & UNIT_ATT) || uptr->up8 == NULL)
-    return SCPE_UNATT;
-if (len == 0)
-    return SCPE_OK;
-head_off = (uint32) (offset % sec_sz);
-start_lba = (t_lba) (offset / sec_sz);
-if (head_off == 0 && (len % sec_sz) == 0) {
-    nsecs = (t_seccnt) (len / sec_sz);
-    r = sim_disk_rdsect (uptr, start_lba, buf, &sread, nsecs);
-    if (bytes_read) {
-        uint32 got = (uint32) sread * sec_sz;
-        *bytes_read = (got > len) ? len : got;
-        }
-    return r;
-    }
-{
-    uint32 span = head_off + len;
-    nsecs = (t_seccnt) ((span + sec_sz - 1u) / sec_sz);
-    uint8 *tmp = (uint8 *) malloc ((size_t) nsecs * sec_sz);
-    if (tmp == NULL)
-        return SCPE_MEM;
-    r = sim_disk_rdsect (uptr, start_lba, tmp, &sread, nsecs);
-    {
-        uint32 avail = (uint32) sread * sec_sz;
-        uint32 copy_len = (avail > head_off) ? (avail - head_off) : 0u;
-        if (copy_len > len)
-            copy_len = len;
-        if (copy_len > 0)
-            memcpy (buf, tmp + head_off, copy_len);
-        if (bytes_read)
-            *bytes_read = copy_len;
-    }
-    free (tmp);
-    return r;
-}
-}
-
-t_stat alpha_disk_write_bytes (UNIT *uptr, t_offset offset, const uint8 *buf, uint32 len, uint32 *bytes_written)
-{
-uint32 sec_sz = 512u;
-t_lba start_lba;
-uint32 head_off;
-t_seccnt nsecs, swritten = 0;
-t_stat r;
-
-if (bytes_written)
-    *bytes_written = 0;
-if (uptr == NULL || !(uptr->flags & UNIT_ATT) || uptr->up8 == NULL)
-    return SCPE_UNATT;
-if (uptr->flags & UNIT_RO)
-    return SCPE_RO;
-if (len == 0)
-    return SCPE_OK;
-head_off = (uint32) (offset % sec_sz);
-start_lba = (t_lba) (offset / sec_sz);
-if (head_off == 0 && (len % sec_sz) == 0) {
-    nsecs = (t_seccnt) (len / sec_sz);
-    r = sim_disk_wrsect (uptr, start_lba, (uint8 *) buf, &swritten, nsecs);
-    if (swritten > 0)
-        alpha_disk_mark_dirty (uptr);
-    if (bytes_written) {
-        uint32 put = (uint32) swritten * sec_sz;
-        *bytes_written = (put > len) ? len : put;
-        }
-    return r;
-    }
-{
-    uint32 span = head_off + len;
-    nsecs = (t_seccnt) ((span + sec_sz - 1u) / sec_sz);
-    uint8 *tmp = (uint8 *) calloc ((size_t) nsecs, sec_sz);
-    if (tmp == NULL)
-        return SCPE_MEM;
-    (void) sim_disk_rdsect (uptr, start_lba, tmp, NULL, nsecs);
-    memcpy (tmp + head_off, buf, len);
-    r = sim_disk_wrsect (uptr, start_lba, tmp, &swritten, nsecs);
-    if (swritten > 0)
-        alpha_disk_mark_dirty (uptr);
-    if (bytes_written) {
-        uint32 avail = (uint32) swritten * sec_sz;
-        uint32 put = (avail > head_off) ? (avail - head_off) : 0u;
-        *bytes_written = (put > len) ? len : put;
-        }
-    free (tmp);
-    return r;
-}
-}
+/* Disk I/O and GZIP backing routines are unified in alpha_storage.c */
 
 t_stat dka_attach (UNIT *uptr, CONST char *cptr)
 {

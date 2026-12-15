@@ -51,8 +51,9 @@
 #include "alpha_defs.h"
 #include "alpha_ev5_defs.h"
 
-#define ITLB_SORT       qsort (itlb, ITLB_SIZE, sizeof (TLBENT), &tlb_comp);
-#define DTLB_SORT       qsort (dtlb, DTLB_SIZE, sizeof (TLBENT), &tlb_comp);
+/* PERF [Portable C: macOS ARM64, Linux ARM64, Linux x86_64]: Removed qsort()
+   on TLB loads/invalidates; utlb + mini_tlb handle the fast path, and misses
+   scan the small architectural TLB linearly while preserving NLU order. */
 #define TLB_ESIZE       (sizeof (TLBENT)/sizeof (uint32))
 #define MM_RW(x)        (((x) & PTE_FOW)? EXC_W: EXC_R)
 
@@ -81,7 +82,6 @@ uint32 mm_exc (uint32 macc);
 void tlb_inval (TLBENT *tlbp);
 t_stat itlb_reset (void);
 t_stat dtlb_reset (void);
-int tlb_comp (const void *e1, const void *e2);
 t_stat tlb_reset (DEVICE *dptr);
 
 /* TLB data structures
@@ -234,7 +234,8 @@ if (flags & TLB_CI) {
         }
     if (changed) {
         tlb_inval (&i_mini_tlb);
-        ITLB_SORT;
+        alpha_utlb_flush ();
+        alpha_jit_invalidate_gen ();
         }
     }
 if (flags & TLB_CD) {
@@ -248,7 +249,7 @@ if (flags & TLB_CD) {
         }
     if (changed) {
         tlb_inval (&d_mini_tlb);
-        DTLB_SORT;
+        alpha_utlb_flush ();
         }
     }
 return;
@@ -270,14 +271,15 @@ if (flags & TLB_CI) {
         if (!(itlb[i].pte & PTE_ASM)) tlb_inval (&itlb[i]);
         }
     tlb_inval (&i_mini_tlb);
-    ITLB_SORT;
+    alpha_utlb_flush ();
+    alpha_jit_invalidate_gen ();
     }
 if (flags & TLB_CD) {
     for (i = 0; i < DTLB_SIZE; i++) {
         if (!(dtlb[i].pte & PTE_ASM)) tlb_inval (&dtlb[i]);
         }
     tlb_inval (&d_mini_tlb);
-    DTLB_SORT;
+    alpha_utlb_flush ();
     }
 return;
 }
@@ -286,13 +288,10 @@ return;
 
 TLBENT *itlb_lookup (uint32 vpn)
 {
-int32 p, hi, lo;
+uint32 p;
 
 if (vpn == i_mini_tlb.tag) return &i_mini_tlb;
-lo = 0;                                                 /* initial bounds */
-hi = ITLB_SIZE - 1;
-do {
-    p = (lo + hi) >> 1;                                 /* probe */
+for (p = 0; p < ITLB_SIZE; p++) {
     if ((itlb_asn == itlb[p].asn) && (itlb[p].tag != INV_TAG) &&
         (((vpn ^ itlb[p].tag) &
          ~((uint32) itlb[p].gh_mask)) == 0)) {          /* match to TLB? */
@@ -307,24 +306,16 @@ do {
             }
         return (itlb[p].gh_mask == 0) ? &itlb[p] : &i_mini_tlb;
         }
-    if ((itlb_asn < itlb[p].asn) ||
-        ((itlb_asn == itlb[p].asn) && (vpn < itlb[p].tag)))
-        hi = p - 1;                                     /* go down? p is upper */
-    else lo = p + 1;                                    /* go up? p is lower */
     }
-while (lo <= hi);
 return NULL;
 }
 
 TLBENT *dtlb_lookup (uint32 vpn)
 {
-int32 p, hi, lo;
+uint32 p;
 
 if (vpn == d_mini_tlb.tag) return &d_mini_tlb;
-lo = 0;                                                 /* initial bounds */
-hi = DTLB_SIZE - 1;
-do {
-    p = (lo + hi) >> 1;                                 /* probe */
+for (p = 0; p < DTLB_SIZE; p++) {
     if ((dtlb_asn == dtlb[p].asn) && (dtlb[p].tag != INV_TAG) &&
         (((vpn ^ dtlb[p].tag) &
          ~((uint32) dtlb[p].gh_mask)) == 0)) {          /* match to TLB? */
@@ -339,12 +330,7 @@ do {
             }
         return (dtlb[p].gh_mask == 0) ? &dtlb[p] : &d_mini_tlb;
         }
-    if ((dtlb_asn < dtlb[p].asn) ||
-        ((dtlb_asn == dtlb[p].asn) && (vpn < dtlb[p].tag)))
-        hi = p - 1;                                     /* go down? p is upper */
-    else lo = p + 1;                                    /* go up? p is lower */
     }
-while (lo <= hi);
 return NULL;
 }
 
@@ -353,59 +339,48 @@ return NULL;
 TLBENT *itlb_load (uint32 vpn, t_uint64 l3pte)
 {
 uint32 i, gh;
+TLBENT *tlbp;
 
 for (i = 0; i < ITLB_SIZE; i++) {
     if ((itlb_asn == itlb[i].asn) && (itlb[i].tag == vpn))
         tlb_inval (&itlb[i]);
     }
-for (i = 0; i < ITLB_SIZE; i++) {
-    if (itlb[i].idx == itlb_nlu) {
-        TLBENT *tlbp = itlb + i;
-        itlb_nlu = itlb_nlu + 1;
-        if (itlb_nlu >= ITLB_SIZE) itlb_nlu = 0;
-        tlbp->tag = vpn;
-        tlbp->pte = (uint32) (l3pte & PTE_MASK) ^ (PTE_FOR|PTE_FOW|PTE_FOE);
-        tlbp->pfn = ((uint32) (l3pte >> PTE_V_PFN)) & M32;
-        tlbp->asn = itlb_asn;
-        gh = PTE_GETGH (tlbp->pte);
-        tlbp->gh_mask = (1u << (3 * gh)) - 1;
-        tlb_inval (&i_mini_tlb);
-        ITLB_SORT;
-        return tlbp;
-        }
-    }
-fprintf (stderr, "%%ITLB entry not found, itlb_nlu = %d\n", itlb_nlu);
-ABORT (-SCPE_IERR);
-return NULL;
+tlbp = &itlb[itlb_nlu % ITLB_SIZE];
+itlb_nlu = itlb_nlu + 1;
+if (itlb_nlu >= ITLB_SIZE) itlb_nlu = 0;
+tlbp->tag = vpn;
+tlbp->pte = (uint32) (l3pte & PTE_MASK) ^ (PTE_FOR|PTE_FOW|PTE_FOE);
+tlbp->pfn = ((uint32) (l3pte >> PTE_V_PFN)) & M32;
+tlbp->asn = itlb_asn;
+gh = PTE_GETGH (tlbp->pte);
+tlbp->gh_mask = (1u << (3 * gh)) - 1;
+tlb_inval (&i_mini_tlb);
+alpha_utlb_flush ();
+alpha_jit_invalidate_gen ();
+return tlbp;
 }
 
 TLBENT *dtlb_load (uint32 vpn, t_uint64 l3pte)
 {
 uint32 i, gh;
+TLBENT *tlbp;
 
 for (i = 0; i < DTLB_SIZE; i++) {
     if ((dtlb_asn == dtlb[i].asn) && (dtlb[i].tag == vpn))
         tlb_inval (&dtlb[i]);
     }
-for (i = 0; i < DTLB_SIZE; i++) {
-    if (dtlb[i].idx == dtlb_nlu) {
-        TLBENT *tlbp = dtlb + i;
-        dtlb_nlu = dtlb_nlu + 1;
-        if (dtlb_nlu >= DTLB_SIZE) dtlb_nlu = 0;
-        tlbp->tag = vpn;
-        tlbp->pte = (uint32) (l3pte & PTE_MASK) ^ (PTE_FOR|PTE_FOW|PTE_FOE);
-        tlbp->pfn = ((uint32) (l3pte >> PTE_V_PFN)) & M32;
-        tlbp->asn = dtlb_asn;
-        gh = PTE_GETGH (tlbp->pte);
-        tlbp->gh_mask = (1u << (3 * gh)) - 1;
-        tlb_inval (&d_mini_tlb);
-        DTLB_SORT;
-        return tlbp;
-        }
-    }
-fprintf (stderr, "%%DTLB entry not found, dtlb_nlu = %d\n", dtlb_nlu);
-ABORT (-SCPE_IERR);
-return NULL;
+tlbp = &dtlb[dtlb_nlu % DTLB_SIZE];
+dtlb_nlu = dtlb_nlu + 1;
+if (dtlb_nlu >= DTLB_SIZE) dtlb_nlu = 0;
+tlbp->tag = vpn;
+tlbp->pte = (uint32) (l3pte & PTE_MASK) ^ (PTE_FOR|PTE_FOW|PTE_FOE);
+tlbp->pfn = ((uint32) (l3pte >> PTE_V_PFN)) & M32;
+tlbp->asn = dtlb_asn;
+gh = PTE_GETGH (tlbp->pte);
+tlbp->gh_mask = (1u << (3 * gh)) - 1;
+tlb_inval (&d_mini_tlb);
+alpha_utlb_flush ();
+return tlbp;
 }
 
 /* Read TLB entry at NLU pointer, advance NLU pointer */
@@ -457,7 +432,8 @@ for (i = 0; i < ITLB_SIZE; i++) {
     if (itlb[i].pte & PTE_ASM) itlb[i].asn = asn;
     }
 tlb_inval (&i_mini_tlb);
-ITLB_SORT;
+alpha_utlb_flush ();
+alpha_jit_invalidate_gen ();
 return;
 } 
 
@@ -470,7 +446,7 @@ for (i = 0; i < DTLB_SIZE; i++) {
     if (dtlb[i].pte & PTE_ASM) dtlb[i].asn = asn;
     }
 tlb_inval (&d_mini_tlb);
-DTLB_SORT;
+alpha_utlb_flush ();
 return;
 }
 
@@ -479,12 +455,15 @@ return;
 void itlb_set_spage (uint32 spage)
 {
 itlb_spage = spage;
+alpha_utlb_flush ();
+alpha_jit_invalidate_gen ();
 return;
 }
 
 void dtlb_set_spage (uint32 spage)
 {
 dtlb_spage = spage;
+alpha_utlb_flush ();
 return;
 }
 
@@ -494,6 +473,8 @@ void itlb_set_cm (uint32 mode)
 {
 itlb_cm = mode;
 cm_eacc = ACC_E (mode);
+alpha_utlb_flush ();
+alpha_jit_invalidate_gen ();
 return;
 }
 
@@ -502,6 +483,7 @@ void dtlb_set_cm (uint32 mode)
 dtlb_cm = mode;
 cm_racc = ACC_R (mode);
 cm_wacc = ACC_W (mode);
+alpha_utlb_flush ();
 return;
 }
 
@@ -529,20 +511,6 @@ tlbp->gh_mask = 0;
 return;
 }
 
-/* Compare routine for qsort */
-
-int tlb_comp (const void *e1, const void *e2)
-{
-const TLBENT *t1 = (const TLBENT *) e1;
-const TLBENT *t2 = (const TLBENT *) e2;
-
-if (t1->asn > t2->asn) return +1;
-if (t1->asn < t2->asn) return -1;
-if (t1->tag > t2->tag) return +1;
-if (t1->tag < t2->tag) return -1;
-return 0;
-}
-
 /* ITLB reset */
 
 t_stat itlb_reset (void)
@@ -559,6 +527,8 @@ for (i = 0; i < ITLB_SIZE; i++) {
     itlb[i].idx = i;
     }
 tlb_inval (&i_mini_tlb);
+alpha_utlb_flush ();
+alpha_jit_invalidate_gen ();
 return SCPE_OK;
 }
 /* DTLB reset */
@@ -577,6 +547,7 @@ for (i = 0; i < DTLB_SIZE; i++) {
     dtlb[i].idx = i;
     }
 tlb_inval (&d_mini_tlb);
+alpha_utlb_flush ();
 return SCPE_OK;
 }
 

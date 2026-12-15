@@ -49,6 +49,17 @@
         .equ    VMS_SCR_REI_R3,     0x108
         .equ    VMS_SCR_REI_PC,     0x110
         .equ    VMS_SCR_REI_PS,     0x118
+        .equ    VMS_SCR_ALGN_VA,    0x120
+        .equ    VMS_SCR_ALGN_MM,    0x128
+        .equ    VMS_SCR_ALGN_SZ,    0x130
+        .equ    VMS_SCR_ALGN_PALO,  0x138
+        .equ    VMS_SCR_ALGN_PAHI,  0x140
+        .equ    VMS_SCR_ALGN_VAL,   0x148
+        .equ    VMS_SCR_ALGN_R0,    0x150
+        .equ    VMS_SCR_ALGN_R1,    0x158
+        .equ    VMS_SCR_ALGN_R2,    0x160
+        .equ    VMS_SCR_ALGN_R3,    0x168
+        .equ    VMS_SCR_ALGN_ICTL,  0x170
 
         .equ    RTC_REG_C,          0x0C
 
@@ -129,13 +140,13 @@ vms_apply_ipl:
         and     $4, 0x1F, $4
         cmplt   $4, 23, $5
         beq     $5, 9f                  ; /* IPL 23..31: mask all */
-        ; /* EI[3:0] mask: bit 29..32 = 0x1E0000000 >> max(0, ipl-19) */
+        ; /* EI[3:0] mask: bit 29..32 = (0x1E0000000 << max(0, ipl-19)) & 0x1E0000000 */
         lda     $5, 0x0F($31)
         sll     $5, 29, $5              ; /* EI[3:0] */
         cmplt   $4, 20, $7
         bne     $7, 1f
         subq    $4, 19, $7
-        srl     $5, $7, $5
+        sll     $5, $7, $5
         lda     $7, 0x0F($31)
         sll     $7, 29, $7
         and     $5, $7, $5
@@ -143,10 +154,11 @@ vms_apply_ipl:
         ret     $31, ($20), 1
 1:      cmplt   $4, 15, $7
         beq     $7, 2f
-        ; /* SI[ipl+1..15] = ((0x7FFF >> ipl) & 0x7FFF) << 14 */
+        ; /* SI[ipl+1..15] = ((0x7FFF << ipl) & 0x7FFF) << 14 */
         lda     $7, 0x7FFF($31)
-        srl     $7, $4, $7
-        sll     $7, 14, $7
+        sll     $7, $4, $7
+        sll     $7, 49, $7
+        srl     $7, 35, $7
         bis     $5, $7, $5
         cmplt   $4, 2, $7
         beq     $7, 2f
@@ -158,43 +170,43 @@ vms_apply_ipl:
 9:      hw_mtpr $31, EV6_IER
         ret     $31, ($20), 1
 
-; /* Translate VA in $20 to PA in $21 (clobbers $4, $5, $7, $21, $22); $23=ret */
+; /* Translate VA in $20 to PA in $21 (clobbers ONLY $21, $22; preserves $4..$7); $23=ret */
 vms_pal_va_to_pa:
-        srl     $20, 41, $4
-        and     $4, 3, $4
-        cmpeq   $4, 2, $5
-        bne     $5, 8f                  ; /* 43-bit KSEG */
-        hw_mfpr $5, EV6_PAL_BASE
-        lda     $5, VMS_SCR_OFF($5)
-        hw_ld/pq $5, VMS_SCR_PTBR($5)
-        beq     $5, 9f
-        srl     $20, 33, $7
-        sll     $7, 54, $7
-        srl     $7, 54, $7
-        s8addq  $7, $5, $5
-        hw_ld/pq $5, 0($5)
-        blbc    $5, 9f
-        srl     $5, 32, $5
-        sll     $5, 13, $5
-        srl     $20, 23, $7
-        sll     $7, 54, $7
-        srl     $7, 54, $7
-        s8addq  $7, $5, $5
-        hw_ld/pq $5, 0($5)
-        blbc    $5, 9f
-        srl     $5, 32, $5
-        sll     $5, 13, $5
-        srl     $20, 13, $7
-        sll     $7, 54, $7
-        srl     $7, 54, $7
-        s8addq  $7, $5, $5
-        hw_ld/pq $5, 0($5)
-        blbc    $5, 9f
-        srl     $5, 32, $5
-        sll     $5, 13, $5
-        lda     $7, 0x1FFF($31)
-        and     $20, $7, $7
-        bis     $5, $7, $21
+        srl     $20, 41, $21
+        and     $21, 3, $21
+        cmpeq   $21, 2, $22
+        bne     $22, 8f                  ; /* 43-bit KSEG */
+        hw_mfpr $21, EV6_PAL_BASE
+        lda     $21, VMS_SCR_OFF($21)
+        hw_ld/pq $21, VMS_SCR_PTBR($21)
+        beq     $21, 9f
+        srl     $20, 33, $22
+        sll     $22, 54, $22
+        srl     $22, 54, $22
+        s8addq  $22, $21, $21
+        hw_ld/pq $21, 0($21)
+        blbc    $21, 9f
+        srl     $21, 32, $21
+        sll     $21, 13, $21
+        srl     $20, 23, $22
+        sll     $22, 54, $22
+        srl     $22, 54, $22
+        s8addq  $22, $21, $21
+        hw_ld/pq $21, 0($21)
+        blbc    $21, 9f
+        srl     $21, 32, $21
+        sll     $21, 13, $21
+        srl     $20, 13, $22
+        sll     $22, 54, $22
+        srl     $22, 54, $22
+        s8addq  $22, $21, $21
+        hw_ld/pq $21, 0($21)
+        blbc    $21, 9f
+        srl     $21, 32, $21
+        sll     $21, 13, $21
+        lda     $22, 0x1FFF($31)
+        and     $20, $22, $22
+        bis     $21, $22, $21
         ret     $31, ($23), 1
 8:      zapnot  $20, 0x1F, $21
         ret     $31, ($23), 1
@@ -202,6 +214,48 @@ vms_pal_va_to_pa:
         lda     $6, 0($31)
         lda     $4, SCB_TNV($31)
         br      $31, vms_post_scb_fault_same_ipl
+
+; /* Translate kernel stack VA in $20 to PA in $21; HALT on invalid KSP ([AARM3] II-A 6.7) */
+vms_pal_va_to_pa_ksp:
+        srl     $20, 41, $21
+        and     $21, 3, $21
+        cmpeq   $21, 2, $22
+        bne     $22, 8f                  ; /* 43-bit KSEG */
+        hw_mfpr $21, EV6_PAL_BASE
+        lda     $21, VMS_SCR_OFF($21)
+        hw_ld/pq $21, VMS_SCR_PTBR($21)
+        beq     $21, 9f
+        srl     $20, 33, $22
+        sll     $22, 54, $22
+        srl     $22, 54, $22
+        s8addq  $22, $21, $21
+        hw_ld/pq $21, 0($21)
+        blbc    $21, 9f
+        srl     $21, 32, $21
+        sll     $21, 13, $21
+        srl     $20, 23, $22
+        sll     $22, 54, $22
+        srl     $22, 54, $22
+        s8addq  $22, $21, $21
+        hw_ld/pq $21, 0($21)
+        blbc    $21, 9f
+        srl     $21, 32, $21
+        sll     $21, 13, $21
+        srl     $20, 13, $22
+        sll     $22, 54, $22
+        srl     $22, 54, $22
+        s8addq  $22, $21, $21
+        hw_ld/pq $21, 0($21)
+        blbc    $21, 9f
+        srl     $21, 32, $21
+        sll     $21, 13, $21
+        lda     $22, 0x1FFF($31)
+        and     $20, $22, $22
+        bis     $21, $22, $21
+        ret     $31, ($23), 1
+8:      zapnot  $20, 0x1F, $21
+        ret     $31, ($23), 1
+9:      call_pal 0x00
 
 ; /* ITLB miss handler */
 vms_itbm_handler:
@@ -1049,7 +1103,7 @@ vms_post_scb_common:
 
         ; /* Translate aligned $30 to PA in $21 (64B-aligned never crosses 8KB page) */
         lda     $20, 0($30)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_ksp
 
         hw_mfpr $7, EV6_PAL_BASE
         lda     $7, VMS_SCR_OFF($7)
@@ -1563,159 +1617,132 @@ vms_probe_handler:
 9:      lda     $0, 0($31)
         hw_ret  ($6)
 
-; /* Queue instructions */
-vms_insquel_handler:
-        hw_mfpr $6, EV6_EXC_ADDR
-        lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
-        hw_ld/pl $4, 0($21)
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pl $4, 0($21)
-        hw_st/pl $17, 4($21)
-        lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pl $16, 0($21)
-        lda     $20, 0($4)
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pl $16, 4($21)
-        cmpeq   $4, $17, $0
-        hw_ret  ($6)
-
-vms_insqueq_handler:
-        hw_mfpr $6, EV6_EXC_ADDR
-        lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
-        hw_ld/pq $4, 0($21)
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pq $4, 0($21)
-        hw_st/pq $17, 8($21)
-        lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pq $16, 0($21)
-        lda     $20, 0($4)
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pq $16, 8($21)
-        cmpeq   $4, $17, $0
-        hw_ret  ($6)
-
+; /* Absolute & Deferred Queue instructions ([AARM3] Part II-A Sec. 2.2)
+;  *   INSQUEL/D (a0=pred/ptr, a1=entry): v0 = 1 if queue was empty, else 0
+;  *   INSQUEQ/D (a0=pred/ptr, a1=entry): v0 = 1 if queue was empty, else 0
+;  *   REMQUEL/D (a0=entry/ptr): r1 = entry, v0 = -1 already empty, 0 now empty, 1 else
+;  *   REMQUEQ/D (a0=entry/ptr): r1 = entry, v0 = -1 already empty, 0 now empty, 1 else
+;  */
 vms_insqueld_handler:
         hw_mfpr $6, EV6_EXC_ADDR
-        lda     $20, 0($17)
+        addl    $16, 0, $20
         bsr     $23, vms_pal_va_to_pa
-        hw_ld/pl $4, 0($21)
-        addq    $17, $4, $4
-        lda     $20, 0($16)
+        hw_ld/pl $7, 0($21)             ; /* pred = *(int32*)a0 */
+        br      $31, vms_insquel_body
+vms_insquel_handler:
+        hw_mfpr $6, EV6_EXC_ADDR
+        addl    $16, 0, $7              ; /* pred = sext32(a0) */
+vms_insquel_body:
+        addl    $17, 0, $5              ; /* entry = sext32(a1) */
+        lda     $20, 0($7)
         bsr     $23, vms_pal_va_to_pa
-        subl    $4, $16, $5
-        hw_st/pl $5, 0($21)
-        subl    $17, $16, $5
-        hw_st/pl $5, 4($21)
-        lda     $20, 0($17)
+        hw_ld/pl $4, 0($21)             ; /* next = pred->flink */
+        addq    $4, 4, $20
         bsr     $23, vms_pal_va_to_pa
-        subl    $16, $17, $5
-        hw_st/pl $5, 0($21)
-        lda     $20, 0($4)
+        hw_st/pl $5, 0($21)             ; /* next->blink = entry */
+        lda     $20, 0($5)
         bsr     $23, vms_pal_va_to_pa
-        subl    $16, $4, $5
-        hw_st/pl $5, 4($21)
-        cmpeq   $4, $17, $0
+        hw_st/pl $4, 0($21)             ; /* entry->flink = next */
+        addq    $5, 4, $20
+        bsr     $23, vms_pal_va_to_pa
+        hw_st/pl $7, 0($21)             ; /* entry->blink = pred */
+        lda     $20, 0($7)
+        bsr     $23, vms_pal_va_to_pa
+        hw_st/pl $5, 0($21)             ; /* pred->flink = entry */
+        cmpeq   $4, $7, $0              ; /* v0 = 1 if queue was empty */
         hw_ret  ($6)
 
 vms_insqueqd_handler:
         hw_mfpr $6, EV6_EXC_ADDR
-        lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
-        hw_ld/pq $4, 0($21)
-        addq    $17, $4, $4
         lda     $20, 0($16)
         bsr     $23, vms_pal_va_to_pa
-        subq    $4, $16, $5
-        hw_st/pq $5, 0($21)
-        subq    $17, $16, $5
-        hw_st/pq $5, 8($21)
-        lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
-        subq    $16, $17, $5
-        hw_st/pq $5, 0($21)
-        lda     $20, 0($4)
-        bsr     $23, vms_pal_va_to_pa
-        subq    $16, $4, $5
-        hw_st/pq $5, 8($21)
-        cmpeq   $4, $17, $0
-        hw_ret  ($6)
-
-vms_remquel_handler:
+        hw_ld/pq $7, 0($21)             ; /* pred = *(uint64*)a0 */
+        br      $31, vms_insqueq_body
+vms_insqueq_handler:
         hw_mfpr $6, EV6_EXC_ADDR
-        lda     $20, 0($16)
+        lda     $7, 0($16)              ; /* pred = a0 */
+vms_insqueq_body:
+        lda     $5, 0($17)              ; /* entry = a1 */
+        lda     $20, 0($7)
         bsr     $23, vms_pal_va_to_pa
-        hw_ld/pl $4, 0($21)
-        hw_ld/pl $5, 4($21)
+        hw_ld/pq $4, 0($21)             ; /* next = pred->flink */
+        addq    $4, 8, $20
+        bsr     $23, vms_pal_va_to_pa
+        hw_st/pq $5, 0($21)             ; /* next->blink = entry */
         lda     $20, 0($5)
         bsr     $23, vms_pal_va_to_pa
-        hw_st/pl $4, 0($21)
-        lda     $20, 0($4)
+        hw_st/pq $4, 0($21)             ; /* entry->flink = next */
+        addq    $5, 8, $20
         bsr     $23, vms_pal_va_to_pa
-        hw_st/pl $5, 4($21)
-        lda     $1, 0($16)
-        cmpeq   $4, $5, $0
-        hw_ret  ($6)
-
-vms_remqueq_handler:
-        hw_mfpr $6, EV6_EXC_ADDR
-        lda     $20, 0($16)
+        hw_st/pq $7, 0($21)             ; /* entry->blink = pred */
+        lda     $20, 0($7)
         bsr     $23, vms_pal_va_to_pa
-        hw_ld/pq $4, 0($21)
-        hw_ld/pq $5, 8($21)
-        lda     $20, 0($5)
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pq $4, 0($21)
-        lda     $20, 0($4)
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pq $5, 8($21)
-        lda     $1, 0($16)
-        cmpeq   $4, $5, $0
+        hw_st/pq $5, 0($21)             ; /* pred->flink = entry */
+        cmpeq   $4, $7, $0              ; /* v0 = 1 if queue was empty */
         hw_ret  ($6)
 
 vms_remqueld_handler:
         hw_mfpr $6, EV6_EXC_ADDR
-        lda     $20, 0($16)
+        addl    $16, 0, $20
         bsr     $23, vms_pal_va_to_pa
-        hw_ld/pl $4, 0($21)
-        addq    $16, $4, $4
-        hw_ld/pl $5, 4($21)
-        addq    $16, $5, $5
+        hw_ld/pl $7, 0($21)             ; /* entry = *(int32*)a0 */
+        br      $31, vms_remquel_body
+vms_remquel_handler:
+        hw_mfpr $6, EV6_EXC_ADDR
+        addl    $16, 0, $7              ; /* entry = sext32(a0) */
+vms_remquel_body:
+        lda     $20, 0($7)
+        bsr     $23, vms_pal_va_to_pa
+        hw_ld/pl $4, 0($21)             ; /* s = entry->flink */
+        addq    $7, 4, $20
+        bsr     $23, vms_pal_va_to_pa
+        hw_ld/pl $5, 0($21)             ; /* p = entry->blink */
+        cmpeq   $7, $5, $21
+        bne     $21, 1f                 ; /* already empty */
+        addq    $4, 4, $20
+        bsr     $23, vms_pal_va_to_pa
+        hw_st/pl $5, 0($21)             ; /* s->blink = p */
         lda     $20, 0($5)
         bsr     $23, vms_pal_va_to_pa
-        subl    $4, $5, $7
-        hw_st/pl $7, 0($21)
-        lda     $20, 0($4)
-        bsr     $23, vms_pal_va_to_pa
-        subl    $5, $4, $7
-        hw_st/pl $7, 4($21)
-        lda     $1, 0($16)
+        hw_st/pl $4, 0($21)             ; /* p->flink = s */
+        lda     $1, 0($7)
         cmpeq   $4, $5, $0
+        xor     $0, 1, $0               ; /* 0 if now empty, 1 if entries remain */
+        hw_ret  ($6)
+1:      lda     $0, -1($31)
+        lda     $1, 0($7)
         hw_ret  ($6)
 
 vms_remqueqd_handler:
         hw_mfpr $6, EV6_EXC_ADDR
         lda     $20, 0($16)
         bsr     $23, vms_pal_va_to_pa
-        hw_ld/pq $4, 0($21)
-        addq    $16, $4, $4
-        hw_ld/pq $5, 8($21)
-        addq    $16, $5, $5
+        hw_ld/pq $7, 0($21)             ; /* entry = *(uint64*)a0 */
+        br      $31, vms_remqueq_body
+vms_remqueq_handler:
+        hw_mfpr $6, EV6_EXC_ADDR
+        lda     $7, 0($16)              ; /* entry = a0 */
+vms_remqueq_body:
+        lda     $20, 0($7)
+        bsr     $23, vms_pal_va_to_pa
+        hw_ld/pq $4, 0($21)             ; /* s = entry->flink */
+        addq    $7, 8, $20
+        bsr     $23, vms_pal_va_to_pa
+        hw_ld/pq $5, 0($21)             ; /* p = entry->blink */
+        cmpeq   $7, $5, $21
+        bne     $21, 1f                 ; /* already empty */
+        addq    $4, 8, $20
+        bsr     $23, vms_pal_va_to_pa
+        hw_st/pq $5, 0($21)             ; /* s->blink = p */
         lda     $20, 0($5)
         bsr     $23, vms_pal_va_to_pa
-        subq    $4, $5, $7
-        hw_st/pq $7, 0($21)
-        lda     $20, 0($4)
-        bsr     $23, vms_pal_va_to_pa
-        subq    $5, $4, $7
-        hw_st/pq $7, 8($21)
-        lda     $1, 0($16)
+        hw_st/pq $4, 0($21)             ; /* p->flink = s */
+        lda     $1, 0($7)
         cmpeq   $4, $5, $0
+        xor     $0, 1, $0               ; /* 0 if now empty, 1 if entries remain */
+        hw_ret  ($6)
+1:      lda     $0, -1($31)
+        lda     $1, 0($7)
         hw_ret  ($6)
 
 ; /* Interlocked queues (INSQHI/TI/Q/L, REMQHI/TI/Q/L) */
@@ -2106,23 +2133,358 @@ vms_amovrm_handler:
         lda     $18, 1($31)
         hw_ret  ($6)
 
-; /* Unaligned access fixup */
+; /* Unaligned access fixup ([AARM3] Part II-A Sec. 6.3.1) */
 vms_algn_handler:
+        hw_mfpr $7, EV6_PAL_BASE
+        lda     $7, VMS_SCR_OFF($7)
+        hw_mfpr $4, EV6_VA
+        hw_mfpr $5, EV6_MM_STAT
+        hw_st/pq $4, VMS_SCR_ALGN_VA($7)
+        hw_st/pq $5, VMS_SCR_ALGN_MM($7)
+        srl     $5, 11, $6
+        and     $6, 0x3F, $6
+        cmpeq   $6, 0x0C, $21           ; /* LDWU */
+        bne     $21, 1f
+        cmpeq   $6, 0x0D, $21           ; /* STW */
+        bne     $21, 1f
+        cmpeq   $6, 0x28, $21           ; /* LDL */
+        bne     $21, 2f
+        cmpeq   $6, 0x2C, $21           ; /* STL */
+        bne     $21, 2f
+        cmpeq   $6, 0x29, $21           ; /* LDQ */
+        bne     $21, 3f
+        cmpeq   $6, 0x2D, $21           ; /* STQ */
+        bne     $21, 3f
+        lda     $4, SCB_RSVI($31)
+        br      $31, vms_post_scb_same_ipl
+1:      lda     $5, 2($31)
+        br      $31, 4f
+2:      lda     $5, 4($31)
+        br      $31, 4f
+3:      lda     $5, 8($31)
+4:      hw_st/pq $5, VMS_SCR_ALGN_SZ($7)
+        bic     $4, 7, $20
+        bsr     $23, vms_pal_va_to_pa
+        hw_st/pq $21, VMS_SCR_ALGN_PALO($7)
+        hw_ld/pq $4, VMS_SCR_ALGN_VA($7)
+        hw_ld/pq $5, VMS_SCR_ALGN_SZ($7)
+        addq    $4, $5, $20
+        subq    $20, 1, $20
+        bic     $20, 7, $20
+        bic     $4, 7, $4
+        cmpeq   $4, $20, $22
+        bne     $22, 5f
+        bsr     $23, vms_pal_va_to_pa
+5:      hw_st/pq $21, VMS_SCR_ALGN_PAHI($7)
+
+        hw_ld/pq $4, VMS_SCR_ALGN_VA($7)
+        hw_ld/pq $5, VMS_SCR_ALGN_MM($7)
+        hw_ld/pq $6, VMS_SCR_ALGN_PALO($7)
+        hw_ld/pq $20, VMS_SCR_ALGN_PAHI($7)
+        srl     $5, 11, $21
+        and     $21, 0x3F, $21
+        cmpeq   $21, 0x0C, $22          ; /* LDWU */
+        bne     $22, vms_algn_ldwu
+        cmpeq   $21, 0x28, $22          ; /* LDL */
+        bne     $22, vms_algn_ldl
+        cmpeq   $21, 0x29, $22          ; /* LDQ */
+        bne     $22, vms_algn_ldq
+
+        ; /* Store (STW=0x0D, STL=0x2C, STQ=0x2D): fetch Ra */
+        srl     $5, 6, $4
+        and     $4, 0x1F, $4
+        bsr     $23, vms_algn_get_reg     ; /* $5 = R[Ra] */
+        hw_ld/pq $4, VMS_SCR_ALGN_VA($7)
+        hw_ld/pq $6, VMS_SCR_ALGN_PALO($7)
+        hw_ld/pq $20, VMS_SCR_ALGN_PAHI($7)
+        hw_ld/pq $21, VMS_SCR_ALGN_MM($7)
+        srl     $21, 11, $21
+        and     $21, 0x3F, $21
+        cmpeq   $21, 0x0D, $22
+        bne     $22, vms_algn_stw
+        cmpeq   $21, 0x2C, $22
+        bne     $22, vms_algn_stl
+
+        ; /* STQ */
+        hw_ld/pq $21, 0($6)
+        mskql   $21, $4, $21
+        insql   $5, $4, $22
+        bis     $21, $22, $21
+        hw_st/pq $21, 0($6)
+        cmpeq   $6, $20, $22
+        bne     $22, vms_algn_finish
+        hw_ld/pq $21, 0($20)
+        mskqh   $21, $4, $21
+        insqh   $5, $4, $22
+        bis     $21, $22, $21
+        hw_st/pq $21, 0($20)
+        br      $31, vms_algn_finish
+
+vms_algn_stw:
+        hw_ld/pq $21, 0($6)
+        mskwl   $21, $4, $21
+        inswl   $5, $4, $22
+        bis     $21, $22, $21
+        hw_st/pq $21, 0($6)
+        cmpeq   $6, $20, $22
+        bne     $22, vms_algn_finish
+        hw_ld/pq $21, 0($20)
+        mskwh   $21, $4, $21
+        inswh   $5, $4, $22
+        bis     $21, $22, $21
+        hw_st/pq $21, 0($20)
+        br      $31, vms_algn_finish
+
+vms_algn_stl:
+        hw_ld/pq $21, 0($6)
+        mskll   $21, $4, $21
+        insll   $5, $4, $22
+        bis     $21, $22, $21
+        hw_st/pq $21, 0($6)
+        cmpeq   $6, $20, $22
+        bne     $22, vms_algn_finish
+        hw_ld/pq $21, 0($20)
+        msklh   $21, $4, $21
+        inslh   $5, $4, $22
+        bis     $21, $22, $21
+        hw_st/pq $21, 0($20)
+        br      $31, vms_algn_finish
+
+vms_algn_ldwu:
+        hw_ld/pq $21, 0($6)
+        hw_ld/pq $22, 0($20)
+        extwl   $21, $4, $5
+        extwh   $22, $4, $22
+        bis     $5, $22, $5
+        br      $31, vms_algn_ld_wb
+
+vms_algn_ldl:
+        hw_ld/pq $21, 0($6)
+        hw_ld/pq $22, 0($20)
+        extll   $21, $4, $5
+        extlh   $22, $4, $22
+        bis     $5, $22, $5
+        addl    $31, $5, $5
+        br      $31, vms_algn_ld_wb
+
+vms_algn_ldq:
+        hw_ld/pq $21, 0($6)
+        hw_ld/pq $22, 0($20)
+        extql   $21, $4, $5
+        extqh   $22, $4, $22
+        bis     $5, $22, $5
+
+vms_algn_ld_wb:
+        hw_ld/pq $4, VMS_SCR_ALGN_MM($7)
+        srl     $4, 6, $4
+        and     $4, 0x1F, $4
+        bsr     $23, vms_algn_set_reg
+
+vms_algn_finish:
         hw_mfpr $6, EV6_EXC_ADDR
         bic     $6, 3, $6
         addq    $6, 4, $6
         hw_mtpr $6, EV6_EXC_ADDR
-        hw_mfpr $7, EV6_PAL_BASE
-        lda     $7, VMS_SCR_OFF($7)
         hw_ld/pq $4, VMS_SCR_DATFX($7)
         and     $4, 1, $4
         bne     $4, 1f
-        hw_mfpr $5, EV6_VA
-        hw_mfpr $6, EV6_MM_STAT
+        hw_ld/pq $5, VMS_SCR_ALGN_VA($7)
+        hw_ld/pq $6, VMS_SCR_ALGN_MM($7)
         and     $6, 1, $6
         lda     $4, SCB_ALIGN($31)
         br      $31, vms_post_scb_fault_same_ipl
 1:      hw_ret  ($6)
+
+; /* $4 = reg (0..31), returns $5 = R[reg]; $7 = PA(VMS_SCR_OFF), $23 = ret */
+vms_algn_get_reg:
+        hw_st/pq $0, VMS_SCR_ALGN_R0($7)
+        hw_st/pq $1, VMS_SCR_ALGN_R1($7)
+        hw_st/pq $2, VMS_SCR_ALGN_R2($7)
+        hw_st/pq $3, VMS_SCR_ALGN_R3($7)
+        hw_mfpr $1, EV6_I_CTL
+        hw_st/pq $1, VMS_SCR_ALGN_ICTL($7)
+        lda     $0, 0($4)
+        lda     $3, 0($7)
+        lda     $2, 1($31)
+        sll     $2, 20, $2
+        bic     $1, $2, $1
+        hw_mtpr $1, EV6_I_CTL           ; /* SDE = 0 */
+        bsr     $2, 1f
+1:      lda     $2, (vms_algn_rd_tbl - 1b)($2)
+        s8addq  $0, $2, $2
+        jmp     $31, ($2)
+vms_algn_rd_done:
+        hw_ld/pq $2, VMS_SCR_ALGN_ICTL($3)
+        hw_mtpr $2, EV6_I_CTL           ; /* SDE = 1 */
+        lda     $5, 0($1)
+        hw_ld/pq $0, VMS_SCR_ALGN_R0($7)
+        hw_ld/pq $1, VMS_SCR_ALGN_R1($7)
+        hw_ld/pq $2, VMS_SCR_ALGN_R2($7)
+        hw_ld/pq $3, VMS_SCR_ALGN_R3($7)
+        ret     $31, ($23), 1
+
+; /* $4 = reg (0..31), $5 = val; $7 = PA(VMS_SCR_OFF), $23 = ret */
+vms_algn_set_reg:
+        hw_st/pq $0, VMS_SCR_ALGN_R0($7)
+        hw_st/pq $1, VMS_SCR_ALGN_R1($7)
+        hw_st/pq $2, VMS_SCR_ALGN_R2($7)
+        hw_st/pq $3, VMS_SCR_ALGN_R3($7)
+        hw_st/pq $5, VMS_SCR_ALGN_VAL($7)
+        hw_mfpr $1, EV6_I_CTL
+        hw_st/pq $1, VMS_SCR_ALGN_ICTL($7)
+        lda     $0, 0($4)
+        lda     $3, 0($7)
+        lda     $2, 1($31)
+        sll     $2, 20, $2
+        bic     $1, $2, $1
+        hw_mtpr $1, EV6_I_CTL           ; /* SDE = 0 */
+        hw_ld/pq $1, VMS_SCR_ALGN_VAL($3)
+        bsr     $2, 1f
+1:      lda     $2, (vms_algn_wr_tbl - 1b)($2)
+        s8addq  $0, $2, $2
+        jmp     $31, ($2)
+vms_algn_wr_done:
+        hw_ld/pq $2, VMS_SCR_ALGN_ICTL($3)
+        hw_mtpr $2, EV6_I_CTL           ; /* SDE = 1 */
+        hw_ld/pq $0, VMS_SCR_ALGN_R0($7)
+        hw_ld/pq $1, VMS_SCR_ALGN_R1($7)
+        hw_ld/pq $2, VMS_SCR_ALGN_R2($7)
+        hw_ld/pq $3, VMS_SCR_ALGN_R3($7)
+        ret     $31, ($23), 1
+
+        .align  3
+vms_algn_rd_tbl:
+        hw_ld/pq $1, VMS_SCR_ALGN_R0($3)
+        br      $31, vms_algn_rd_done
+        hw_ld/pq $1, VMS_SCR_ALGN_R1($3)
+        br      $31, vms_algn_rd_done
+        hw_ld/pq $1, VMS_SCR_ALGN_R2($3)
+        br      $31, vms_algn_rd_done
+        hw_ld/pq $1, VMS_SCR_ALGN_R3($3)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($4)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($5)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($6)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($7)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($8)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($9)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($10)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($11)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($12)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($13)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($14)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($15)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($16)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($17)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($18)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($19)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($20)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($21)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($22)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($23)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($24)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($25)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($26)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($27)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($28)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($29)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($30)
+        br      $31, vms_algn_rd_done
+        lda     $1, 0($31)
+        br      $31, vms_algn_rd_done
+
+        .align  3
+vms_algn_wr_tbl:
+        hw_st/pq $1, VMS_SCR_ALGN_R0($3)
+        br      $31, vms_algn_wr_done
+        hw_st/pq $1, VMS_SCR_ALGN_R1($3)
+        br      $31, vms_algn_wr_done
+        hw_st/pq $1, VMS_SCR_ALGN_R2($3)
+        br      $31, vms_algn_wr_done
+        hw_st/pq $1, VMS_SCR_ALGN_R3($3)
+        br      $31, vms_algn_wr_done
+        lda     $4, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $5, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $6, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $7, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $8, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $9, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $10, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $11, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $12, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $13, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $14, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $15, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $16, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $17, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $18, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $19, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $20, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $21, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $22, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $23, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $24, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $25, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $26, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $27, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $28, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $29, 0($1)
+        br      $31, vms_algn_wr_done
+        lda     $30, 0($1)
+        br      $31, vms_algn_wr_done
+        bis     $31, $31, $31
+        br      $31, vms_algn_wr_done
 
         .org    0x8000
 pal_ev6_vms_end:

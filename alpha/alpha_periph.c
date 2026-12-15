@@ -1173,6 +1173,14 @@ else {
     else ide_cfg[0x57] &= ~0x10u;
     }
 extern DEVICE ide_dev;
+extern uint32 pal_type;
+
+if (pal_type == PAL_NT) {
+    sim_debug (IDE_DBG_IRQ, &ide_dev, "ch%d NT ISA irq %d active=%d\n",
+               c, 14 + c, active);
+    isa_set_irq_ext ((uint32) (14 + c), active);
+    return;
+    }
 
     {
     uint32 pci_irq_bit = pyxis_resolve_pci_irq (ide_cfg[0x3C], 14u);
@@ -1497,14 +1505,17 @@ while (rem > 0 && iter < 4096u) {
             cia_dma_wr (paddr, ch->pio_buf + pos, bchunk);
         }
     else if (ch->dma_to_host) {
+        /* PERF [Portable C: macOS ARM64, Linux ARM64, Linux x86_64]: Widen IDE
+           BMDMA buffer to 64 KB so a full PRD entry transfers in one disk/DMA pass. */
+        static uint8 ide_dma_buf[65536];
         uint32 off2 = 0;
         while (off2 < chunk) {
-            uint8 tmp[4096];
-            uint32 step = ((chunk - off2) < sizeof (tmp)) ? (chunk - off2) : (uint32) sizeof (tmp);
+            uint32 step = ((chunk - off2) < sizeof (ide_dma_buf)) ? (chunk - off2) : (uint32) sizeof (ide_dma_buf);
             uint32 rd = 0;
-            memset (tmp, 0, step);
-            alpha_disk_read_bytes (u, disk_off + pos + off2, tmp, step, &rd);
-            if (!cia_dma_wr (paddr + off2, tmp, step)) {
+            alpha_disk_read_bytes (u, disk_off + pos + off2, ide_dma_buf, step, &rd);
+            if (rd < step)
+                memset (ide_dma_buf + rd, 0, step - rd);
+            if (!cia_dma_wr (paddr + off2, ide_dma_buf, step)) {
                 ch->bm_status |= 0x02u;
                 break;
                 }
@@ -1512,16 +1523,16 @@ while (rem > 0 && iter < 4096u) {
             }
         }
     else {
+        static uint8 ide_dma_wr_buf[65536];
         uint32 off2 = 0;
         while (off2 < chunk) {
-            uint8 tmp[4096];
-            uint32 step = ((chunk - off2) < sizeof (tmp)) ? (chunk - off2) : (uint32) sizeof (tmp);
-            if (!cia_dma_rd (paddr + off2, tmp, step)) {
+            uint32 step = ((chunk - off2) < sizeof (ide_dma_wr_buf)) ? (chunk - off2) : (uint32) sizeof (ide_dma_wr_buf);
+            if (!cia_dma_rd (paddr + off2, ide_dma_wr_buf, step)) {
                 ch->bm_status |= 0x02u;
                 break;
                 }
             if (!(u->flags & UNIT_RO))
-                alpha_disk_write_bytes (u, disk_off + pos + off2, tmp, step, NULL);
+                alpha_disk_write_bytes (u, disk_off + pos + off2, ide_dma_wr_buf, step, NULL);
             off2 += step;
             }
         }
@@ -2734,6 +2745,14 @@ static t_bool vga_lfb_written = FALSE;
 static uint32 vga_asserted_irq = 0u;
 #ifdef USE_SIM_VIDEO
 static uint32 vga_scan_buf[1280u * 1024u];
+/* PERF [Portable C: macOS ARM64, Linux ARM64, Linux x86_64]: Precomputed host
+   RGB LUTs rebuilt only when vga_cmap_dirty is set, eliminating vid_map_rgb()
+   calls from the inner per-pixel scanline loops. */
+static uint32 vga_dac_lut[256];
+static uint32 tga_cmap_lut[256];
+static uint32 tga_cur_lut[4];
+static uint32 vga_text_lut[16];
+static t_bool vga_lut_valid = FALSE;
 #endif
 
 static uint8 vga_cfg[256];
@@ -3154,6 +3173,27 @@ fprintf (st, "HEADLESS %ux%u %s (compiled without USE_SIM_VIDEO, %u VRAM writes)
 return SCPE_OK;
 }
 
+static t_stat vga_show_screen (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+uint32 row, col;
+(void) uptr; (void) val; (void) desc;
+fprintf (st, "\n");
+for (row = 0; row < 25u; row++) {
+    char line[81];
+    uint32 last = 0;
+    for (col = 0; col < 80u; col++) {
+        uint8 ch = vga_fb[0x18000u + (row * 80u + col) * 2u];
+        char c = (ch >= 0x20u && ch <= 0x7Eu)? (char) ch: ' ';
+        line[col] = c;
+        if (c != ' ')
+            last = col + 1u;
+        }
+    line[last] = '\0';
+    fprintf (st, "%02u|%s\n", row, line);
+    }
+return SCPE_OK;
+}
+
 static const char *vga_description (DEVICE *dptr)
 {
 (void) dptr;
@@ -3171,6 +3211,8 @@ static MTAB vga_mod[] = {
     { MTAB_XTD|MTAB_VDV, VGA_MODEL_4D40T,      NULL, "4D40T",      &vga_set_model, NULL, NULL, "Digital PowerStorm 4D40T (1091:0020)" },
     { MTAB_XTD|MTAB_VDV, 0, "DISPLAY", NULL,
       NULL, &vga_show_display, NULL, "Show video window status" },
+    { MTAB_XTD|MTAB_VDV, 0, "SCREEN", NULL,
+      NULL, &vga_show_screen, NULL, "Display 80x25 VGA text screen buffer" },
     { MTAB_XTD|MTAB_VDV, 1, NULL, "WINDOW",
       &vga_set_display, NULL, NULL, "Enable SDL2 display window via sim_video" },
     { MTAB_XTD|MTAB_VDV, 0, NULL, "HEADLESS",
@@ -3240,6 +3282,8 @@ if (alpha_vga_enabled ()) {
             vga_vid_open = TRUE;
             vga_vid_w = w;
             vga_vid_h = h;
+            vga_cmap_dirty = TRUE;
+            vga_lut_valid = FALSE;
             memset (vga_dirty, 1, sizeof (vga_dirty));
             }
         }
@@ -3248,6 +3292,26 @@ if (alpha_vga_enabled ()) {
         t_bool any = FALSE;
         t_bool text_mode = (vga_model_idx != VGA_MODEL_PBXGA) &&
                            ((vga_gr[6] & 1u) == 0u) && !vga_lfb_written;
+        if (vga_cmap_dirty || !vga_lut_valid) {
+            uint32 ci;
+            for (ci = 0; ci < 16u; ci++) {
+                uint32 rgb = vga_text_pal[ci];
+                vga_text_lut[ci] = vid_map_rgb ((uint8) (rgb >> 16), (uint8) (rgb >> 8), (uint8) rgb);
+                }
+            for (ci = 0; ci < 4u; ci++) {
+                uint32 rgb = tga_cur_cmap[ci];
+                tga_cur_lut[ci] = vid_map_rgb ((uint8) (rgb >> 16), (uint8) (rgb >> 8), (uint8) rgb);
+                }
+            for (ci = 0; ci < 256u; ci++) {
+                uint32 rgb = tga_cmap[ci & tga_dac_mask];
+                uint8 r = (uint8) ((vga_dac[ci * 3u + 0u] << 2) & 0xFFu);
+                uint8 g = (uint8) ((vga_dac[ci * 3u + 1u] << 2) & 0xFFu);
+                uint8 b = (uint8) ((vga_dac[ci * 3u + 2u] << 2) & 0xFFu);
+                tga_cmap_lut[ci] = vid_map_rgb ((uint8) (rgb >> 16), (uint8) (rgb >> 8), (uint8) rgb);
+                vga_dac_lut[ci] = vid_map_rgb (r, g, b);
+                }
+            vga_lut_valid = TRUE;
+            }
         if (cur_en != vga_prev_cur_en ||
             (cur_en && (vga_cur_x != vga_prev_cur_x || vga_cur_y != vga_prev_cur_y))) {
             int32 r;
@@ -3276,25 +3340,22 @@ if (alpha_vga_enabled ()) {
                         uint32 cell = row * 80u + x;
                         uint8 ch = vga_fb[0x18000u + cell * 2u];
                         uint8 attr = vga_fb[0x18000u + cell * 2u + 1u];
-                        uint32 fg = vga_text_pal[attr & 0x0Fu];
-                        uint32 bg = vga_text_pal[(attr >> 4) & 0x0Fu];
+                        uint32 fg = vga_text_lut[attr & 0x0Fu];
+                        uint32 bg = vga_text_lut[(attr >> 4) & 0x0Fu];
                         uint8 bits = (ch >= 0x20u && ch <= 0x7Fu)? vga_font_8x16[ch - 0x20u][gly]: 0u;
                         uint32 c;
                         if (cur_vis && cell == cur_pos)
                             bits = 0xFFu;
                         for (c = 0; c < 8u; c++) {
-                            uint32 rgb = (bits & (0x80u >> c))? fg: bg;
-                            dst[x * 8u + c] = vid_map_rgb ((uint8) (rgb >> 16), (uint8) (rgb >> 8), (uint8) rgb);
+                            dst[x * 8u + c] = (bits & (0x80u >> c))? fg: bg;
                             }
                         }
                     }
                 else /* OS QUIRK (NetBSD tga_init / OpenBSD tga_getdevconfig): reads GREV (0x54) and VHCR/VVCR/VVVR at attach; panics ("TGA Revision not recognized") if 0. */
 if (vga_model_idx == VGA_MODEL_PBXGA) {
                     const uint8 *src = &vga_fb[y * w];
-                    for (x = 0; x < w; x++) {
-                        uint32 rgb = tga_cmap[src[x] & tga_dac_mask];
-                        dst[x] = vid_map_rgb ((uint8) (rgb >> 16), (uint8) (rgb >> 8), (uint8) rgb);
-                        }
+                    for (x = 0; x < w; x++)
+                        dst[x] = tga_cmap_lut[src[x]];
                     if (cur_en && (int32) y >= vga_cur_y && (int32) y < vga_cur_y + 64) {
                         uint32 crow = (uint32) ((int32) y - vga_cur_y);
                         uint32 col;
@@ -3304,23 +3365,16 @@ if (vga_model_idx == VGA_MODEL_PBXGA) {
                                 uint8 p0 = (tga_bt485_cur_ram[crow * 8u + (col >> 3)] >> (7u - (col & 7u))) & 1u;
                                 uint8 p1 = (tga_bt485_cur_ram[512u + crow * 8u + (col >> 3)] >> (7u - (col & 7u))) & 1u;
                                 uint8 cidx = (uint8) ((p1 << 1) | p0);
-                                if (cidx != 0u) {
-                                    uint32 crgb = tga_cur_cmap[cidx];
-                                    dst[sx] = vid_map_rgb ((uint8) (crgb >> 16), (uint8) (crgb >> 8), (uint8) crgb);
-                                    }
+                                if (cidx != 0u)
+                                    dst[sx] = tga_cur_lut[cidx];
                                 }
                             }
                         }
                     }
                 else {
                     const uint8 *src = &vga_fb[y * w];
-                    for (x = 0; x < w; x++) {
-                        uint8 pix = src[x];
-                        uint8 r = (uint8) ((vga_dac[pix * 3u + 0] << 2) & 0xFFu);
-                        uint8 g = (uint8) ((vga_dac[pix * 3u + 1] << 2) & 0xFFu);
-                        uint8 b = (uint8) ((vga_dac[pix * 3u + 2] << 2) & 0xFFu);
-                        dst[x] = vid_map_rgb (r, g, b);
-                        }
+                    for (x = 0; x < w; x++)
+                        dst[x] = vga_dac_lut[src[x]];
                     }
                 vga_dirty[y] = FALSE;
                 span++;
@@ -3361,6 +3415,10 @@ vga_cfg[off + 2u] = (uint8) ((val >> 16) & 0xFFu);
 vga_cfg[off + 3u] = (uint8) ((val >> 24) & 0xFFu);
 }
 
+#ifndef ALPHA_CLIPPER
+extern uint32 pal_type;
+#endif
+
 uint32 vga_pci_cfg_rd (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 lnt, t_bool *hit)
 {
 *hit = FALSE;
@@ -3368,7 +3426,8 @@ if (!alpha_vga_enabled () ||
 #ifdef ALPHA_CLIPPER
     bus != 0 || slot != 4 || func != 0)
 #else
-    bus != 1 || slot != 12 || func != 0)
+    ((pal_type == PAL_NT) ? (bus != 0 || slot != 7 || func != 0)
+                          : (bus != 1 || slot != 12 || func != 0)))
 #endif
     return 0xFFFFFFFFu;
 *hit = TRUE;
@@ -3392,7 +3451,8 @@ if (!alpha_vga_enabled () ||
 #ifdef ALPHA_CLIPPER
     bus != 0 || slot != 4 || func != 0)
 #else
-    bus != 1 || slot != 12 || func != 0)
+    ((pal_type == PAL_NT) ? (bus != 0 || slot != 7 || func != 0)
+                          : (bus != 1 || slot != 12 || func != 0)))
 #endif
     return;
 *hit = TRUE;
