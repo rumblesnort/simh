@@ -65,6 +65,7 @@
         .equ    VMS_SCR_VA_RW,      0x188
         .equ    VMS_SCR_VA_NOBACK,  0x190
         .equ    VMS_SCR_VA_PTE,     0x198
+        .equ    VMS_SCR_OLD_SP,     0x1A0
 
         .equ    RTC_REG_C,          0x0C
 
@@ -1140,6 +1141,7 @@ vms_post_scb_common:
         hw_st/pq $4, VMS_SCR_TMP0($7)   ; /* SCB offset */
         hw_st/pq $5, VMS_SCR_TMP1($7)   ; /* target IPL */
         hw_st/pq $6, VMS_SCR_TMP2($7)   ; /* target mode | IP */
+        hw_st/pq $30, VMS_SCR_OLD_SP($7) ; /* save caller SP for non-K stack fault rollback */
         and     $6, 3, $6               ; /* target mode (0..3) */
         hw_mfpr $20, EV6_EXC_ADDR
         lda     $21, -4($31)
@@ -1188,7 +1190,11 @@ vms_post_scb_common:
 
         ; /* Translate aligned $30 to PA in $21 (64B-aligned never crosses 8KB page) */
         lda     $20, 0($30)
-        bsr     $23, vms_pal_va_to_pa_ksp
+        beq     $6, 15f
+        bsr     $23, vms_pal_va_to_pa_nonk_stack
+        br      $31, 16f
+15:     bsr     $23, vms_pal_va_to_pa_ksp
+16:
 
         hw_mfpr $7, EV6_PAL_BASE
         lda     $7, VMS_SCR_OFF($7)
@@ -1286,6 +1292,95 @@ vms_post_scb_same_ipl:
         and     $5, 0x1F, $5
         lda     $6, 0($31)
         br      $31, vms_post_scb_full
+
+; /* Translate non-kernel target stack VA ($20) for target mode ($6 = 1..3) to PA in $21.
+;  * On fault (TNV/ACV/FOW), roll back SP & EV6_CM and post fault in Kernel mode ([AARM3] II-A 6.7). */
+vms_pal_va_to_pa_nonk_stack:
+        srl     $20, 41, $21
+        and     $21, 3, $21
+        cmpeq   $21, 2, $22
+        bne     $22, nonk_stk_acv       ; /* 43-bit KSEG not writable from non-kernel */
+        sll     $20, 21, $22
+        sra     $22, 21, $22
+        cmpeq   $22, $20, $22
+        beq     $22, nonk_stk_acv
+        hw_ld/pq $21, VMS_SCR_PTBR($7)
+        beq     $21, nonk_stk_acv
+        srl     $20, 33, $22
+        sll     $22, 54, $22
+        srl     $22, 54, $22
+        s8addq  $22, $21, $21
+        hw_ld/pq $21, 0($21)
+        blbc    $21, nonk_stk_l12_inv
+        srl     $21, 32, $21
+        sll     $21, 13, $21
+        srl     $20, 23, $22
+        sll     $22, 54, $22
+        srl     $22, 54, $22
+        s8addq  $22, $21, $21
+        hw_ld/pq $21, 0($21)
+        blbc    $21, nonk_stk_l12_inv
+        srl     $21, 32, $21
+        sll     $21, 13, $21
+        srl     $20, 13, $22
+        sll     $22, 54, $22
+        srl     $22, 54, $22
+        s8addq  $22, $21, $21
+        hw_ld/pq $21, 0($21)
+        addq    $6, 12, $22             ; /* Write enable bit = 12 + target_mode */
+        srl     $21, $22, $22
+        blbc    $22, nonk_stk_acv
+        blbc    $21, nonk_stk_tnv
+        and     $21, 4, $22             ; /* PTE<FOW> */
+        bne     $22, nonk_stk_fow
+        srl     $21, 32, $21
+        sll     $21, 13, $21
+        lda     $22, 0x1FFF($31)
+        and     $20, $22, $22
+        bis     $21, $22, $21
+        ret     $31, ($23), 1
+nonk_stk_l12_inv:
+        srl     $21, 8, $22             ; /* PTE<KRE> */
+        blbc    $22, nonk_stk_acv
+nonk_stk_tnv:
+        lda     $4, SCB_TNV($31)
+        br      $31, nonk_stk_fault
+nonk_stk_acv:
+        lda     $4, SCB_ACV($31)
+        br      $31, nonk_stk_fault
+nonk_stk_fow:
+        lda     $4, SCB_FOW($31)
+nonk_stk_fault:
+        hw_ld/pq $30, VMS_SCR_OLD_SP($7)
+        hw_ld/pq $21, VMS_SCR_PS($7)
+        and     $21, 0x18, $21
+        hw_mtpr $21, EV6_CM
+        hw_ld/pq $21, VMS_SCR_TMP0($7)  ; /* Original SCB offset */
+        lda     $22, SCB_CHMK($31)
+        cmpult  $21, $22, $22
+        bne     $22, 1f
+        lda     $22, (SCB_CHMU + 1)($31)
+        cmpult  $21, $22, $22
+        beq     $22, 1f
+        hw_ld/pq $22, VMS_SCR_TMP3($7)  ; /* CHM* PC -> back up by 4 so REI retries */
+        subq    $22, 4, $22
+        hw_mtpr $22, EV6_EXC_ADDR
+        br      $31, 2f
+1:      lda     $22, SCB_KAST($31)
+        cmpult  $21, $22, $22
+        bne     $22, 2f
+        lda     $22, (SCB_UAST + 1)($31)
+        cmpult  $21, $22, $22
+        beq     $22, 2f
+        lda     $22, 1($31)
+        addq    $6, 9, $21
+        sll     $22, $21, $22
+        hw_mfpr $21, EV6_PCTX
+        bis     $21, $22, $21
+        hw_mtpr $21, EV6_PCTX
+2:      lda     $5, 0($20)
+        lda     $6, 1($31)
+        br      $31, vms_post_scb_fault_same_ipl
 
 ; /* OpenVMS REI (0x92) */
 vms_rei_handler:

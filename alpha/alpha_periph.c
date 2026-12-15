@@ -274,6 +274,12 @@ if (lun != 0) {
     return;
     }
 
+/* OS QUIRK (OpenVMS MKDRIVER / BACKUP): SIMH sim_tape sets UNIT_TAPE_PNU on MTSE_EOM
+   for legacy TM11/TS11 drives, which causes a subsequent reverse SPACE(6) (-1) to return
+   MTSE_OK without crossing the trailing EOD filemark (%BACKUP-F-POSITERR / OPINCOMPL).
+   SCSI-2 sequential-access drives do not use PNU semantics; clear it before each CDB. */
+MT_CLR_PNU (u);
+
 switch (cdb[0]) {
     case 0x00:                                          /* TEST UNIT READY */
     case 0x1E:                                          /* PREVENT/ALLOW */
@@ -366,6 +372,11 @@ switch (cdb[0]) {
                 }
             if (m->compression && alen >= (hdr + bd_len + 4u) && (tbuf[hdr + bd_len] & 0x3Fu) == 0x0Fu)
                 tz_compress_en = (tbuf[hdr + bd_len + 2] & 0x80u) != 0;
+            /* OS QUIRK (OpenVMS MKDRIVER): TLZ06/TZ88 compaction control uses Mode Page 0x10
+               byte +14 (Select Data Compression Algorithm) and re-reads Page 0x10 via MODE SENSE
+               to verify the change; ignoring Page 0x10 causes %INIT-F-DRVERR on INITIALIZE. */
+            if (m->compression && alen >= (hdr + bd_len + 16u) && (tbuf[hdr + bd_len] & 0x3Fu) == 0x10u)
+                tz_compress_en = (tbuf[hdr + bd_len + 14] != 0u);
             }
         status_cb (handle, 0, 0, 0x0E00u, 0);
         break;
@@ -558,18 +569,58 @@ switch (cdb[0]) {
         break;
         }
     case 0x11: {                                        /* SPACE(6) */
+        uint8 code = cdb[1] & 7u;
         int32 cnt = (int32) ((((uint32) cdb[2]) << 16) | (((uint32) cdb[3]) << 8) | cdb[4]);
-        uint32 skipped = 0;
+        uint32 req, skipped = 0;
+        t_stat st = MTSE_OK;
         if (cnt & 0x800000) cnt |= ~0xFFFFFF;
-        if ((cdb[1] & 3u) == 0) {
-            if (cnt >= 0) sim_tape_sprecsf (u, (uint32) cnt, &skipped);
-            else sim_tape_sprecsr (u, (uint32) (-cnt), &skipped);
+        req = (cnt >= 0)? (uint32) cnt: (uint32) (-cnt);
+        if (code == 0u) {                               /* Blocks */
+            if (cnt > 0) st = sim_tape_sprecsf (u, req, &skipped);
+            else if (cnt < 0) st = sim_tape_sprecsr (u, req, &skipped);
             }
-        else if ((cdb[1] & 3u) == 1) {
-            if (cnt >= 0) sim_tape_spfilef (u, (uint32) cnt, &skipped);
-            else sim_tape_spfiler (u, (uint32) (-cnt), &skipped);
+        else if (code == 1u) {                          /* Filemarks */
+            if (cnt > 0) st = sim_tape_spfilef (u, req, &skipped);
+            else if (cnt < 0) st = sim_tape_spfiler (u, req, &skipped);
             }
-        status_cb (handle, 0, 0, 0x0E00u, 0);
+        else if (code == 3u) {                          /* End-of-Data (EOD) */
+            sim_tape_spfilef (u, 0x7FFFFFFFu, &skipped);
+            status_cb (handle, 0, 0, 0x0E00u, 0);
+            break;
+            }
+        else {
+            memset (sense_buf, 0, 18);
+            sense_buf[0] = 0x70; sense_buf[2] = 0x05; sense_buf[7] = 10; sense_buf[12] = 0x24;
+            status_cb (handle, 0x02u, 0, 0x0E00u, 0);
+            break;
+            }
+        if (st == MTSE_OK) {
+            status_cb (handle, 0, 0, 0x0E00u, 0);
+            }
+        else {
+            int32 rem = (cnt >= 0)? (int32) (req - skipped): -(int32) (req - skipped);
+            uint32 info = (uint32) rem;
+            memset (sense_buf, 0, 18);
+            sense_buf[0] = 0xF0u;
+            if (st == MTSE_TMK) {
+                sense_buf[2] = 0x80u;                   /* FMK, NO SENSE */
+                sense_buf[13] = 0x01u;                  /* Filemark detected */
+                }
+            else if (st == MTSE_BOT) {
+                sense_buf[2] = 0x40u;                   /* EOM, NO SENSE */
+                sense_buf[13] = 0x04u;                  /* Beginning-of-medium detected */
+                }
+            else {
+                sense_buf[2] = 0x08u;                   /* BLANK CHECK (EOM/EOD) */
+                sense_buf[13] = 0x05u;                  /* End-of-data detected */
+                }
+            sense_buf[3] = (uint8) ((info >> 24) & 0xFFu);
+            sense_buf[4] = (uint8) ((info >> 16) & 0xFFu);
+            sense_buf[5] = (uint8) ((info >> 8) & 0xFFu);
+            sense_buf[6] = (uint8) (info & 0xFFu);
+            sense_buf[7] = 10u;
+            status_cb (handle, 0x02u, 0, 0x0E00u, 0);
+            }
         break;
         }
     case 0x19:                                          /* ERASE */
@@ -1183,7 +1234,11 @@ if (pal_type == PAL_NT) {
     }
 
     {
+#ifdef ALPHA_CLIPPER
+    uint32 pci_irq_bit = pyxis_resolve_pci_irq (ide_cfg[0x3C], 20u);
+#else
     uint32 pci_irq_bit = pyxis_resolve_pci_irq (ide_cfg[0x3C], 14u);
+#endif
     t_bool split_ch1 = (pci_irq_bit + 1u < 32u) &&
                        ((pyxis_int_mask & (1ULL << (pci_irq_bit + 1u))) != 0);
     /* Native PCI mode routes to Pyxis (Linux writes cfg[0x3C]=bit+16, while
@@ -1273,6 +1328,9 @@ ide_cfg[0x50] = 0x00u;
 ide_cfg[0x51] = 0x0Cu;                                  /* CNTRL: enable Primary & Secondary channels */
 ide_cfg[0x57] = 0x00u;
 ide_cfg[0x71] = 0x00u;
+#ifdef ALPHA_CLIPPER
+ide_cfg[0x3C] = 20u;                                    /* Clipper PCI0 Slot 6 -> DRIR bit 20 */
+#endif
 for (c = 0; c < 2; c++) {
     ide_ch[c].devsel = 0xA0u;
     ide_ch[c].bm_status = 0x60u;                        /* Drive 0 & 1 DMA capable */
@@ -1312,7 +1370,10 @@ return st;
 
 static t_stat ide_detach (UNIT *uptr)
 {
-return alpha_disk_detach (uptr);
+t_stat r = alpha_disk_detach (uptr);
+if (r == SCPE_OK)
+    uptr->capac = 0;
+return r;
 }
 
 static DEBTAB ide_debug[] = {
@@ -2916,6 +2977,10 @@ if (vga_model_idx == VGA_MODEL_MACH64)
     vga_cfg[0x14] = 0x01u;                              /* I/O BAR1 indicator */
 vga_cfg[0x2C] = vga_cfg[0x00]; vga_cfg[0x2D] = vga_cfg[0x01];
 vga_cfg[0x2E] = vga_cfg[0x02]; vga_cfg[0x2F] = vga_cfg[0x03];
+#ifdef ALPHA_CLIPPER
+vga_cfg[0x13] = 0x10u;                                  /* Clipper PCI0 Slot 4 BAR0 = 0x10000000 */
+vga_cfg[0x3C] = 12u;                                    /* Clipper DRIR bit 12 */
+#endif
 vga_cfg[0x3D] = 0x01u;                                  /* INTA# */
 }
 
@@ -3058,7 +3123,11 @@ vga_lfb_written = FALSE;
 vga_vram_writes = 0u;
 memset (vga_dirty, 1, sizeof (vga_dirty));
 vga_cmap_dirty = TRUE;
+#ifdef ALPHA_CLIPPER
+pyxis_set_pci_irq (vga_cfg[0x3C], 12u, &vga_asserted_irq, FALSE);
+#else
 pyxis_set_pci_irq (vga_cfg[0x3C], 22u, &vga_asserted_irq, FALSE);
+#endif
 /* Populate S3 Trio64/ViRGE Chip ID CRTC registers 0x2D..0x30 */
 vga_crtc[0x2D] = vga_cfg[0x01];
 vga_crtc[0x2E] = vga_cfg[0x02];
@@ -3394,7 +3463,11 @@ if (vga_model_idx == VGA_MODEL_PBXGA) {
 #endif
     if (vga_model_idx == VGA_MODEL_PBXGA && (vga_mmio_regs[0x7Cu >> 2] & 0x10000u)) {
         vga_mmio_regs[0x7Cu >> 2] |= 1u;
+#ifdef ALPHA_CLIPPER
+        pyxis_set_pci_irq (vga_cfg[0x3C], 12u, &vga_asserted_irq, TRUE);
+#else
         pyxis_set_pci_irq (vga_cfg[0x3C], 22u, &vga_asserted_irq, TRUE);
+#endif
         }
     sim_activate_after (uptr, uptr->wait);
     }
@@ -3679,7 +3752,11 @@ if (vga_model_idx == VGA_MODEL_PBXGA) {
             uint32 en = val & 0xFFFF0000u;
             vga_mmio_regs[0x7Cu >> 2] = en | st;
             if ((st & 1u) == 0u)
+#ifdef ALPHA_CLIPPER
+                pyxis_set_pci_irq (vga_cfg[0x3C], 12u, &vga_asserted_irq, FALSE);
+#else
                 pyxis_set_pci_irq (vga_cfg[0x3C], 22u, &vga_asserted_irq, FALSE);
+#endif
             return;
             }
         if (r == 0x0064u || r == 0x0068u)

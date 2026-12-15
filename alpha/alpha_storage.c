@@ -128,6 +128,11 @@ kz_cfg[0x10] = 0x01u;                                   /* BAR0 I/O indicator */
 kz_cfg[0x14] = 0x00u;                                   /* BAR1 MMIO indicator */
 kz_cfg[0x2C] = 0x11u; kz_cfg[0x2D] = 0x10u;             /* DEC KZPAC subsystem vendor */
 kz_cfg[0x2E] = 0x15u; kz_cfg[0x2F] = 0x00u;             /* KZPAC-CB */
+#ifdef ALPHA_CLIPPER
+kz_cfg[0x11] = 0x88u;                                   /* Clipper PCI0 Slot 5 BAR0 = I/O 0x8800 */
+kz_cfg[0x16] = 0x40u; kz_cfg[0x17] = 0x09u;             /* Clipper PCI0 Slot 5 BAR1 = MEM 0x09400000 */
+kz_cfg[0x3C] = 16u;                                     /* Clipper DRIR bit 16 */
+#endif
 kz_cfg[0x3D] = 0x01u;                                   /* INTA# */
 }
 
@@ -140,7 +145,11 @@ return !(kz_dev.flags & DEV_DIS);
 static void kz_eval_irq (void)
 {
 t_bool active = kz_is_enabled () && ((kz_ienb & 0x01u) != 0) && ((kz_odb & 0x01u) != 0);
+#ifdef ALPHA_CLIPPER
+pyxis_set_pci_irq (kz_cfg[0x3C], 16u, &kz_asserted_irq, active);
+#else
 pyxis_set_pci_irq (kz_cfg[0x3C], 21u, &kz_asserted_irq, active);
+#endif
 }
 
 static uint32 kz_read_bar (uint32 off)
@@ -261,11 +270,13 @@ switch (op) {
     case 0x02u:                                         /* READ (single) */
     case 0x33u:                                         /* READ_OLD */
     case 0x82u:                                         /* READ_SG */
+    case 0xB3u:                                         /* READ_EXT_SG */
     case 0x03u:                                         /* WRITE (single) */
     case 0x34u:                                         /* WRITE_OLD */
-    case 0x83u: {                                       /* WRITE_SG */
-        t_bool is_wr = (op == 0x03u || op == 0x34u || op == 0x83u);
-        uint32 sg_cnt = (op == 0x82u || op == 0x83u)? kz_mbox[12]: 0u;
+    case 0x83u:                                         /* WRITE_SG */
+    case 0xB4u: {                                       /* WRITE_EXT_SG */
+        t_bool is_wr = (op == 0x03u || op == 0x34u || op == 0x83u || op == 0xB4u);
+        uint32 sg_cnt = (op == 0x82u || op == 0x83u || op == 0xB3u || op == 0xB4u)? kz_mbox[12]: 0u;
         uint32 nsec = kz_mbox[2];
         uint32 lba = ((uint32) kz_mbox[4]) | (((uint32) kz_mbox[5]) << 8) |
                      (((uint32) kz_mbox[6]) << 16) | (((uint32) (kz_mbox[3] & 0xC0u)) << 18);
@@ -333,7 +344,9 @@ switch (op) {
         buf[36] = 250u;                                 /* Flash age */
         buf[40] = (kz_model == KZ_MODEL_PU)? 6u: 51u;   /* Firmware minor */
         buf[41] = (kz_model == KZ_MODEL_PU)? 4u: 3u;    /* Firmware major */
-        buf[46] = 64u;                                  /* max_commands */
+        /* OS QUIRK (OpenVMS SYS$DRDRIVER): ENQUIRY (0x05) places max_commands at offset 0x2B (43), whereas ENQUIRY2 (0x53) uses offset 0x2E (46). */
+        buf[43] = 64u;                                  /* max_commands (0x05) */
+        buf[46] = 64u;                                  /* max_commands (0x53) */
         cia_dma_wr (dma_pa, buf, (op == 0x53u)? 132u: 100u);
         stat = 0x0000u;
         break;
@@ -372,6 +385,28 @@ switch (op) {
         cia_dma_wr (dma_pa, buf, 12u);
         stat = 0x0000u;
         break;
+    case 0x38u: {                                       /* READ_CONFIG (v2/v3 8-drive table, OpenVMS SYS$DRDRIVER) */
+        static uint8 cfgbuf[4096];
+        uint32 i, nld = 0;
+        memset (cfgbuf, 0, 3364u);
+        for (i = 0; i < KZ_MAX_LDEVS; i++) {
+            uint32 off = 4u + i * 0x1A4u;
+            if (kz_ldev_sectors (i) > 0) {
+                nld = i + 1u;
+                cfgbuf[off + 0u] = 0x03u;               /* ONLINE */
+                cfgbuf[off + 1u] = 0x00u;               /* RAID-0 */
+                cfgbuf[off + 2u] = 0x01u;               /* nr_arms = 1 */
+                cfgbuf[off + 4u] = 0x01u;               /* Arm 0: nr_disks = 1 */
+                }
+            else {
+                cfgbuf[off + 0u] = 0xFFu;               /* OFFLINE */
+                }
+            }
+        cfgbuf[0] = (uint8) nld;
+        cia_dma_wr (dma_pa, cfgbuf, 3364u);
+        stat = 0x0000u;
+        break;
+        }
     case 0x3Cu:                                         /* CONFIG2 */
     case 0x3Du:                                         /* READ_CONFIG2 */
         buf[0] = 0x01u;
@@ -393,15 +428,31 @@ kz_eval_irq ();
 
 static t_stat kz_attach (UNIT *uptr, CONST char *cptr)
 {
-t_stat r = sim_disk_attach (uptr, cptr, KZ_SECTOR_SIZE, 1u, FALSE, 0, NULL, 0, 0);
+t_stat r;
+t_bool set_cap = (uptr->capac == 0);
+if (set_cap) {
+    FILE *f = sim_fopen (cptr, "rb");
+    if (f != NULL) {
+        uptr->capac = (t_addr) (sim_fsize_ex (f) / KZ_SECTOR_SIZE);
+        fclose (f);
+        }
+    if (uptr->capac == 0)
+        uptr->capac = 64u * 1024u;
+    }
+r = sim_disk_attach (uptr, cptr, KZ_SECTOR_SIZE, 1u, FALSE, 0, NULL, 0, 0);
 if (r == SCPE_OK)
     uptr->flags &= ~UNIT_DIS;
+else if (set_cap)
+    uptr->capac = 0;
 return r;
 }
 
 static t_stat kz_detach (UNIT *uptr)
 {
-return sim_disk_detach (uptr);
+t_stat r = sim_disk_detach (uptr);
+if (r == SCPE_OK)
+    uptr->capac = 0;
+return r;
 }
 
 static t_stat kz_reset (DEVICE *dptr)
@@ -413,7 +464,11 @@ kz_idb = 0;
 kz_odb = 0;
 kz_ienb = 0;
 kz_cmd_count = 0;
+#ifdef ALPHA_CLIPPER
+pyxis_set_pci_irq (kz_cfg[0x3C], 16u, &kz_asserted_irq, FALSE);
+#else
 pyxis_set_pci_irq (kz_cfg[0x3C], 21u, &kz_asserted_irq, FALSE);
+#endif
 return SCPE_OK;
 }
 
@@ -656,15 +711,31 @@ return !(hsz_dev.flags & DEV_DIS);
 
 static t_stat hsz_attach (UNIT *uptr, CONST char *cptr)
 {
-t_stat r = sim_disk_attach (uptr, cptr, HSZ_SECTOR_SIZE, 1u, FALSE, 0, NULL, 0, 0);
+t_stat r;
+t_bool set_cap = (uptr->capac == 0);
+if (set_cap) {
+    FILE *f = sim_fopen (cptr, "rb");
+    if (f != NULL) {
+        uptr->capac = (t_addr) (sim_fsize_ex (f) / HSZ_SECTOR_SIZE);
+        fclose (f);
+        }
+    if (uptr->capac == 0)
+        uptr->capac = 64u * 1024u;
+    }
+r = sim_disk_attach (uptr, cptr, HSZ_SECTOR_SIZE, 1u, FALSE, 0, NULL, 0, 0);
 if (r == SCPE_OK)
     uptr->flags &= ~UNIT_DIS;
+else if (set_cap)
+    uptr->capac = 0;
 return r;
 }
 
 static t_stat hsz_detach (UNIT *uptr)
 {
-return sim_disk_detach (uptr);
+t_stat r = sim_disk_detach (uptr);
+if (r == SCPE_OK)
+    uptr->capac = 0;
+return r;
 }
 
 static t_stat hsz_reset (DEVICE *dptr)
@@ -2399,6 +2470,16 @@ if (!is_gzip) {
                 create_vhd = TRUE;
             if (create_vhd && uptr->capac == 0)
                 uptr->capac = (t_addr) (2048ULL * 1024ULL * 1024ULL);
+            }
+        }
+    if (uptr->capac == 0 && !create_vhd) {
+        FILE *f = sim_fopen (path, "rb");
+        if (f != NULL) {
+            t_offset sz = sim_fsize_ex (f);
+            DEVICE *dptr = find_dev_from_unit (uptr);
+            fclose (f);
+            if (sz > 0)
+                uptr->capac = (t_addr) ((dptr != NULL && (dptr->flags & DEV_SECTORS)) ? (sz / sector_size) : sz);
             }
         }
     r = sim_disk_attach_ex2 (uptr, path, sector_size, 1u, FALSE, 0, NULL, 0, 0, NULL, 0);

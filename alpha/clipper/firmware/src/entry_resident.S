@@ -140,6 +140,10 @@ _resident_entry:
         ; /* OS QUIRK (Digital UNIX / Tru64): rpb_config_off is read as PA */
         lda     $1, 0x0A00($10)
         hw_st/pq $1, HWRPB_CONFIG_OFF($10)
+        ; /* OS QUIRK (OpenVMS ES40 SYS$CPU_ROUTINES_2208.EXE): ES40 reads EXE$GL_GCT
+        ;  * (from HWRPB_FRU_OFF) and walks the GCT root node; NULL causes BUGCHK 0x1CC. */
+        lda     $1, 0x0E00($31)
+        hw_st/pq $1, HWRPB_FRU_OFF($10)
         lda     $1, 0x0900($31)
         hw_st/pq $1, HWRPB_DSRDB_OFF($10)
 
@@ -370,6 +374,17 @@ _resident_entry:
         hw_st/pl $1, 0x0A8($4)
         LI      $1, 0x00005950504F4C46  ; /* "FLOPPY" */
         hw_st/pq $1, 0x0B8($4)
+
+        ; /* Minimal clean-room GCT/FRU table at HWRPB + 0x0E00 (PA 0x80E00..0x80E7F) */
+        lda     $11, 0xE00($10)
+        LI      $1, 0x0000000000800000  ; /* GCT header: type=0, subtype=0, size=0x0080 */
+        hw_st/pq $1, 0x00($11)
+        LI      $1, 0x59584C4700000000  ; /* checksum=0, magic='GLXY' */
+        hw_st/pq $1, 0x38($11)
+        LI      $1, 0x0000000000400001  ; /* GCT_TYPE_ROOT(1), subtype=0, size=0x0040 */
+        hw_st/pq $1, 0x40($11)
+        LI      $1, 0x59584C4700000000  ; /* checksum=0, magic='GLXY' */
+        hw_st/pq $1, 0x78($11)
 
         ; /* Compute 64-bit HWRPB checksum of first 36 quadwords (0x000..0x118) -> HWRPB_CHKSUM (0x120) */
         lda     $1, 0($10)

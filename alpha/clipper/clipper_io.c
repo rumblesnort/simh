@@ -20,6 +20,7 @@ extern t_uint64 R[32];
 extern t_uint64 PC;
 extern uint32 pal_mode;
 extern UNIT cpu_unit;
+extern t_uint64 ev6_palbase;
 
 /* Shared peripheral hooks */
 extern uint32 tu_pci_cfg_rd (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 lnt, t_bool *hit);
@@ -58,7 +59,7 @@ extern void sb_io_wr (uint32 port, uint32 val, uint32 lnt, t_bool *hit);
 extern uint32 kbd_io_rd (uint32 port, uint32 lnt, t_bool *hit);
 extern void kbd_io_wr (uint32 port, uint32 val, uint32 lnt, t_bool *hit);
 
-typedef void (*isp_dma_fn)(const uint8 *iocb, uint8 *buf, uint32 len, t_bool to_host, uint32 offset);
+typedef uint32 (*isp_dma_fn)(const uint8 *iocb, uint8 *buf, uint32 len, t_bool to_host);
 typedef void (*isp_status_fn)(uint32 handle, uint16 scsi_st, uint16 comp_st, uint16 state, uint32 resid);
 extern void tz_exec_scsi (const uint8 *iocb, uint32 handle, uint8 lun, const uint8 *cdb,
                           isp_dma_fn dma_fn, isp_status_fn st_fn, uint8 *sense_buf);
@@ -162,6 +163,9 @@ t_uint64 pyxis_int_mask = 0;
    SRM/BSD/Digital UNIX/Tru64 write DRIR_bit (< 16). */
 uint32 pyxis_resolve_pci_irq (uint8 cfg3c, uint32 default_bit)
 {
+if (cfg3c < 48u && (cchip_dim[0] & (1ULL << cfg3c)) != 0) return (uint32) cfg3c;
+if (cfg3c >= 16u && cfg3c < 64u && (cchip_dim[0] & (1ULL << (cfg3c - 16u))) != 0)
+    return (uint32) cfg3c - 16u;
 if (cfg3c >= 16u && cfg3c < 64u) return (uint32) cfg3c - 16u;
 if (cfg3c > 0 && cfg3c < 16u) return (uint32) cfg3c;
 return default_bit;
@@ -390,7 +394,8 @@ rtc_ram[0x04] = rtc_to_fmt (tm->tm_hour);
 rtc_ram[0x06] = rtc_to_fmt (tm->tm_wday + 1);
 rtc_ram[0x07] = rtc_to_fmt (tm->tm_mday);
 rtc_ram[0x08] = rtc_to_fmt (tm->tm_mon + 1);
-rtc_ram[0x09] = rtc_to_fmt ((tm->tm_year >= 52) ? (tm->tm_year - 52) : (tm->tm_year % 100));
+rtc_ram[0x09] = rtc_to_fmt ((ev6_palbase == 0x28000ULL) ? (tm->tm_year % 100) :
+                            ((tm->tm_year >= 52) ? (tm->tm_year - 52) : (tm->tm_year % 100)));
 rtc_ram[0x32] = rtc_to_fmt ((tm->tm_year + 1900) / 100);
 }
 
@@ -671,10 +676,14 @@ static UNIT dka_units[8] = {
     { UDATA (NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_DISABLE, 0xFFFFFFFFu) },
     { UDATA (NULL, UNIT_ATTABLE | UNIT_ROABLE | UNIT_DISABLE, 0xFFFFFFFFu) }
     };
+static uint32 dka_blk_sz[8] = { 0 };
 
 static t_stat dka_attach (UNIT *uptr, CONST char *cptr)
 {
 t_stat r;
+int uidx = (int) (uptr - dka_units);
+if (uidx >= 0 && uidx < 8)
+    dka_blk_sz[uidx] = 0;
 if (uptr->u3 != 0)
     uptr->flags |= UNIT_RO;
 r = alpha_disk_attach (uptr, cptr, 512u);
@@ -682,10 +691,17 @@ if (r == SCPE_OK && uptr->capac == 0 && uptr->fileref)
     uptr->capac = (t_addr) (sim_fsize_ex (uptr->fileref) / 512u);
 return r;
 }
-static t_stat dka_detach (UNIT *uptr) { return alpha_disk_detach (uptr); }
+static t_stat dka_detach (UNIT *uptr)
+{
+int uidx = (int) (uptr - dka_units);
+if (uidx >= 0 && uidx < 8)
+    dka_blk_sz[uidx] = 0;
+return alpha_disk_detach (uptr);
+}
 static t_stat dka_reset (DEVICE *dptr)
 {
 (void) dptr;
+memset (dka_blk_sz, 0, sizeof (dka_blk_sz));
 memset (isp_cfg, 0, sizeof (isp_cfg));
 isp_cfg[0x00] = 0x77u; isp_cfg[0x01] = 0x10u;           /* QLogic 1077:1020 */
 isp_cfg[0x02] = 0x20u; isp_cfg[0x03] = 0x10u;
@@ -793,10 +809,10 @@ isp_isr |= 0x800Cu;
 isp_eval_irq ();
 }
 
-static void isp_dma_xfer (const uint8 *iocb, uint8 *buf, uint32 len, t_bool to_host, uint32 offset)
+static uint32 isp_dma_xfer (const uint8 *iocb, uint8 *buf, uint32 len, t_bool to_host)
 {
 uint32 seg_cnt = ((uint32) iocb[18]) | (((uint32) iocb[19]) << 8);
-uint32 pos = 0, rem = len, skip = offset, seg_done = 0;
+uint32 pos = 0, rem = len, seg_done = 0;
 t_bool is_a64 = (iocb[0] == 0x09u);
 uint32 dsd_off = is_a64 ? 40u : 32u;
 uint32 dsd_sz = is_a64 ? 12u : 8u;
@@ -811,13 +827,11 @@ while (seg_done < seg_cnt && rem > 0u) {
         uint32 s_len = ((uint32) cur[dsd_off + lo_off]) | (((uint32) cur[dsd_off + lo_off + 1u]) << 8) |
                        (((uint32) cur[dsd_off + lo_off + 2u]) << 16) | (((uint32) cur[dsd_off + lo_off + 3u]) << 24);
         if (s_len == 0u) continue;
-        if (skip >= s_len) { skip -= s_len; continue; }
         {
-            uint32 chunk = s_len - skip;
-            if (chunk > rem) chunk = rem;
-            if (to_host) cia_dma_wr (s_addr + skip, buf + pos, chunk);
-            else cia_dma_rd (s_addr + skip, buf + pos, chunk);
-            pos += chunk; rem -= chunk; skip = 0;
+            uint32 chunk = (s_len > rem) ? rem : s_len;
+            if (to_host) cia_dma_wr (s_addr, buf + pos, chunk);
+            else cia_dma_rd (s_addr, buf + pos, chunk);
+            pos += chunk; rem -= chunk;
         }
         }
     if (seg_done < seg_cnt && rem > 0u && isp_req_out != isp_req_in && isp_req_len > 0u) {
@@ -830,6 +844,7 @@ while (seg_done < seg_cnt && rem > 0u) {
         }
     else break;
     }
+return pos;
 }
 
 static void isp_write_status_iocb (uint32 handle, uint16 scsi_st, uint16 comp_st, uint16 state, uint32 resid)
@@ -839,7 +854,7 @@ isp_push_rsp (handle, scsi_st, comp_st, state, resid);
 
 static void isp_exec_iocb (uint32 pci_addr)
 {
-uint8 iocb[64], sense[32];
+uint8 iocb[64];
 uint32 handle, tid, lun;
 const uint8 *cdb;
 UNIT *u;
@@ -859,11 +874,8 @@ handle = ((uint32) iocb[4]) | (((uint32) iocb[5]) << 8) |
 lun = iocb[8];
 tid = iocb[9];
 cdb = &iocb[20];
-memset (sense, 0, sizeof (sense));
-sense[0] = 0x70u; sense[7] = 10u;
-
-if (tid == 6u) { tz_exec_scsi (iocb, handle, (uint8) lun, cdb, isp_dma_xfer, isp_write_status_iocb, sense); return; }
-if (tid == 5u && hsz_is_enabled ()) { hsz_exec_scsi (iocb, handle, (uint8) lun, cdb, isp_dma_xfer, isp_write_status_iocb, sense); return; }
+if (tid == 6u) { tz_exec_scsi (iocb, handle, (uint8) lun, cdb, isp_dma_xfer, isp_write_status_iocb, isp_sense); return; }
+if (tid == 5u && hsz_is_enabled ()) { hsz_exec_scsi (iocb, handle, (uint8) lun, cdb, isp_dma_xfer, isp_write_status_iocb, isp_sense); return; }
 
 u = (tid < 8u) ? &dka_units[tid] : NULL;
 if (!u || (u->flags & UNIT_DIS) || !(u->flags & UNIT_ATT) || !u->fileref) {
@@ -876,7 +888,7 @@ if (lun != 0u) {
         uint32 alen = (cdb[4] < 36u) ? cdb[4] : 36u;
         memset (inq, 0, sizeof (inq));
         inq[0] = 0x7Fu;
-        if (alen > 0u) isp_dma_xfer (iocb, inq, alen, TRUE, 0);
+        if (alen > 0u) isp_dma_xfer (iocb, inq, alen, TRUE);
         isp_write_status_iocb (handle, 0, 0, 0x0E00u, 0);
         }
     else {
@@ -887,7 +899,7 @@ if (lun != 0u) {
     return;
     }
 is_cd = (u->u3 != 0) || (tid == 4u) || (tid == 3u);
-sec_sz = is_cd ? 2048u : 512u;
+sec_sz = (is_cd && dka_blk_sz[tid] != 0u) ? dka_blk_sz[tid] : (is_cd ? 2048u : 512u);
 total_secs = (uint32) (alpha_disk_size (u) / sec_sz);
 
 switch (cdb[0]) {
@@ -901,7 +913,8 @@ switch (cdb[0]) {
     case 0x03u: {                                       /* REQUEST SENSE */
         uint32 alen = cdb[4] ? cdb[4] : 18u;
         if (alen > 32u) alen = 32u;
-        isp_dma_xfer (iocb, sense, alen, TRUE, 0);
+        if (isp_sense[0] == 0u) { isp_sense[0] = 0x70u; isp_sense[7] = 10u; }
+        isp_dma_xfer (iocb, isp_sense, alen, TRUE);
         isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
         break;
         }
@@ -914,14 +927,14 @@ switch (cdb[0]) {
                 vpd[0] = is_cd ? 0x05u : 0x00u; vpd[1] = 0x00u; vpd[3] = 3u;
                 vpd[4] = 0x00u; vpd[5] = 0x80u; vpd[6] = 0x83u;
                 if (alen > 7u) alen = 7u;
-                if (alen > 0u) isp_dma_xfer (iocb, vpd, alen, TRUE, 0);
+                if (alen > 0u) isp_dma_xfer (iocb, vpd, alen, TRUE);
                 isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
                 }
             else if (pg == 0x80u) {
                 vpd[0] = is_cd ? 0x05u : 0x00u; vpd[1] = 0x80u; vpd[3] = 8u;
                 memcpy (vpd + 4, "CLIPPER0", 8);
                 if (alen > 12u) alen = 12u;
-                if (alen > 0u) isp_dma_xfer (iocb, vpd, alen, TRUE, 0);
+                if (alen > 0u) isp_dma_xfer (iocb, vpd, alen, TRUE);
                 isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
                 }
             else if (pg == 0x83u) {
@@ -929,7 +942,7 @@ switch (cdb[0]) {
                 vpd[4] = 0x02u; vpd[5] = 0x01u; vpd[7] = 8u;
                 memcpy (vpd + 8, "CLIPPER0", 8);
                 if (alen > 16u) alen = 16u;
-                if (alen > 0u) isp_dma_xfer (iocb, vpd, alen, TRUE, 0);
+                if (alen > 0u) isp_dma_xfer (iocb, vpd, alen, TRUE);
                 isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
                 }
             else {
@@ -949,7 +962,7 @@ switch (cdb[0]) {
         memcpy (inq + 16, is_cd ? "RRD46           " : "RZ28            ", 16);
         memcpy (inq + 32, "1.0 ", 4);
         if (alen > 36u) alen = 36u;
-        if (alen > 0u) isp_dma_xfer (iocb, inq, alen, TRUE, 0);
+        if (alen > 0u) isp_dma_xfer (iocb, inq, alen, TRUE);
         isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
         break;
         }
@@ -960,7 +973,7 @@ switch (cdb[0]) {
         cap[2] = (uint8) (last >> 8);  cap[3] = (uint8) last;
         cap[4] = (uint8) (sec_sz >> 24); cap[5] = (uint8) (sec_sz >> 16);
         cap[6] = (uint8) (sec_sz >> 8);  cap[7] = (uint8) sec_sz;
-        isp_dma_xfer (iocb, cap, 8u, TRUE, 0);
+        isp_dma_xfer (iocb, cap, 8u, TRUE);
         isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
         break;
         }
@@ -980,7 +993,7 @@ switch (cdb[0]) {
             alpha_disk_read_bytes (u, (t_offset) (((t_uint64) lba) * sec_sz), buf, bytes, &rd);
             if (rd < bytes)
                 memset (buf + rd, 0, bytes - rd);
-            isp_dma_xfer (iocb, buf, bytes, TRUE, 0);
+            isp_dma_xfer (iocb, buf, bytes, TRUE);
             free (heap_buf);
             }
         isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
@@ -1005,7 +1018,7 @@ switch (cdb[0]) {
         buf = (bytes == 0u) ? NULL : ((heap_buf != NULL) ? heap_buf : ((bytes <= sizeof (isp_wr_buf)) ? isp_wr_buf : NULL));
         if (buf) {
             uint32 wr = 0;
-            isp_dma_xfer (iocb, buf, bytes, FALSE, 0);
+            isp_dma_xfer (iocb, buf, bytes, FALSE);
             alpha_disk_write_bytes (u, (t_offset) (((t_uint64) lba) * sec_sz), buf, bytes, &wr);
             free (heap_buf);
             }
@@ -1100,23 +1113,89 @@ switch (cdb[0]) {
             ms[0] = (uint8) (pos - 1u);
             }
         xfer = (alen < pos) ? alen : pos;
-        if (xfer > 0u) isp_dma_xfer (iocb, ms, xfer, TRUE, 0);
+        if (xfer > 0u) isp_dma_xfer (iocb, ms, xfer, TRUE);
+        isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
+        break;
+        }
+    case 0x15u: {                                       /* MODE SELECT(6) */
+        uint32 alen = (cdb[4] < 64u) ? cdb[4] : 64u;
+        uint8 msel[64];
+        if (alen > 0u) {
+            memset (msel, 0, sizeof (msel));
+            isp_dma_xfer (iocb, msel, alen, FALSE);
+            if (is_cd && alen >= 12u && msel[3] >= 8u) {
+                uint32 nsz = (((uint32) msel[9]) << 16) | (((uint32) msel[10]) << 8) | msel[11];
+                if (nsz == 512u || nsz == 2048u)
+                    dka_blk_sz[tid] = nsz;
+                }
+            }
+        isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
+        break;
+        }
+    case 0x55u: {                                       /* MODE SELECT(10) */
+        uint32 alen = (((uint32) cdb[7]) << 8) | cdb[8];
+        uint8 msel[256];
+        if (alen > 256u) alen = 256u;
+        if (alen > 0u)
+            isp_dma_xfer (iocb, msel, alen, FALSE);
         isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
         break;
         }
     case 0x43u: {                                       /* READ TOC */
         uint8 toc[12];
         uint32 alen = (((uint32) cdb[7]) << 8) | cdb[8];
+        if (!is_cd) {
+            memset (isp_sense, 0, sizeof (isp_sense));
+            isp_sense[0] = 0x70u; isp_sense[2] = 0x05u; isp_sense[7] = 10u; isp_sense[12] = 0x20u;
+            isp_write_status_iocb (handle, 0x02u, 0, 0x0E00u, 0);
+            break;
+            }
         memset (toc, 0, sizeof (toc));
         toc[1] = 10u; toc[2] = 1u; toc[3] = 1u;
         toc[5] = 0x14u; toc[6] = 1u;
         if (alen > sizeof (toc)) alen = sizeof (toc);
-        if (alen > 0u) isp_dma_xfer (iocb, toc, alen, TRUE, 0);
+        if (alen > 0u) isp_dma_xfer (iocb, toc, alen, TRUE);
+        isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
+        break;
+        }
+    case 0x46u: {                                       /* GET CONFIGURATION */
+        uint8 cfg[16];
+        uint32 alen = (((uint32) cdb[7]) << 8) | cdb[8];
+        if (!is_cd) {
+            memset (isp_sense, 0, sizeof (isp_sense));
+            isp_sense[0] = 0x70u; isp_sense[2] = 0x05u; isp_sense[7] = 10u; isp_sense[12] = 0x20u;
+            isp_write_status_iocb (handle, 0x02u, 0, 0x0E00u, 0);
+            break;
+            }
+        if (alen > 16u) alen = 16u;
+        memset (cfg, 0, sizeof (cfg));
+        cfg[3] = 12u; cfg[7] = (tid == 3u) ? 0x10u : 0x08u;
+        if (alen > 0u) isp_dma_xfer (iocb, cfg, alen, TRUE);
+        isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
+        break;
+        }
+    case 0xADu: {                                       /* READ DVD STRUCTURE */
+        uint8 dvd[20];
+        uint32 alen = (((uint32) cdb[8]) << 8) | cdb[9];
+        if (!is_cd) {
+            memset (isp_sense, 0, sizeof (isp_sense));
+            isp_sense[0] = 0x70u; isp_sense[2] = 0x05u; isp_sense[7] = 10u; isp_sense[12] = 0x20u;
+            isp_write_status_iocb (handle, 0x02u, 0, 0x0E00u, 0);
+            break;
+            }
+        if (alen > 20u) alen = 20u;
+        memset (dvd, 0, sizeof (dvd));
+        dvd[1] = 18u; dvd[4] = 0x01u;
+        if (alen > 0u) isp_dma_xfer (iocb, dvd, alen, TRUE);
         isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
         break;
         }
     default:
-        isp_write_status_iocb (handle, 0, 0, 0x0F00u, 0);
+        /* OS QUIRK (OpenVMS DKDRIVER): retries 0x51 (READ DISC INFORMATION) infinitely
+           if default: returns GOOD status without data; return Illegal Request instead. */
+        memset (isp_sense, 0, sizeof (isp_sense));
+        isp_sense[0] = 0x70u; isp_sense[2] = 0x05u; isp_sense[7] = 10u; isp_sense[12] = 0x20u;
+        isp_write_status_iocb (handle, 0x02u, 0, 0x0E00u, 0);
         break;
     }
 }
@@ -1259,6 +1338,7 @@ if (r == 0x04u) isp_cfg0 = v;
 else if (r == 0x06u) isp_cfg1 = v;
 else if (r == 0x08u) {
     if (v & 0x0001u) {
+        memset (dka_blk_sz, 0, sizeof (dka_blk_sz));
         isp_icr = 0; isp_isr = 0; isp_sema = 0;
         isp_hccr = 0x0020u;
         isp_req_len = isp_rsp_len = 0;
@@ -1658,7 +1738,9 @@ else if (ccb_op == 0x22u) {                             /* CCB_GET_ENV */
     uint32 env_id = (uint32) (R[17] & M32);
     t_uint64 va = R[18];
     uint32 maxlen = (uint32) (R[19] & M32), k;
-    const char *val_str = (env_id == 0x0Fu) ? (alpha_vga_enabled () ? "1" : "0") : "";
+    /* OS QUIRK (Clipper OpenVMS): HWRPB has HWRPB_N_CTB=1 (serial COM1 CTB[0]);
+       returning "1" causes OpenVMS console init to index CTB[1] and HALT. */
+    const char *val_str = (env_id == 0x0Fu) ? "0" : "";
     uint32 clen = (uint32) strlen (val_str);
     if (clen > maxlen) clen = maxlen;
     for (k = 0; k < clen; k++) WritePB (srm_va_to_pa (va + k), (uint8) val_str[k]);
@@ -1712,7 +1794,6 @@ return TRUE;
 }
 
 extern t_uint64 trans_c (t_uint64 va);
-extern t_uint64 ev6_palbase;
 
 static t_uint64 ccb_va_to_pa (t_uint64 va)
 {
@@ -1785,6 +1866,7 @@ else if (ccb_op == 0x22u) {                             /* CCB_GET_ENV */
     uint32 boot_tid = (uint32) (ReadPB (0x700F8ULL) & 7u);
     char booted_dev[64];
     char srm_dev[16];
+    char boot_flags[32];
     const char *val_str = NULL;
     if (env_id == 0x01u) val_str = "B";
     else if (env_id == 0x02u || env_id == 0x03u) {
@@ -1795,9 +1877,35 @@ else if (ccb_op == 0x22u) {                             /* CCB_GET_ENV */
         snprintf (booted_dev, sizeof (booted_dev), "SCSI 0 2 0 %u %u 0 0", boot_tid, boot_tid * 100u);
         val_str = booted_dev;
         }
-    else if (env_id >= 0x05u && env_id <= 0x08u) val_str = "";
+    else if (env_id == 0x05u || env_id == 0x06u) val_str = "";
+    else if (env_id == 0x07u || env_id == 0x08u) {
+        char cmdline[64];
+        uint32 i;
+        boot_flags[0] = '\0';
+        for (i = 0; i < 63u; i++) {
+            cmdline[i] = (char) ReadPB (0x70000ULL + i);
+            if (cmdline[i] == '\0') break;
+            }
+        cmdline[i] = '\0';
+        for (i = 0; cmdline[i] != '\0'; i++) {
+            if (cmdline[i] == '-' && (cmdline[i + 1u] == 'f' || cmdline[i + 1u] == 'F') &&
+                (cmdline[i + 2u] == 'l' || cmdline[i + 2u] == 'L') &&
+                (cmdline[i + 3u] == ' ' || cmdline[i + 3u] == '\t')) {
+                uint32 j = i + 3u, fk = 0;
+                while (cmdline[j] == ' ' || cmdline[j] == '\t') j++;
+                while (cmdline[j] != '\0' && cmdline[j] != ' ' && cmdline[j] != '\t' &&
+                       fk + 1u < sizeof (boot_flags))
+                    boot_flags[fk++] = cmdline[j++];
+                boot_flags[fk] = '\0';
+                break;
+                }
+            }
+        val_str = boot_flags;
+        }
     else if (env_id == 0x09u) val_str = "ON";
-    else if (env_id == 0x0Fu) val_str = alpha_vga_enabled () ? "1" : "0";
+    /* OS QUIRK (Clipper OpenVMS): HWRPB has HWRPB_N_CTB=1 (serial COM1 CTB[0]);
+       returning "1" causes OpenVMS console init to index CTB[1] and HALT. */
+    else if (env_id == 0x0Fu) val_str = "0";
     else if (env_id == 0x12u) val_str = "serial";
     if (val_str == NULL) {
         R[0] = 0x8000000000000000ULL;
@@ -1856,29 +1964,6 @@ else if (ccb_op == 0x13u) {                             /* CCB_READ */
             }
         else R[0] = 0x8000000000000000ULL;
         free (tmp);
-        }
-    else R[0] = 0x8000000000000000ULL;
-    }
-else if (ccb_op == 0x14u) {                             /* CCB_WRITE */
-    uint32 bytes = (uint32) (R[18] & M32);
-    t_uint64 buf_va = R[19];
-    uint32 lbn = (uint32) (R[20] & M32);
-    uint32 boot_tid = (uint32) (ReadPB (0x700F8ULL) & 7u);
-    uint32 tid = (R[17] >= 1u && R[17] <= 8u) ? (uint32) (R[17] - 1u) : boot_tid;
-    UNIT *u = &dka_units[tid];
-    if ((u->flags & UNIT_ATT) && !(u->flags & UNIT_RO)) {
-        uint8 *tmp = (uint8 *) malloc (bytes);
-        uint32 wr = 0;
-        if (tmp) {
-            uint32 k;
-            for (k = 0; k < bytes; k++) tmp[k] = ReadPB (ccb_va_to_pa (buf_va + k));
-            if (alpha_disk_write_bytes (u, (t_offset) lbn * 512u, tmp, bytes, &wr) == SCPE_OK)
-                R[0] = bytes;
-            else
-                R[0] = 0x8000000000000000ULL;
-            free (tmp);
-            }
-        else R[0] = 0x8000000000000000ULL;
         }
     else R[0] = 0x8000000000000000ULL;
     }

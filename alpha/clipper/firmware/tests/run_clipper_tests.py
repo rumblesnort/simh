@@ -75,8 +75,10 @@ def main() -> int:
                 f"ex -p 80050\n"
                 f"ex -p 80058\n"
                 f"ex -p 80070\n"
+                f"ex -p 800D8\n"
                 f"ex -p 80230\n"
                 f"ex -p 80900\n"
+                f"ex -p 80E38\n"
                 f"quit\n"
             )
             mproc = subprocess.run([SIM], input=mcmd, text=True, capture_output=True, timeout=15)
@@ -84,7 +86,7 @@ def main() -> int:
             if desc_key not in mout or banner_key not in mout:
                 print(f"FAIL: model/banner mismatch for {mod}:\n{mout}", file=sys.stderr)
                 return 1
-            for expected in (csc_hex, f"{stype:016X}", f"{svar:016X}", f"{cyc:016X}", f"{ctype:016X}", f"{smm:016X}"):
+            for expected in (csc_hex, f"{stype:016X}", f"{svar:016X}", f"{cyc:016X}", f"{ctype:016X}", f"{smm:016X}", "0000000000000E00", "59584C4700000000"):
                 if expected not in mout:
                     print(f"FAIL: HWRPB/CSC mismatch ({expected}) for {mod}:\n{mout}", file=sys.stderr)
                     return 1

@@ -155,12 +155,11 @@ clipper_boot_dka0:
         hw_mtpr $31, EV6_ITB_IA
         hw_mtpr $31, EV6_DTB_IA
 
-        ; /* Set kernel stack $30 = 0x200FF000 and jump to VA 0x20000000 */
-        lda     $30, 0x200F($31)
+        ; /* OS QUIRK (OpenVMS APB.EXE): when HWRPB_FRU_OFF != 0, APB maps HWRPB/FRU
+        ;  * read-only at 0x200FC000; place SP near top of the 8KB stack page (0x200FFF00). */
+        lda     $30, 0x2010($31)
         sll     $30, 16, $30
-        lda     $1, 0x0F($31)
-        sll     $1, 12, $1
-        bis     $30, $1, $30
+        lda     $30, -256($30)          ; /* 0x200FFF00 */
 
         lda     $1, 0x2000($31)
         sll     $1, 16, $1
