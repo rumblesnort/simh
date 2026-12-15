@@ -1775,7 +1775,7 @@ if (ccb_op == 0x01u) {                                  /* CCB_GETC */
 else if (ccb_op == 0x02u) {                             /* CCB_PUTS */
     t_uint64 va = R[18];
     uint32 len = (uint32) (R[19] & M32), k;
-    for (k = 0; k < len; k++) sim_putchar ((int32) ReadPB (ccb_va_to_pa (va + k)));
+    for (k = 0; k < len; k++) uart_wr (0u, 0u, (uint8) ReadPB (ccb_va_to_pa (va + k)));
     R[0] = len;
     }
 else if (ccb_op == 0x22u) {                             /* CCB_GET_ENV */
@@ -1815,7 +1815,27 @@ else if (ccb_op == 0x10u) {                             /* CCB_OPEN */
     uint32 boot_tid = (uint32) (ReadPB (0x700F8ULL) & 7u);
     R[0] = (t_uint64) (boot_tid + 1u);
     }
-else if (ccb_op == 0x11u || ccb_op == 0x03u || ccb_op == 0x04u || ccb_op == 0x05u ||
+else if (ccb_op == 0x04u) {                             /* CCB_SET_TERM_INT */
+    uint32 mask = (uint32) (R[18] & M32);
+    uint32 tx_mode = mask & 3u;
+    uint32 rx_mode = (mask >> 8) & 3u;
+    uint8 ier = uart[0].ier;
+    if (tx_mode == 0u) ier &= (uint8) ~0x02u;
+    else if (tx_mode != 3u) ier |= 0x02u;
+    if (rx_mode == 0u) ier &= (uint8) ~0x01u;
+    else if (rx_mode != 3u) ier |= 0x01u;
+    uart_wr (0u, 1u, ier);
+    if (ier != 0u) {
+        pic_imr[0] &= (uint8) ~0x10u;                   /* Unmask ISA IRQ 4 (COM1) */
+        cchip_dim[0] |= (1ULL << 55);                   /* Unmask Tsunami ISA cascade */
+        }
+    else {
+        pic_imr[0] |= 0x10u;                            /* Mask ISA IRQ 4 (COM1) */
+        }
+    isa_eval_pic ();
+    R[0] = 0;
+    }
+else if (ccb_op == 0x11u || ccb_op == 0x03u || ccb_op == 0x05u ||
          ccb_op == 0x21u || ccb_op == 0x23u) {
     R[0] = 0;
     }

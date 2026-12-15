@@ -60,6 +60,11 @@
         .equ    VMS_SCR_ALGN_R2,    0x160
         .equ    VMS_SCR_ALGN_R3,    0x168
         .equ    VMS_SCR_ALGN_ICTL,  0x170
+        .equ    VMS_SCR_AMOV_A4,    0x178
+        .equ    VMS_SCR_AMOV_A5,    0x180
+        .equ    VMS_SCR_VA_RW,      0x188
+        .equ    VMS_SCR_VA_NOBACK,  0x190
+        .equ    VMS_SCR_VA_PTE,     0x198
 
         .equ    RTC_REG_C,          0x0C
 
@@ -172,20 +177,48 @@ vms_apply_ipl:
 
 ; /* Translate VA in $20 to PA in $21 (clobbers ONLY $21, $22; preserves $4..$7); $23=ret */
 vms_pal_va_to_pa:
+        hw_mfpr $21, EV6_PAL_BASE
+        lda     $21, VMS_SCR_OFF($21)
+        hw_st/pq $31, VMS_SCR_VA_RW($21)
+        hw_st/pq $31, VMS_SCR_VA_NOBACK($21)
+        br      $31, vms_pal_va_to_pa_core
+
+vms_pal_va_to_pa_w:
+        hw_mfpr $21, EV6_PAL_BASE
+        lda     $21, VMS_SCR_OFF($21)
+        lda     $22, 1($31)
+        hw_st/pq $22, VMS_SCR_VA_RW($21)
+        hw_st/pq $31, VMS_SCR_VA_NOBACK($21)
+        br      $31, vms_pal_va_to_pa_core
+
+vms_pal_va_to_pa_algn:
+        hw_mfpr $21, EV6_PAL_BASE
+        lda     $21, VMS_SCR_OFF($21)
+        hw_ld/pq $22, VMS_SCR_ALGN_MM($21)
+        and     $22, 1, $22
+        hw_st/pq $22, VMS_SCR_VA_RW($21)
+        lda     $22, 1($31)
+        hw_st/pq $22, VMS_SCR_VA_NOBACK($21)
+
+vms_pal_va_to_pa_core:
         srl     $20, 41, $21
         and     $21, 3, $21
         cmpeq   $21, 2, $22
         bne     $22, 8f                  ; /* 43-bit KSEG */
+        sll     $20, 21, $22
+        sra     $22, 21, $22
+        cmpeq   $22, $20, $22
+        beq     $22, vms_pal_fault_acv
         hw_mfpr $21, EV6_PAL_BASE
         lda     $21, VMS_SCR_OFF($21)
         hw_ld/pq $21, VMS_SCR_PTBR($21)
-        beq     $21, 9f
+        beq     $21, vms_pal_fault_acv
         srl     $20, 33, $22
         sll     $22, 54, $22
         srl     $22, 54, $22
         s8addq  $22, $21, $21
         hw_ld/pq $21, 0($21)
-        blbc    $21, 9f
+        blbc    $21, 5f
         srl     $21, 32, $21
         sll     $21, 13, $21
         srl     $20, 23, $22
@@ -193,7 +226,7 @@ vms_pal_va_to_pa:
         srl     $22, 54, $22
         s8addq  $22, $21, $21
         hw_ld/pq $21, 0($21)
-        blbc    $21, 9f
+        blbc    $21, 5f
         srl     $21, 32, $21
         sll     $21, 13, $21
         srl     $20, 13, $22
@@ -201,18 +234,70 @@ vms_pal_va_to_pa:
         srl     $22, 54, $22
         s8addq  $22, $21, $21
         hw_ld/pq $21, 0($21)
-        blbc    $21, 9f
-        srl     $21, 32, $21
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_VA_PTE($22)
+        hw_ld/pq $21, VMS_SCR_PS($22)
+        srl     $21, 3, $21
+        and     $21, 3, $21
+        addq    $21, 8, $21             ; /* Read enable bit = 8 + mode */
+        hw_ld/pq $22, VMS_SCR_VA_RW($22)
+        beq     $22, 2f
+        addq    $21, 4, $21             ; /* Write enable bit = 12 + mode */
+2:      hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $22, VMS_SCR_VA_PTE($22)
+        srl     $22, $21, $21
+        blbc    $21, vms_pal_fault_acv
+        blbc    $22, vms_pal_fault_tnv
+        hw_mfpr $21, EV6_PAL_BASE
+        lda     $21, VMS_SCR_OFF($21)
+        hw_ld/pq $21, VMS_SCR_VA_RW($21)
+        bne     $21, 3f
+        and     $22, 2, $21             ; /* PTE<FOR> */
+        bne     $21, vms_pal_fault_for
+        br      $31, 4f
+3:      and     $22, 4, $21             ; /* PTE<FOW> */
+        bne     $21, vms_pal_fault_fow
+4:      srl     $22, 32, $21
         sll     $21, 13, $21
         lda     $22, 0x1FFF($31)
         and     $20, $22, $22
         bis     $21, $22, $21
         ret     $31, ($23), 1
-8:      zapnot  $20, 0x1F, $21
+5:      srl     $21, 8, $22
+        blbc    $22, vms_pal_fault_acv
+        br      $31, vms_pal_fault_tnv
+8:      hw_mfpr $21, EV6_PAL_BASE
+        lda     $21, VMS_SCR_OFF($21)
+        hw_ld/pq $21, VMS_SCR_PS($21)
+        srl     $21, 3, $21
+        and     $21, 3, $21
+        bne     $21, vms_pal_fault_acv
+        zapnot  $20, 0x1F, $21
         ret     $31, ($23), 1
-9:      lda     $5, 0($20)
-        lda     $6, 0($31)
+vms_pal_fault_acv:
+        lda     $4, SCB_ACV($31)
+        br      $31, vms_pal_fault_common
+vms_pal_fault_tnv:
         lda     $4, SCB_TNV($31)
+        br      $31, vms_pal_fault_common
+vms_pal_fault_for:
+        lda     $4, SCB_FOR($31)
+        br      $31, vms_pal_fault_common
+vms_pal_fault_fow:
+        lda     $4, SCB_FOW($31)
+vms_pal_fault_common:
+        hw_mfpr $21, EV6_PAL_BASE
+        lda     $21, VMS_SCR_OFF($21)
+        hw_ld/pq $22, VMS_SCR_VA_NOBACK($21)
+        bne     $22, 9f
+        hw_mfpr $22, EV6_EXC_ADDR
+        bic     $22, 3, $22
+        subq    $22, 4, $22
+        hw_mtpr $22, EV6_EXC_ADDR
+9:      lda     $5, 0($20)
+        hw_ld/pq $6, VMS_SCR_VA_RW($21)
         br      $31, vms_post_scb_fault_same_ipl
 
 ; /* Translate kernel stack VA in $20 to PA in $21; HALT on invalid KSP ([AARM3] II-A 6.7) */
@@ -1684,17 +1769,32 @@ vms_insquel_body:
         lda     $20, 0($7)
         bsr     $23, vms_pal_va_to_pa
         hw_ld/pl $4, 0($21)             ; /* next = pred->flink */
-        addq    $4, 4, $20
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pl $5, 0($21)             ; /* next->blink = entry */
-        lda     $20, 0($5)
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pl $4, 0($21)             ; /* entry->flink = next */
-        addq    $5, 4, $20
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pl $7, 0($21)             ; /* entry->blink = pred */
+        ; /* Translate all 4 write targets before modifying memory */
         lda     $20, 0($7)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(pred+0) */
+        lda     $20, 0($5)
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP9($22) ; /* PA(entry+0) */
+        addq    $5, 4, $20
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP10($22); /* PA(entry+4) */
+        addq    $4, 4, $20
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(next+4) */
+        hw_st/pl $5, 0($21)             ; /* next->blink = entry */
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP9($22)
+        hw_st/pl $4, 0($21)             ; /* entry->flink = next */
+        hw_ld/pq $21, VMS_SCR_TMP10($22)
+        hw_st/pl $7, 0($21)             ; /* entry->blink = pred */
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         hw_st/pl $5, 0($21)             ; /* pred->flink = entry */
         cmpeq   $4, $7, $0              ; /* v0 = 1 if queue was empty */
         hw_ret  ($6)
@@ -1713,17 +1813,32 @@ vms_insqueq_body:
         lda     $20, 0($7)
         bsr     $23, vms_pal_va_to_pa
         hw_ld/pq $4, 0($21)             ; /* next = pred->flink */
-        addq    $4, 8, $20
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pq $5, 0($21)             ; /* next->blink = entry */
-        lda     $20, 0($5)
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pq $4, 0($21)             ; /* entry->flink = next */
-        addq    $5, 8, $20
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pq $7, 0($21)             ; /* entry->blink = pred */
+        ; /* Translate all 4 write targets before modifying memory */
         lda     $20, 0($7)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(pred+0) */
+        lda     $20, 0($5)
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP9($22) ; /* PA(entry+0) */
+        addq    $5, 8, $20
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP10($22); /* PA(entry+8) */
+        addq    $4, 8, $20
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(next+8) */
+        hw_st/pq $5, 0($21)             ; /* next->blink = entry */
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP9($22)
+        hw_st/pq $4, 0($21)             ; /* entry->flink = next */
+        hw_ld/pq $21, VMS_SCR_TMP10($22)
+        hw_st/pq $7, 0($21)             ; /* entry->blink = pred */
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         hw_st/pq $5, 0($21)             ; /* pred->flink = entry */
         cmpeq   $4, $7, $0              ; /* v0 = 1 if queue was empty */
         hw_ret  ($6)
@@ -1746,11 +1861,17 @@ vms_remquel_body:
         hw_ld/pl $5, 0($21)             ; /* p = entry->blink */
         cmpeq   $7, $5, $21
         bne     $21, 1f                 ; /* already empty */
-        addq    $4, 4, $20
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pl $5, 0($21)             ; /* s->blink = p */
         lda     $20, 0($5)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(p+0) */
+        addq    $4, 4, $20
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(s+4) */
+        hw_st/pl $5, 0($21)             ; /* s->blink = p */
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         hw_st/pl $4, 0($21)             ; /* p->flink = s */
         lda     $1, 0($7)
         cmpeq   $4, $5, $0
@@ -1778,11 +1899,17 @@ vms_remqueq_body:
         hw_ld/pq $5, 0($21)             ; /* p = entry->blink */
         cmpeq   $7, $5, $21
         bne     $21, 1f                 ; /* already empty */
-        addq    $4, 8, $20
-        bsr     $23, vms_pal_va_to_pa
-        hw_st/pq $5, 0($21)             ; /* s->blink = p */
         lda     $20, 0($5)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(p+0) */
+        addq    $4, 8, $20
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(s+8) */
+        hw_st/pq $5, 0($21)             ; /* s->blink = p */
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         hw_st/pq $4, 0($21)             ; /* p->flink = s */
         lda     $1, 0($7)
         cmpeq   $4, $5, $0
@@ -2095,7 +2222,7 @@ vms_amov_write_sized:
         hw_st/pq $4, VMS_SCR_TMP8($7)
         hw_st/pq $5, VMS_SCR_TMP9($7)
         hw_st/pq $22, VMS_SCR_TMP10($7)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
         hw_mfpr $7, EV6_PAL_BASE
         lda     $7, VMS_SCR_OFF($7)
         hw_ld/pq $4, VMS_SCR_TMP8($7)
@@ -2126,18 +2253,38 @@ vms_amov_write_sized:
 3:      hw_st/pl $4, 0($21)
         ret     $31, ($22), 1
 
+; /* Save architectural R20 (a4) and R21 (a5) by briefly clearing EV6_I_CTL.SDE */
+vms_amov_fetch_a4_a5:
+        hw_st/pq $2, VMS_SCR_ALGN_R2($7)
+        hw_st/pq $3, VMS_SCR_ALGN_R3($7)
+        lda     $2, 0($7)               ; /* non-shadow PA(VMS_SCR_OFF) */
+        hw_mfpr $3, EV6_I_CTL           ; /* non-shadow saved EV6_I_CTL */
+        lda     $4, 1($31)
+        sll     $4, 20, $4
+        bic     $3, $4, $4
+        hw_mtpr $4, EV6_I_CTL           ; /* SDE = 0: $20/$21 are architectural */
+        hw_st/pq $20, VMS_SCR_AMOV_A4($2)
+        hw_st/pq $21, VMS_SCR_AMOV_A5($2)
+        hw_mtpr $3, EV6_I_CTL           ; /* SDE = 1 */
+        hw_ld/pq $2, VMS_SCR_ALGN_R2($7)
+        hw_ld/pq $3, VMS_SCR_ALGN_R3($7)
+        ret     $31, ($23), 1
+
 vms_amovrr_handler:
         hw_mfpr $6, EV6_EXC_ADDR
         hw_mfpr $7, EV6_PAL_BASE
         lda     $7, VMS_SCR_OFF($7)
         hw_st/pq $6, VMS_SCR_TMP11($7)
+        bsr     $23, vms_amov_fetch_a4_a5
         lda     $4, 0($16)
         lda     $20, 0($17)
         lda     $5, 0($18)
         bsr     $22, vms_amov_write_sized
+        hw_mfpr $7, EV6_PAL_BASE
+        lda     $7, VMS_SCR_OFF($7)
         lda     $4, 0($19)
-        lda     $20, 0($20)
-        lda     $5, 0($21)
+        hw_ld/pq $20, VMS_SCR_AMOV_A4($7)
+        hw_ld/pq $5, VMS_SCR_AMOV_A5($7)
         bsr     $22, vms_amov_write_sized
         hw_mfpr $7, EV6_PAL_BASE
         lda     $7, VMS_SCR_OFF($7)
@@ -2150,13 +2297,17 @@ vms_amovrm_handler:
         hw_mfpr $7, EV6_PAL_BASE
         lda     $7, VMS_SCR_OFF($7)
         hw_st/pq $6, VMS_SCR_TMP11($7)
+        bsr     $23, vms_amov_fetch_a4_a5
         lda     $4, 0($16)
         lda     $20, 0($17)
         lda     $5, 0($18)
         bsr     $22, vms_amov_write_sized
-        and     $21, 0x3F, $4
+        hw_mfpr $7, EV6_PAL_BASE
+        lda     $7, VMS_SCR_OFF($7)
+        hw_ld/pq $4, VMS_SCR_AMOV_A5($7)
+        and     $4, 0x3F, $4
         lda     $5, 0($19)              ; /* src */
-        lda     $6, 0($20)              ; /* dst */
+        hw_ld/pq $6, VMS_SCR_AMOV_A4($7) ; /* dst */
 1:      beq     $4, 2f
         lda     $20, 0($5)
         bsr     $23, vms_pal_va_to_pa
@@ -2165,7 +2316,7 @@ vms_amovrm_handler:
         lda     $22, VMS_SCR_OFF($22)
         hw_st/pq $7, VMS_SCR_TMP8($22)
         lda     $20, 0($6)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
         hw_mfpr $22, EV6_PAL_BASE
         lda     $22, VMS_SCR_OFF($22)
         hw_ld/pq $7, VMS_SCR_TMP8($22)
@@ -2211,7 +2362,7 @@ vms_algn_handler:
 3:      lda     $5, 8($31)
 4:      hw_st/pq $5, VMS_SCR_ALGN_SZ($7)
         bic     $4, 7, $20
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_algn
         hw_st/pq $21, VMS_SCR_ALGN_PALO($7)
         hw_ld/pq $4, VMS_SCR_ALGN_VA($7)
         hw_ld/pq $5, VMS_SCR_ALGN_SZ($7)
@@ -2221,7 +2372,7 @@ vms_algn_handler:
         bic     $4, 7, $4
         cmpeq   $4, $20, $22
         bne     $22, 5f
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_algn
 5:      hw_st/pq $21, VMS_SCR_ALGN_PAHI($7)
 
         hw_ld/pq $4, VMS_SCR_ALGN_VA($7)
