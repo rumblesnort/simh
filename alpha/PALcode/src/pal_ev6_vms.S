@@ -1568,7 +1568,6 @@ vms_swppal_handler:
 vms_probe_handler:
         ; /* $4 = 0 (PROBER) / 1 (PROBEW), $16=base, $17=offset, $18=mode */
         hw_mfpr $6, EV6_EXC_ADDR
-        addq    $16, $17, $20
         hw_mfpr $7, EV6_PAL_BASE
         lda     $7, VMS_SCR_OFF($7)
         hw_ld/pq $5, VMS_SCR_PS($7)
@@ -1576,22 +1575,38 @@ vms_probe_handler:
         and     $5, 3, $5
         and     $18, 3, $22
         cmplt   $5, $22, $21
-        cmovne  $21, $22, $5            ; /* max(cur_mode, access_mode) */
+        cmovne  $21, $22, $5            ; /* eff_mode = max(cur_mode, access_mode) */
+        lda     $20, 0($16)
+        bsr     $23, vms_probe_single_va
+        beq     $0, 9f
+        addq    $16, $17, $20
+        bsr     $23, vms_probe_single_va
+        hw_ret  ($6)
+9:      lda     $0, 0($31)
+        hw_ret  ($6)
+
+; /* Probe single VA in $20; $5=eff_mode, $4=write(1)/read(0), $7=PA(VMS_SCR_OFF).
+;  * Preserves $4, $5, $6, $7, $16, $17; clobbers $21, $22; returns $0 = 1/0 via $23. */
+vms_probe_single_va:
         srl     $20, 41, $21
         and     $21, 3, $21
-        cmpeq   $21, 2, $21
+        cmpeq   $21, 2, $21             ; /* KSEG? */
         beq     $21, 1f
-        bne     $5, 9f
-        lda     $0, 1($31)
-        hw_ret  ($6)
-1:      hw_ld/pq $21, VMS_SCR_PTBR($7)
-        beq     $21, 9f
+        beq     $5, 7f                  ; /* KSEG accessible in Kernel mode only */
+        lda     $0, 0($31)
+        ret     $31, ($23), 1
+1:      sll     $20, 21, $21
+        sra     $21, 21, $21
+        cmpeq   $21, $20, $21           ; /* Canonical 43-bit sign-extension? */
+        beq     $21, 8f
+        hw_ld/pq $21, VMS_SCR_PTBR($7)
+        beq     $21, 8f
         srl     $20, 33, $22
         sll     $22, 54, $22
         srl     $22, 54, $22
         s8addq  $22, $21, $21
         hw_ld/pq $21, 0($21)
-        blbc    $21, 9f
+        blbc    $21, 4f
         srl     $21, 32, $21
         sll     $21, 13, $21
         srl     $20, 23, $22
@@ -1599,23 +1614,55 @@ vms_probe_handler:
         srl     $22, 54, $22
         s8addq  $22, $21, $21
         hw_ld/pq $21, 0($21)
-        blbc    $21, 9f
+        blbc    $21, 5f
         srl     $21, 32, $21
         sll     $21, 13, $21
         srl     $20, 13, $22
         sll     $22, 54, $22
         srl     $22, 54, $22
         s8addq  $22, $21, $21
-        hw_ld/pq $21, 0($21)
-        blbc    $21, 9f
-        addq    $5, 8, $5
-        sll     $4, 2, $4
-        addq    $5, $4, $5
-        srl     $21, $5, $0
+        hw_ld/pq $21, 0($21)            ; /* L3 PTE */
+        ; /* [AARM3] Part II-A Sec. 3.4: PROBER/PROBEW checks ONLY mode protection bits
+        ;  * on the L3 PTE (NOT PTE<V>, so demand-zero / paged-out pages pass probe). */
+        addq    $5, 8, $22
+        sll     $4, 2, $0
+        addq    $22, $0, $22
+        srl     $21, $22, $0
         and     $0, 1, $0
-        hw_ret  ($6)
-9:      lda     $0, 0($31)
-        hw_ret  ($6)
+        ret     $31, ($23), 1
+4:      ; /* L1 PTE invalid: if KRE=0 -> return 0; if KRE=1 -> TNV on L2 PTE VA */
+        srl     $21, 8, $22
+        and     $22, 1, $22
+        beq     $22, 8f
+        hw_ld/pq $21, VMS_SCR_VPTB($7)
+        sll     $20, 21, $22
+        srl     $22, 34, $22
+        sll     $22, 3, $22
+        bis     $21, $22, $20
+        sll     $20, 21, $22
+        srl     $22, 34, $22
+        sll     $22, 3, $22
+        bis     $21, $22, $20
+        br      $31, 6f
+5:      ; /* L2 PTE invalid: if KRE=0 -> return 0; if KRE=1 -> TNV on L3 PTE VA */
+        srl     $21, 8, $22
+        and     $22, 1, $22
+        beq     $22, 8f
+        hw_ld/pq $21, VMS_SCR_VPTB($7)
+        sll     $20, 21, $22
+        srl     $22, 34, $22
+        sll     $22, 3, $22
+        bis     $21, $22, $20
+6:      subq    $6, 4, $6
+        hw_mtpr $6, EV6_EXC_ADDR
+        lda     $5, 0($20)
+        lda     $6, 0($31)
+        lda     $4, SCB_TNV($31)
+        br      $31, vms_post_scb_fault_same_ipl
+7:      lda     $0, 1($31)
+        ret     $31, ($23), 1
+8:      lda     $0, 0($31)
+        ret     $31, ($23), 1
 
 ; /* Absolute & Deferred Queue instructions ([AARM3] Part II-A Sec. 2.2)
 ;  *   INSQUEL/D (a0=pred/ptr, a1=entry): v0 = 1 if queue was empty, else 0
