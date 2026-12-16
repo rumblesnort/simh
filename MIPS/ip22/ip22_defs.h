@@ -77,6 +77,10 @@
 #define IP22_PHYS_SCSI1_PIO     0x1FBC8000ULL
 #define IP22_PHYS_ENET_PIO      0x1FBD4000ULL
 
+#define IP22_PHYS_HAL2_BASE     0x1FBD8000ULL
+#define IP22_PHYS_HAL2_END      0x1FBD8400ULL
+#define IP22_PHYS_PBUS_DMA_BASE 0x1FBA0000ULL
+#define IP22_PHYS_PBUS_DMA_END  0x1FBC0000ULL
 #define IP22_PHYS_INT2_BASE     0x1FBD9000ULL
 #define IP22_PHYS_IOC2_BASE     0x1FBD9800ULL
 #define IP22_PHYS_SCC_BASE      0x1FBD9830ULL
@@ -133,6 +137,9 @@
 #define INT2_L0_GIO0            (1u << 6)
 #define INT2_L0_MAP0            (1u << 7)
 
+/* INT2/INT3 LOCAL1 bits */
+#define INT2_L1_HPC3            (1u << 4)
+
 /* INT2/INT3 MAP bits */
 #define INT2_MAP_KBDMS          (1u << 4)
 #define INT2_MAP_SERIAL         (1u << 5)
@@ -172,6 +179,8 @@ extern uint32 ip22_model_idx;
 /* Interrupt helpers */
 void ip22_int_set_local0(uint8 bit);
 void ip22_int_clr_local0(uint8 bit);
+void ip22_int_set_local1(uint8 bit);
+void ip22_int_clr_local1(uint8 bit);
 void ip22_int_set_map(uint8 bit);
 void ip22_int_clr_map(uint8 bit);
 
@@ -182,6 +191,19 @@ extern DEVICE scc0_dev;
 extern DEVICE rz_dev;
 extern DEVICE sq_dev;
 extern DEVICE ng1_dev;
+extern DEVICE midi_dev;
+extern DEVICE hal2_dev;
+
+/* Serial MIDI helpers (Z8530 SCC0 Ch A / ttyd2) */
+t_bool ip22_midi_is_attached(void);
+void ip22_midi_tx_byte(uint8 b);
+t_bool ip22_midi_rx_pop(uint8 *out);
+
+/* HAL2 Audio & PBUS DMA helpers */
+uint32 ip22_hal2_read(uint32 off);
+void ip22_hal2_write(uint32 off, uint32 val);
+uint32 ip22_pbus_dma_read(uint32 off);
+void ip22_pbus_dma_write(uint32 off, uint32 val);
 
 /* WDSC (WD33C93B + HPC3 SCSI DMA) */
 uint32 ip22_wdsc_pio_read(uint32 bus, uint32 off);

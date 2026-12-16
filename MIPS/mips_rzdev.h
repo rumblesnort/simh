@@ -65,6 +65,8 @@
 #define SYQ88_DTYPE     24
 #define BERN90_DTYPE    25
 #define RZU_DTYPE       26
+#define ST34371N_DTYPE  27
+#define ST19171N_DTYPE  28
 
 #define RZU_MINC        10000
 #define RZU_MAXC        4194303
@@ -97,7 +99,9 @@ static SCSI_DEV rzdev_tab[] = {
     { SCSI_DISK,  0, 2, TRUE,  512, 86835,   "SYQUEST", "SQ555",        "0100", "SYQ44", 0 },
     { SCSI_DISK,  0, 2, TRUE,  512, 173670,  "SYQUEST", "SQ5110",       "0100", "SYQ88", 0 },
     { SCSI_DISK,  0, 2, TRUE,  512, 177000,  "IOMEGA",  "BERNOULLI90",  "0100", "BERN90",0 },
-    { SCSI_DISK,  0, 2, FALSE, 512, 512000,  "DEC", "RZUSER",           "0100", "RZUSER",0 }
+    { SCSI_DISK,  0, 2, FALSE, 512, 512000,  "DEC", "RZUSER",           "0100", "RZUSER",0 },
+    { SCSI_DISK,  0, 2, FALSE, 512, 8388608, "SEAGATE", "ST34371N",     "0484", "ST34371N", 0 },
+    { SCSI_DISK,  0, 2, FALSE, 512, 17773524,"SEAGATE", "ST19171N",     "0024", "ST19171N", 0 }
 };
 
 #endif /* _MIPS_RZDEV_H_ */

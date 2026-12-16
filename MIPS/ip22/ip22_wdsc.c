@@ -145,6 +145,8 @@ static MTAB rz_mod[] = {
     { MTAB_XTD|MTAB_VUN, 0, "FORMAT", "FORMAT", &scsi_set_fmt, &scsi_show_fmt, NULL, "Set disk format" },
     { MTAB_XTD|MTAB_VUN, RZ24_DTYPE,  NULL, "RZ24",  &rz_set_type, NULL, NULL },
     { MTAB_XTD|MTAB_VUN, RZ58_DTYPE,  NULL, "RZ58",  &rz_set_type, NULL, NULL },
+    { MTAB_XTD|MTAB_VUN, ST34371N_DTYPE, NULL, "ST34371N", &rz_set_type, NULL, NULL },
+    { MTAB_XTD|MTAB_VUN, ST19171N_DTYPE, NULL, "ST19171N", &rz_set_type, NULL, NULL },
     { MTAB_XTD|MTAB_VUN, RRD42_DTYPE, NULL, "RRD42", &rz_set_type, NULL, NULL },
     { MTAB_XTD|MTAB_VUN, RRD42_DTYPE, NULL, "CDROM", &rz_set_type, NULL, NULL },
     { MTAB_XTD|MTAB_VUN, 0, "TYPE", NULL, NULL, &rz_show_type, NULL, "Display unit type" },
@@ -683,6 +685,7 @@ static t_stat rz_set_type(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
         return SCPE_ALATT;
     uptr->flags = (uptr->flags & ~UNIT_DTYPE) | ((uint32)val << UNIT_V_DTYPE);
     uptr->capac = rzdev_tab[val].lbn;
+    scsi_set_unit(&wdsc_scsi_bus, uptr, &rzdev_tab[val]);
     return SCPE_OK;
 }
 

@@ -207,11 +207,45 @@ static DEBTAB ip22_deb[] = {
     { "IMC",  0x02, "IMC accesses" },
     { "INT",  0x04, "INT2/INT3 interrupts" },
     { "IO",   0x08, "Other I/O accesses" },
+    { "KBC",  0x10, "IOC2 8042 keyboard/mouse controller" },
     { NULL, 0 }
 };
 
+static uint32 kbc_irqs = 0;
+
+static t_stat ip22_set_testkey(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    uint32 sim_key = 0;
+    (void)uptr; (void)val; (void)desc;
+    if (cptr == NULL)
+        return SCPE_ARG;
+    sim_key = (uint32)strtoul(cptr, NULL, 0);
+    ip22_kbc_key_event(sim_key, 0u); /* SIM_KEYPRESS_DOWN = 0 */
+    ip22_kbc_key_event(sim_key, 1u); /* SIM_KEYPRESS_UP = 1 */
+    return SCPE_OK;
+}
+
+static t_stat ip22_set_testmouse(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    int32 dx = 0, dy = 0;
+    uint32 btns = 0;
+    (void)uptr; (void)val; (void)desc;
+    if (cptr == NULL)
+        return SCPE_ARG;
+    if (sscanf(cptr, "%d:%d:%u", &dx, &dy, &btns) < 2)
+        return SCPE_ARG;
+    ip22_kbc_mouse_event(dx, dy, (btns & 1u) != 0, (btns & 2u) != 0, (btns & 4u) != 0);
+    return SCPE_OK;
+}
+
+static MTAB ip22_mod[] = {
+    { MTAB_XTD | MTAB_VDV | MTAB_VALR, 0, NULL, "TESTKEY",   &ip22_set_testkey,   NULL, NULL, "Inject PS/2 key press/release" },
+    { MTAB_XTD | MTAB_VDV | MTAB_VALR, 0, NULL, "TESTMOUSE", &ip22_set_testmouse, NULL, NULL, "Inject PS/2 mouse dx,dy,btns" },
+    { 0 }
+};
+
 DEVICE ip22_dev = {
-    "IP22", &ip22_unit, NULL, NULL,
+    "IP22", &ip22_unit, NULL, ip22_mod,
     1, 16, 16, 4, 16, 32,
     NULL, NULL, &ip22_reset,
     NULL, NULL, NULL, NULL, DEV_DEBUG, 0, ip22_deb,
@@ -317,6 +351,18 @@ void ip22_int_set_local0(uint8 bit)
 void ip22_int_clr_local0(uint8 bit)
 {
     int_local0_stat &= ~bit;
+    ip22_update_irqs();
+}
+
+void ip22_int_set_local1(uint8 bit)
+{
+    int_local1_stat |= bit;
+    ip22_update_irqs();
+}
+
+void ip22_int_clr_local1(uint8 bit)
+{
+    int_local1_stat &= ~bit;
     ip22_update_irqs();
 }
 
@@ -1991,18 +2037,29 @@ static uint8 kbc_aux_param = 0u;
 static uint8 kbc_scanset = 2u;
 static t_bool kbc_kbd_en = TRUE;
 static t_bool kbc_aux_en = FALSE;
+static t_bool kbc_kbd_port_en = TRUE;
+static t_bool kbc_aux_port_en = TRUE;
 static t_bool kbc_aux_stream = TRUE;
 
 static void kbc_update_irq(void)
 {
-    if (kbc_cnt > 0u)
-        ip22_int_set_map(INT2_MAP_KBDMS);
-    else
+    if (kbc_cnt > 0u) {
+        uint8 is_aux = kbc_q[kbc_head].is_aux;
+        uint8 irq_en = is_aux ? (kbc_ccb & 0x02u) : (kbc_ccb & 0x01u);
+        if (irq_en != 0u) {
+            kbc_irqs++;
+            ip22_int_set_map(INT2_MAP_KBDMS);
+        } else {
+            ip22_int_clr_map(INT2_MAP_KBDMS);
+        }
+    } else {
         ip22_int_clr_map(INT2_MAP_KBDMS);
+    }
 }
 
 static void kbc_push(uint8 b, uint8 is_aux)
 {
+    sim_debug(0x10, &ip22_dev, "KBC PUSH 0x%02X aux=%u cnt=%u\n", b, is_aux, kbc_cnt);
     if (kbc_cnt < IP22_KBC_Q_SIZE) {
         kbc_q[kbc_tail].data = b;
         kbc_q[kbc_tail].is_aux = is_aux;
@@ -2024,6 +2081,8 @@ static void ip22_kbc_reset(void)
     kbc_scanset = 2u;
     kbc_kbd_en = TRUE;
     kbc_aux_en = FALSE;
+    kbc_kbd_port_en = TRUE;
+    kbc_aux_port_en = TRUE;
     kbc_aux_stream = TRUE;
     ip22_int_clr_map(INT2_MAP_KBDMS);
 }
@@ -2031,8 +2090,8 @@ static void ip22_kbc_reset(void)
 static uint8 ip22_kbc_read_status(void)
 {
     if (kbc_cnt == 0u)
-        return 0x00u;
-    return kbc_q[kbc_head].is_aux ? 0x21u : 0x01u;
+        return 0x14u;
+    return kbc_q[kbc_head].is_aux ? 0x35u : 0x15u;
 }
 
 static uint8 ip22_kbc_read_data(void)
@@ -2043,12 +2102,14 @@ static uint8 ip22_kbc_read_data(void)
         kbc_head = (kbc_head + 1u) % IP22_KBC_Q_SIZE;
         kbc_cnt--;
     }
+    sim_debug(0x10, &ip22_dev, "KBC R DATA -> 0x%02X (rem=%u)\n", b, kbc_cnt);
     kbc_update_irq();
     return b;
 }
 
 static void ip22_kbc_write_cmd(uint8 v)
 {
+    sim_debug(0x10, &ip22_dev, "KBC W CMD 0x%02X\n", v);
     kbc_cmd = v;
     switch (v) {
     case 0x20u: /* Read controller command byte */
@@ -2060,8 +2121,8 @@ static void ip22_kbc_write_cmd(uint8 v)
     case 0xD3u: /* Write mouse output buffer */
     case 0xD4u: /* Write to mouse */
         break;
-    case 0xA7u: kbc_aux_en = FALSE; kbc_cmd = 0u; break;
-    case 0xA8u: kbc_aux_en = TRUE;  kbc_cmd = 0u; break;
+    case 0xA7u: kbc_aux_port_en = FALSE; kbc_cmd = 0u; break;
+    case 0xA8u: kbc_aux_port_en = TRUE;  kbc_cmd = 0u; break;
     case 0xA9u: /* Auxiliary interface test */
         kbc_push(0x00u, 0u);
         kbc_cmd = 0u;
@@ -2074,8 +2135,8 @@ static void ip22_kbc_write_cmd(uint8 v)
         kbc_push(0x00u, 0u);
         kbc_cmd = 0u;
         break;
-    case 0xADu: kbc_kbd_en = FALSE; kbc_cmd = 0u; break;
-    case 0xAEu: kbc_kbd_en = TRUE;  kbc_cmd = 0u; break;
+    case 0xADu: kbc_kbd_port_en = FALSE; kbc_cmd = 0u; break;
+    case 0xAEu: kbc_kbd_port_en = TRUE;  kbc_cmd = 0u; break;
     default:
         kbc_cmd = 0u;
         break;
@@ -2084,9 +2145,14 @@ static void ip22_kbc_write_cmd(uint8 v)
 
 static void ip22_kbc_write_data(uint8 v)
 {
+    sim_debug(0x10, &ip22_dev, "KBC W DATA 0x%02X (cmd=0x%02X kbd_p=0x%02X aux_p=0x%02X)\n",
+              v, kbc_cmd, kbc_kbd_param, kbc_aux_param);
     if (kbc_cmd == 0x60u) {
         kbc_ccb = v;
+        kbc_kbd_port_en = ((v & 0x10u) == 0u);
+        kbc_aux_port_en = ((v & 0x20u) == 0u);
         kbc_cmd = 0u;
+        kbc_update_irq();
         return;
     }
     if (kbc_cmd == 0xD2u) {
@@ -2135,6 +2201,20 @@ static void ip22_kbc_write_data(uint8 v)
             kbc_push((uint8)(0x20u | (kbc_aux_en ? 0x20u : 0x00u)), 1u);
             kbc_push(0x02u, 1u);
             kbc_push(100u, 1u);
+            break;
+        case 0xEAu: /* Set stream mode */
+            kbc_aux_stream = TRUE;
+            kbc_push(0xFAu, 1u);
+            break;
+        case 0xEBu: /* Read data */
+            kbc_push(0xFAu, 1u);
+            kbc_push(0x08u, 1u);
+            kbc_push(0x00u, 1u);
+            kbc_push(0x00u, 1u);
+            break;
+        case 0xE6u: /* Set scaling 1:1 */
+        case 0xE7u: /* Set scaling 2:1 */
+            kbc_push(0xFAu, 1u);
             break;
         case 0xE8u: /* Set resolution */
         case 0xF3u: /* Set sample rate */
@@ -2191,7 +2271,16 @@ static void ip22_kbc_write_data(uint8 v)
     case 0xEDu: /* Set LEDs */
     case 0xF0u: /* Get/Set scancode set */
     case 0xF3u: /* Set typematic rate/delay */
+    case 0xFBu: /* Set-3: Set key type typematic */
+    case 0xFCu: /* Set-3: Set key type make/break */
+    case 0xFDu: /* Set-3: Set key type make-only */
         kbc_kbd_param = v;
+        kbc_push(0xFAu, 0u);
+        break;
+    case 0xF7u: /* Set-3: Set all keys typematic */
+    case 0xF8u: /* Set-3: Set all keys make/break */
+    case 0xF9u: /* Set-3: Set all keys make-only */
+    case 0xFAu: /* Set-3: Set all keys typematic/make/break */
         kbc_push(0xFAu, 0u);
         break;
     default:
@@ -2203,48 +2292,48 @@ static void ip22_kbc_write_data(uint8 v)
 void ip22_kbc_key_event(uint32 sim_key, uint32 state)
 {
 #ifdef USE_SIM_VIDEO
-    static const struct { uint32 sim; uint8 set1; uint8 set2; uint8 ext; } map[] = {
-        { SIM_KEY_ESC, 0x01u, 0x76u, 0u },
-        { SIM_KEY_1, 0x02u, 0x16u, 0u }, { SIM_KEY_2, 0x03u, 0x1Eu, 0u },
-        { SIM_KEY_3, 0x04u, 0x26u, 0u }, { SIM_KEY_4, 0x05u, 0x25u, 0u },
-        { SIM_KEY_5, 0x06u, 0x2Eu, 0u }, { SIM_KEY_6, 0x07u, 0x36u, 0u },
-        { SIM_KEY_7, 0x08u, 0x3Du, 0u }, { SIM_KEY_8, 0x09u, 0x3Eu, 0u },
-        { SIM_KEY_9, 0x0Au, 0x46u, 0u }, { SIM_KEY_0, 0x0Bu, 0x45u, 0u },
-        { SIM_KEY_MINUS, 0x0Cu, 0x4Eu, 0u }, { SIM_KEY_EQUALS, 0x0Du, 0x55u, 0u },
-        { SIM_KEY_BACKSPACE, 0x0Eu, 0x66u, 0u }, { SIM_KEY_TAB, 0x0Fu, 0x0Du, 0u },
-        { SIM_KEY_Q, 0x10u, 0x15u, 0u }, { SIM_KEY_W, 0x11u, 0x1Du, 0u },
-        { SIM_KEY_E, 0x12u, 0x24u, 0u }, { SIM_KEY_R, 0x13u, 0x2Du, 0u },
-        { SIM_KEY_T, 0x14u, 0x2Cu, 0u }, { SIM_KEY_Y, 0x15u, 0x35u, 0u },
-        { SIM_KEY_U, 0x16u, 0x3Cu, 0u }, { SIM_KEY_I, 0x17u, 0x43u, 0u },
-        { SIM_KEY_O, 0x18u, 0x44u, 0u }, { SIM_KEY_P, 0x19u, 0x4Du, 0u },
-        { SIM_KEY_LEFT_BRACKET, 0x1Au, 0x54u, 0u }, { SIM_KEY_RIGHT_BRACKET, 0x1Bu, 0x5Bu, 0u },
-        { SIM_KEY_ENTER, 0x1Cu, 0x5Au, 0u }, { SIM_KEY_CTRL_L, 0x1Du, 0x14u, 0u },
-        { SIM_KEY_A, 0x1Eu, 0x1Cu, 0u }, { SIM_KEY_S, 0x1Fu, 0x1Bu, 0u },
-        { SIM_KEY_D, 0x20u, 0x23u, 0u }, { SIM_KEY_F, 0x21u, 0x2Bu, 0u },
-        { SIM_KEY_G, 0x22u, 0x34u, 0u }, { SIM_KEY_H, 0x23u, 0x33u, 0u },
-        { SIM_KEY_J, 0x24u, 0x3Bu, 0u }, { SIM_KEY_K, 0x25u, 0x42u, 0u },
-        { SIM_KEY_L, 0x26u, 0x4Bu, 0u }, { SIM_KEY_SEMICOLON, 0x27u, 0x4Cu, 0u },
-        { SIM_KEY_SINGLE_QUOTE, 0x28u, 0x52u, 0u }, { SIM_KEY_BACKQUOTE, 0x29u, 0x0Eu, 0u },
-        { SIM_KEY_SHIFT_L, 0x2Au, 0x12u, 0u }, { SIM_KEY_BACKSLASH, 0x2Bu, 0x5Du, 0u },
-        { SIM_KEY_Z, 0x2Cu, 0x1Au, 0u }, { SIM_KEY_X, 0x2Du, 0x22u, 0u },
-        { SIM_KEY_C, 0x2Eu, 0x21u, 0u }, { SIM_KEY_V, 0x2Fu, 0x2Au, 0u },
-        { SIM_KEY_B, 0x30u, 0x32u, 0u }, { SIM_KEY_N, 0x31u, 0x31u, 0u },
-        { SIM_KEY_M, 0x32u, 0x3Au, 0u }, { SIM_KEY_COMMA, 0x33u, 0x41u, 0u },
-        { SIM_KEY_PERIOD, 0x34u, 0x49u, 0u }, { SIM_KEY_SLASH, 0x35u, 0x4Au, 0u },
-        { SIM_KEY_SHIFT_R, 0x36u, 0x59u, 0u }, { SIM_KEY_ALT_L, 0x38u, 0x11u, 0u },
-        { SIM_KEY_SPACE, 0x39u, 0x29u, 0u }, { SIM_KEY_CAPS_LOCK, 0x3Au, 0x58u, 0u },
-        { SIM_KEY_F1, 0x3Bu, 0x05u, 0u }, { SIM_KEY_F2, 0x3Cu, 0x06u, 0u },
-        { SIM_KEY_F3, 0x3Du, 0x04u, 0u }, { SIM_KEY_F4, 0x3Eu, 0x0Cu, 0u },
-        { SIM_KEY_F5, 0x3Fu, 0x03u, 0u }, { SIM_KEY_F6, 0x40u, 0x0Bu, 0u },
-        { SIM_KEY_F7, 0x41u, 0x83u, 0u }, { SIM_KEY_F8, 0x42u, 0x0Au, 0u },
-        { SIM_KEY_F9, 0x43u, 0x01u, 0u }, { SIM_KEY_F10, 0x44u, 0x09u, 0u },
-        { SIM_KEY_F11, 0x57u, 0x78u, 0u }, { SIM_KEY_F12, 0x58u, 0x07u, 0u },
-        { SIM_KEY_CTRL_R, 0x1Du, 0x14u, 1u }, { SIM_KEY_ALT_R, 0x38u, 0x11u, 1u },
-        { SIM_KEY_HOME, 0x47u, 0x6Cu, 1u }, { SIM_KEY_UP, 0x48u, 0x75u, 1u },
-        { SIM_KEY_PAGE_UP, 0x49u, 0x7Du, 1u }, { SIM_KEY_LEFT, 0x4Bu, 0x6Bu, 1u },
-        { SIM_KEY_RIGHT, 0x4Du, 0x74u, 1u }, { SIM_KEY_END, 0x4Fu, 0x69u, 1u },
-        { SIM_KEY_DOWN, 0x50u, 0x72u, 1u }, { SIM_KEY_PAGE_DOWN, 0x51u, 0x7Au, 1u },
-        { SIM_KEY_INSERT, 0x52u, 0x70u, 1u }, { SIM_KEY_DELETE, 0x53u, 0x71u, 1u }
+    static const struct { uint32 sim; uint8 set1; uint8 set2; uint8 set3; uint8 ext; } map[] = {
+        { SIM_KEY_ESC, 0x01u, 0x76u, 0x08u, 0u },
+        { SIM_KEY_1, 0x02u, 0x16u, 0x16u, 0u }, { SIM_KEY_2, 0x03u, 0x1Eu, 0x1Eu, 0u },
+        { SIM_KEY_3, 0x04u, 0x26u, 0x26u, 0u }, { SIM_KEY_4, 0x05u, 0x25u, 0x25u, 0u },
+        { SIM_KEY_5, 0x06u, 0x2Eu, 0x2Eu, 0u }, { SIM_KEY_6, 0x07u, 0x36u, 0x36u, 0u },
+        { SIM_KEY_7, 0x08u, 0x3Du, 0x3Du, 0u }, { SIM_KEY_8, 0x09u, 0x3Eu, 0x3Eu, 0u },
+        { SIM_KEY_9, 0x0Au, 0x46u, 0x46u, 0u }, { SIM_KEY_0, 0x0Bu, 0x45u, 0x45u, 0u },
+        { SIM_KEY_MINUS, 0x0Cu, 0x4Eu, 0x4Eu, 0u }, { SIM_KEY_EQUALS, 0x0Du, 0x55u, 0x55u, 0u },
+        { SIM_KEY_BACKSPACE, 0x0Eu, 0x66u, 0x66u, 0u }, { SIM_KEY_TAB, 0x0Fu, 0x0Du, 0x0Du, 0u },
+        { SIM_KEY_Q, 0x10u, 0x15u, 0x15u, 0u }, { SIM_KEY_W, 0x11u, 0x1Du, 0x1Du, 0u },
+        { SIM_KEY_E, 0x12u, 0x24u, 0x24u, 0u }, { SIM_KEY_R, 0x13u, 0x2Du, 0x2Du, 0u },
+        { SIM_KEY_T, 0x14u, 0x2Cu, 0x2Cu, 0u }, { SIM_KEY_Y, 0x15u, 0x35u, 0x35u, 0u },
+        { SIM_KEY_U, 0x16u, 0x3Cu, 0x3Cu, 0u }, { SIM_KEY_I, 0x17u, 0x43u, 0x43u, 0u },
+        { SIM_KEY_O, 0x18u, 0x44u, 0x44u, 0u }, { SIM_KEY_P, 0x19u, 0x4Du, 0x4Du, 0u },
+        { SIM_KEY_LEFT_BRACKET, 0x1Au, 0x54u, 0x54u, 0u }, { SIM_KEY_RIGHT_BRACKET, 0x1Bu, 0x5Bu, 0x5Bu, 0u },
+        { SIM_KEY_ENTER, 0x1Cu, 0x5Au, 0x5Au, 0u }, { SIM_KEY_CTRL_L, 0x1Du, 0x14u, 0x11u, 0u },
+        { SIM_KEY_A, 0x1Eu, 0x1Cu, 0x1Cu, 0u }, { SIM_KEY_S, 0x1Fu, 0x1Bu, 0x1Bu, 0u },
+        { SIM_KEY_D, 0x20u, 0x23u, 0x23u, 0u }, { SIM_KEY_F, 0x21u, 0x2Bu, 0x2Bu, 0u },
+        { SIM_KEY_G, 0x22u, 0x34u, 0x34u, 0u }, { SIM_KEY_H, 0x23u, 0x33u, 0x33u, 0u },
+        { SIM_KEY_J, 0x24u, 0x3Bu, 0x3Bu, 0u }, { SIM_KEY_K, 0x25u, 0x42u, 0x42u, 0u },
+        { SIM_KEY_L, 0x26u, 0x4Bu, 0x4Bu, 0u }, { SIM_KEY_SEMICOLON, 0x27u, 0x4Cu, 0x4Cu, 0u },
+        { SIM_KEY_SINGLE_QUOTE, 0x28u, 0x52u, 0x52u, 0u }, { SIM_KEY_BACKQUOTE, 0x29u, 0x0Eu, 0x0Eu, 0u },
+        { SIM_KEY_SHIFT_L, 0x2Au, 0x12u, 0x12u, 0u }, { SIM_KEY_BACKSLASH, 0x2Bu, 0x5Du, 0x5Cu, 0u },
+        { SIM_KEY_Z, 0x2Cu, 0x1Au, 0x1Au, 0u }, { SIM_KEY_X, 0x2Du, 0x22u, 0x22u, 0u },
+        { SIM_KEY_C, 0x2Eu, 0x21u, 0x21u, 0u }, { SIM_KEY_V, 0x2Fu, 0x2Au, 0x2Au, 0u },
+        { SIM_KEY_B, 0x30u, 0x32u, 0x32u, 0u }, { SIM_KEY_N, 0x31u, 0x31u, 0x31u, 0u },
+        { SIM_KEY_M, 0x32u, 0x3Au, 0x3Au, 0u }, { SIM_KEY_COMMA, 0x33u, 0x41u, 0x41u, 0u },
+        { SIM_KEY_PERIOD, 0x34u, 0x49u, 0x49u, 0u }, { SIM_KEY_SLASH, 0x35u, 0x4Au, 0x4Au, 0u },
+        { SIM_KEY_SHIFT_R, 0x36u, 0x59u, 0x59u, 0u }, { SIM_KEY_ALT_L, 0x38u, 0x11u, 0x19u, 0u },
+        { SIM_KEY_SPACE, 0x39u, 0x29u, 0x29u, 0u }, { SIM_KEY_CAPS_LOCK, 0x3Au, 0x58u, 0x14u, 0u },
+        { SIM_KEY_F1, 0x3Bu, 0x05u, 0x07u, 0u }, { SIM_KEY_F2, 0x3Cu, 0x06u, 0x0Fu, 0u },
+        { SIM_KEY_F3, 0x3Du, 0x04u, 0x17u, 0u }, { SIM_KEY_F4, 0x3Eu, 0x0Cu, 0x1Fu, 0u },
+        { SIM_KEY_F5, 0x3Fu, 0x03u, 0x27u, 0u }, { SIM_KEY_F6, 0x40u, 0x0Bu, 0x2Fu, 0u },
+        { SIM_KEY_F7, 0x41u, 0x83u, 0x37u, 0u }, { SIM_KEY_F8, 0x42u, 0x0Au, 0x3Fu, 0u },
+        { SIM_KEY_F9, 0x43u, 0x01u, 0x47u, 0u }, { SIM_KEY_F10, 0x44u, 0x09u, 0x4Fu, 0u },
+        { SIM_KEY_F11, 0x57u, 0x78u, 0x56u, 0u }, { SIM_KEY_F12, 0x58u, 0x07u, 0x5Eu, 0u },
+        { SIM_KEY_CTRL_R, 0x1Du, 0x14u, 0x58u, 1u }, { SIM_KEY_ALT_R, 0x38u, 0x11u, 0x39u, 1u },
+        { SIM_KEY_HOME, 0x47u, 0x6Cu, 0x6Eu, 1u }, { SIM_KEY_UP, 0x48u, 0x75u, 0x63u, 1u },
+        { SIM_KEY_PAGE_UP, 0x49u, 0x7Du, 0x6Fu, 1u }, { SIM_KEY_LEFT, 0x4Bu, 0x6Bu, 0x61u, 1u },
+        { SIM_KEY_RIGHT, 0x4Du, 0x74u, 0x6Au, 1u }, { SIM_KEY_END, 0x4Fu, 0x69u, 0x65u, 1u },
+        { SIM_KEY_DOWN, 0x50u, 0x72u, 0x60u, 1u }, { SIM_KEY_PAGE_DOWN, 0x51u, 0x7Au, 0x6Du, 1u },
+        { SIM_KEY_INSERT, 0x52u, 0x70u, 0x67u, 1u }, { SIM_KEY_DELETE, 0x53u, 0x71u, 0x64u, 1u }
     };
     uint32 i;
     t_bool pressed = (state == SIM_KEYPRESS_DOWN || state == SIM_KEYPRESS_REPEAT);
@@ -2255,11 +2344,17 @@ void ip22_kbc_key_event(uint32 sim_key, uint32 state)
 
     for (i = 0u; i < (uint32)(sizeof(map) / sizeof(map[0])); i++) {
         if (map[i].sim == sim_key) {
-            if (map[i].ext)
-                kbc_push(0xE0u, 0u);
             if (translate) {
+                if (map[i].ext)
+                    kbc_push(0xE0u, 0u);
                 kbc_push((uint8)(map[i].set1 | (pressed ? 0x00u : 0x80u)), 0u);
+            } else if (kbc_scanset == 3u) {
+                if (!pressed)
+                    kbc_push(0xF0u, 0u);
+                kbc_push(map[i].set3, 0u);
             } else {
+                if (map[i].ext)
+                    kbc_push(0xE0u, 0u);
                 if (!pressed)
                     kbc_push(0xF0u, 0u);
                 kbc_push(map[i].set2, 0u);
@@ -2309,8 +2404,24 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
     if (!(ng1_dev.flags & DEV_DIS) &&
         pa >= IP22_PHYS_NG1_BASE && pa < IP22_PHYS_NG1_BASE + IP22_PHYS_NG1_SIZE) {
         uint32 off = (uint32)(pa - IP22_PHYS_NG1_BASE);
-        if (is_write) ip22_ng1_write(off, width, (uint32)*val);
-        else *val = ip22_ng1_read(off, width);
+        if (width == 8u) {
+            if (is_write) {
+                if ((off & 0x17FCu) == 0x0230u) {
+                    /* 64-bit hostrw0+hostrw1: latch set.hostrw1 (low 32) before hostrw0 (high 32) */
+                    ip22_ng1_write(0x0234u, 4u, (uint32)(*val & 0xFFFFFFFFu));
+                    ip22_ng1_write(off, 4u, (uint32)(*val >> 32));
+                } else {
+                    ip22_ng1_write(off, 4u, (uint32)(*val >> 32));
+                    ip22_ng1_write(off + 4u, 4u, (uint32)(*val & 0xFFFFFFFFu));
+                }
+            } else {
+                *val = ((t_uint64)ip22_ng1_read(off, 4u) << 32) |
+                       (t_uint64)ip22_ng1_read(off + 4u, 4u);
+            }
+        } else {
+            if (is_write) ip22_ng1_write(off, width, (uint32)*val);
+            else *val = ip22_ng1_read(off, width);
+        }
         return TRUE;
     }
 
@@ -2492,6 +2603,22 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
         return TRUE;
     }
 
+    /* HAL2 Audio (0x1FBD8000..0x1FBD83FF) */
+    if (pa >= IP22_PHYS_HAL2_BASE && pa < IP22_PHYS_HAL2_END) {
+        uint32 off = (uint32)(pa - IP22_PHYS_HAL2_BASE);
+        if (is_write) ip22_hal2_write(off, (uint32)*val);
+        else *val = ip22_hal2_read(off);
+        return TRUE;
+    }
+
+    /* HPC3 PBUS DMA (0x1FBA0000..0x1FBBFFFF) */
+    if (pa >= IP22_PHYS_PBUS_DMA_BASE && pa < IP22_PHYS_PBUS_DMA_END) {
+        uint32 off = (uint32)(pa - IP22_PHYS_PBUS_DMA_BASE);
+        if (is_write) ip22_pbus_dma_write(off, (uint32)*val);
+        else *val = ip22_pbus_dma_read(off);
+        return TRUE;
+    }
+
     /* HPC3 PBUS DMA/PIO config space (0x1FBDC000..0x1FBDDFFF) */
     if (pa >= 0x1FBDC000ULL && pa < 0x1FBDE000ULL) {
         uint32 idx = (uint32)((pa - 0x1FBDC000ULL) >> 2) & 0x7FFu;
@@ -2649,7 +2776,12 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
                 case 0x09u: v = (uint8)((((tm->tm_mon + 1) / 10) << 4) | ((tm->tm_mon + 1) % 10)); break;
                 case 0x0Au:
                 {
-                    int y = tm->tm_year % 100;
+                    /* SGI IP22/IP24 DS1286 RTC stores year relative to 1940 (leap-year aligned). */
+                    int y = tm->tm_year - 40;
+                    if (y < 0)
+                        y = 0;
+                    else if (y > 99)
+                        y = 99;
                     v = (uint8)(((y / 10) << 4) | (y % 10));
                     break;
                 }
@@ -2696,9 +2828,20 @@ static t_stat rom_reset(DEVICE *dptr)
     return SCPE_OK;
 }
 
+static REG ip22_reg[] = {
+    { HRDATA(KBC_CCB, kbc_ccb, 8) },
+    { DRDATA(KBC_SCANSET, kbc_scanset, 8) },
+    { FLDATA(KBC_KBD_EN, kbc_kbd_en, 0) },
+    { FLDATA(KBC_AUX_EN, kbc_aux_en, 0) },
+    { DRDATA(KBC_CNT, kbc_cnt, 32) },
+    { DRDATA(KBC_IRQS, kbc_irqs, 32) },
+    { NULL }
+};
+
 static t_stat ip22_reset(DEVICE *dptr)
 {
     (void)dptr;
+    ip22_dev.registers = ip22_reg;
     ensure_ram();
     int_local0_stat = 0;
     int_local0_mask = 0;
@@ -2723,3 +2866,6 @@ static t_stat ip22_reset(DEVICE *dptr)
     sim_activate_after(&ip22_unit, 10000);
     return SCPE_OK;
 }
+
+#include "ip22_midi.h"
+#include "ip22_hal2.h"

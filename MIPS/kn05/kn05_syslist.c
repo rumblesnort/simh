@@ -160,6 +160,8 @@ extern DEVICE scc0_dev;
 extern DEVICE rz_dev;
 extern DEVICE sq_dev;
 extern DEVICE ng1_dev;
+extern DEVICE midi_dev;
+extern DEVICE hal2_dev;
 
 DEVICE *sim_devices[] = {
     &cpu_dev,
@@ -170,6 +172,8 @@ DEVICE *sim_devices[] = {
     &rz_dev,
     &sq_dev,
     &ng1_dev,
+    &midi_dev,
+    &hal2_dev,
     &cr_dev,
     &lp_dev,
     NULL

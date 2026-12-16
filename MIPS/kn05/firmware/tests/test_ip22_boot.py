@@ -292,10 +292,58 @@ def test_irix_ng1_x11_and_reboot():
         safe_close_proc(proc, master)
 
 
+def test_midi_device():
+    """Verify IP22 MIDI device (SHOW MIDI, LOOPBACK, FILE:<path>, DETACH)."""
+    bin_path = SIMH
+    midi_out = "/tmp/ip22_midi_test.bin"
+    if os.path.exists(midi_out):
+        os.remove(midi_out)
+    script = (
+        "show midi\n"
+        "attach midi loopback\n"
+        "show midi\n"
+        f"attach midi file:{midi_out}\n"
+        "detach midi\n"
+        "exit\n"
+    )
+    res = subprocess.run([bin_path], input=script, text=True, capture_output=True, timeout=15)
+    assert res.returncode == 0, f"MIDI test failed: {res.stdout}\n{res.stderr}"
+    assert "LOOPBACK" in res.stdout, f"Missing LOOPBACK in SHOW MIDI:\n{res.stdout}"
+    assert os.path.exists(midi_out), "FILE:<path> did not create output file"
+    os.remove(midi_out)
+    print("[PASS] IP22 MIDI device (SHOW/LOOPBACK/FILE/DETACH)")
+
+
+def test_hal2_device():
+    """Verify IP22 HAL2 audio device (SHOW HAL2, HEADLESS, WAV attach/detach)."""
+    bin_path = SIMH
+    wav_out = "/tmp/ip22_hal2_test.wav"
+    if os.path.exists(wav_out):
+        os.remove(wav_out)
+    script = (
+        "set hal2 headless\n"
+        "show hal2\n"
+        f"attach hal2 {wav_out}\n"
+        "detach hal2\n"
+        "exit\n"
+    )
+    res = subprocess.run([bin_path], input=script, text=True, capture_output=True, timeout=15)
+    assert res.returncode == 0, f"HAL2 test failed: {res.stdout}\n{res.stderr}"
+    assert "HEADLESS" in res.stdout and "48000 Hz" in res.stdout, f"Unexpected SHOW HAL2:\n{res.stdout}"
+    assert os.path.exists(wav_out) and os.path.getsize(wav_out) >= 44, "HAL2 WAV header missing"
+    with open(wav_out, "rb") as f:
+        hdr = f.read(12)
+    assert hdr[:4] == b"RIFF" and hdr[8:12] == b"WAVE", f"Invalid WAV header: {hdr!r}"
+    os.remove(wav_out)
+    print("[PASS] IP22 HAL2 audio device (SHOW/HEADLESS/WAV)")
+
+
 def main():
     install_watchdog(480.0, os.path.basename(__file__))
     test_models()
     test_ng1_device()
+    test_midi_device()
+    test_hal2_device()
     test_arcs_and_ip2xboot()
     test_irix_ng1_x11_and_reboot()
     print("All SGI IP22/IP24 checks PASSED!")

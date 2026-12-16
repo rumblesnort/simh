@@ -42,6 +42,11 @@ extern void ioasic_irq_set(uint32 bit);
 extern t_bool ioasic_scc1_rx_dma_put(uint8 ch);
 extern void ioasic_irq_clr(uint32 bit);
 extern void mips_lp_putchar(uint8 ch);
+#if defined(MIPS_MACH_IP22)
+extern t_bool ip22_midi_is_attached(void);
+extern void ip22_midi_tx_byte(uint8 b);
+extern t_bool ip22_midi_rx_pop(uint8 *out);
+#endif
 #if !defined(MIPS_MACH_NEWS5000) && !defined(MIPS_MACH_NEWS3400) && !defined(MIPS_MACH_IP22)
 extern void mips_lk201_reset(void);
 extern void mips_lk201_kbd_tx(uint8 byte);
@@ -63,6 +68,7 @@ typedef struct {
     uint16 rx_tail;
     uint16 rx_count;
     t_bool tx_pending;
+    t_bool tx_armed;
 } SCC_CHAN;
 
 typedef struct {
@@ -98,7 +104,7 @@ static const char *scc0_description(DEVICE *dptr)
 #elif defined(MIPS_MACH_NEWS5000) || defined(MIPS_MACH_NEWS3400)
     return "Zilog Z85230/Z8530 ESCC, Ch A serial console / Ch B aux serial";
 #elif defined(MIPS_MACH_IP22)
-    return "Zilog Z8530 Dual SCC (IOC2), PA 0x1FBD9830, Ch A serial console / Ch B aux serial";
+    return "Zilog Z8530 Dual SCC (IOC2), PA 0x1FBD9830, Ch B ttyd1 console / Ch A ttyd2 aux & MIDI";
 #else
     return "Zilog Z8530 Dual SCC0, PA 0x1F900000, Ch B LK201 keyboard / Ch A VSXXX mouse & aux serial";
 #endif
@@ -244,17 +250,17 @@ static t_stat scc0_rx_svc(UNIT *uptr)
     }
     sim_activate(uptr, uptr->wait);
 #elif defined(MIPS_MACH_IP22)
-    int32 ch = sim_poll_kbd();
-    if (ch >= SCPE_KFLAG) {
-        uint8 c = (uint8)(ch & 0xFF);
-        uint32 ch_idx = (scc[0].ch[0].wr[3] & 0x01u) ? 0u : 1u; /* Ch B if IRIX du RX enabled, else Ch A */
-        SCC_CHAN *ca = &scc[0].ch[ch_idx];
-        if (ca->rx_count < SCC_RX_FIFO_SIZE) {
-            ca->rx_fifo[ca->rx_tail] = c;
-            ca->rx_tail = (ca->rx_tail + 1) % SCC_RX_FIFO_SIZE;
-            ca->rx_count++;
-            ca->rr[0] |= 0x01;
-            scc_update_irq(0);
+    {
+        int32 ch = sim_poll_kbd();
+        if (ch >= SCPE_KFLAG) {
+            uint8 c = (uint8)(ch & 0xFF);
+            uint32 ch_idx = (scc[0].ch[0].wr[3] & 0x01u) ? 0u : 1u; /* Ch B if IRIX du RX enabled, else Ch A */
+            scc_push_rx(0, ch_idx, c);
+        }
+        if ((scc[0].ch[0].wr[3] & 0x01u) && ip22_midi_is_attached()) {
+            uint8 mb;
+            while (ip22_midi_rx_pop(&mb))
+                scc_push_rx(0, 1u, mb); /* Ch A = ttyd2 MIDI */
         }
     }
     sim_activate(uptr, uptr->wait);
@@ -289,20 +295,30 @@ static t_stat scc1_rx_svc(UNIT *uptr)
 
 static t_stat scc0_tx_svc(UNIT *uptr)
 {
-    scc[0].ch[0].rr[0] |= 0x04;
-    scc[0].ch[1].rr[0] |= 0x04;
-    scc[0].ch[0].tx_pending = TRUE;
-    scc[0].ch[1].tx_pending = TRUE;
+    int i;
+    (void)uptr;
+    for (i = 0; i < 2; i++) {
+        if (scc[0].ch[i].tx_armed) {
+            scc[0].ch[i].rr[0] |= 0x04;
+            scc[0].ch[i].tx_pending = TRUE;
+            scc[0].ch[i].tx_armed = FALSE;
+        }
+    }
     scc_update_irq(0);
     return SCPE_OK;
 }
 
 static t_stat scc1_tx_svc(UNIT *uptr)
 {
-    scc[1].ch[0].rr[0] |= 0x04;
-    scc[1].ch[1].rr[0] |= 0x04;
-    scc[1].ch[0].tx_pending = TRUE;
-    scc[1].ch[1].tx_pending = TRUE;
+    int i;
+    (void)uptr;
+    for (i = 0; i < 2; i++) {
+        if (scc[1].ch[i].tx_armed) {
+            scc[1].ch[i].rr[0] |= 0x04;
+            scc[1].ch[i].tx_pending = TRUE;
+            scc[1].ch[i].tx_armed = FALSE;
+        }
+    }
     scc_update_irq(1);
     return SCPE_OK;
 }
@@ -369,7 +385,9 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
         if (chip == 0 && ch_idx == 1)
             sim_putchar(val);
 #elif defined(MIPS_MACH_IP22)
-        if (chip == 0)
+        if (chip == 0 && ch_idx == 1u && (scc[0].ch[0].wr[3] & 0x01u) && ip22_midi_is_attached())
+            ip22_midi_tx_byte(val);
+        else if (chip == 0)
             sim_putchar(val);
 #else
         if (chip == 1 && ch_idx == 0)
@@ -389,6 +407,7 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
 #endif
         c->rr[0] &= ~0x04;
         c->tx_pending = FALSE;
+        c->tx_armed = TRUE;
         sim_activate((chip == 1) ? &scc1_unit[1] : &scc0_unit[1], 200);
         scc_update_irq(chip & 1u);
     } else {
@@ -411,7 +430,9 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
             if (chip == 0 && ch_idx == 1)
                 sim_putchar(val);
 #elif defined(MIPS_MACH_IP22)
-            if (chip == 0)
+            if (chip == 0 && ch_idx == 1u && (scc[0].ch[0].wr[3] & 0x01u) && ip22_midi_is_attached())
+                ip22_midi_tx_byte(val);
+            else if (chip == 0)
                 sim_putchar(val);
 #else
             if (chip == 1 && ch_idx == 0)
@@ -431,6 +452,7 @@ void mips_scc_write(uint32 chip, uint32 offset, uint32 data)
 #endif
             c->rr[0] &= ~0x04;
             c->tx_pending = FALSE;
+            c->tx_armed = TRUE;
             sim_activate((chip == 1) ? &scc1_unit[1] : &scc0_unit[1], 200);
             c->reg_ptr = 0;
             scc_update_irq(chip & 1u);
