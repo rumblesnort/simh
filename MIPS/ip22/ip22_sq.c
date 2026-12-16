@@ -149,6 +149,57 @@ static void sq_rx_callback(int status)
     (void)status;
 }
 
+static void sq_deliver_rx(const uint8 *data, uint32 rx_len)
+{
+    uint32 desc = sq.rx_nbdp;
+    uint32 cbp, bc, nbdp, max_len, avail, copy_len, rem, new_bc, i;
+
+    if (desc == 0 || !(sq.rx_ctrl & SQ_DMA_ACTIVE))
+        return;
+
+    cbp = sq_read_be32(desc);
+    bc = sq_read_be32(desc + 4u);
+    nbdp = sq_read_be32(desc + 8u);
+    max_len = bc & 0x3FFFu;
+
+    if (sq.rx_dbg_cnt < 30u) {
+        sq.rx_dbg_cnt++;
+        sim_debug(0x01, &sq_dev, "SQ RX arrived len=%u rx_ctrl=0x%08X rx_nbdp=0x%08X desc_cbp=0x%08X desc_bc=0x%08X\n",
+                  rx_len, sq.rx_ctrl, sq.rx_nbdp, cbp, bc);
+    }
+
+    if (cbp == 0 || max_len < 64u)
+        return;
+    avail = max_len - 3u;
+    copy_len = (rx_len < avail) ? rx_len : avail;
+    if (copy_len < 60u && avail >= 60u)
+        copy_len = 60u;
+    rem = max_len - (copy_len + 3u);
+    new_bc = (bc & ~(HPCDMA_OWN | HPCDMA_BCNT)) | HPCDMA_EORP | (rem & HPCDMA_BCNT);
+
+    if (sq.rx_dbg_cnt < 30u) {
+        sq.rx_dbg_cnt++;
+        sim_debug(0x01, &sq_dev, "SQ RX deliver desc=0x%08X cbp=0x%08X bc=0x%08X->0x%08X nbdp=0x%08X len=%u\n",
+                  desc, cbp, bc, new_bc, nbdp, rx_len);
+    }
+
+    mips_phys_write_debug((t_uint64)cbp + 0u, 1, 0u);
+    mips_phys_write_debug((t_uint64)cbp + 1u, 1, 0u);
+    for (i = 0; i < copy_len; i++)
+        mips_phys_write_debug((t_uint64)cbp + 2u + i, 1, (i < rx_len) ? data[i] : 0u);
+    mips_phys_write_debug((t_uint64)cbp + 2u + copy_len, 1, 0x20u); /* SEEQ_RSTAT_GOOD */
+    mips_ifetch_invalidate_phys((t_uint64)cbp, copy_len + 3u);
+    sq_write_be32(desc + 4u, new_bc);
+    sq.rx_cbp = cbp + copy_len + 3u;
+    sq.rx_nbdp = nbdp;
+    sq.rx_bc = new_bc;
+    if (bc & 0x80000000u)
+        sq.rx_ctrl &= ~SQ_DMA_ACTIVE;
+    sq.rx_status = 0x20u;
+    sq.rx_irq = TRUE;
+    sq_update_irq();
+}
+
 static void sq_tx_flush(void)
 {
     uint8 pkt[1536];
@@ -202,6 +253,15 @@ static void sq_tx_flush(void)
                           pkt[6], pkt[7], pkt[8], pkt[9], pkt[10], pkt[11],
                           pkt[12], pkt[13]);
             }
+            if ((sq.rx_ctrl & SQ_DMA_ACTIVE) && sq.rx_nbdp != 0 &&
+                (memcmp(pkt, sq.mac, 6) == 0 ||
+                 (pkt[12] == 0x90u && pkt[13] == 0x00u) ||
+                 ((sq.rx_cmd & 0x80u) != 0u &&
+                  memcmp(pkt, "\xFF\xFF\xFF\xFF\xFF\xFF", 6) == 0 &&
+                  memcmp(pkt + 6, sq.mac, 6) == 0 && len <= 64u) ||
+                 ((sq.rx_cmd & 0xC0u) == 0xC0u && memcmp(pkt + 6, sq.mac, 6) == 0 && len <= 64u))) {
+                sq_deliver_rx(pkt, len);
+            }
             len = 0;
         }
         if (bc & 0x80000000u)
@@ -223,51 +283,7 @@ static t_stat sq_svc(UNIT *uptr)
     sim_activate(uptr, uptr->wait);
     if ((sq.rx_ctrl & SQ_DMA_ACTIVE) && sq.rx_nbdp != 0 &&
         eth_read(&sq.eth, &rxp, NULL) > 0) {
-        uint32 desc = sq.rx_nbdp;
-        uint32 cbp = sq_read_be32(desc);
-        uint32 bc = sq_read_be32(desc + 4u);
-        uint32 nbdp = sq_read_be32(desc + 8u);
-        uint32 max_len = bc & 0x3FFFu;
-        uint32 avail, copy_len, rem, new_bc, i;
-
-        if (sq.rx_dbg_cnt < 30u) {
-            sq.rx_dbg_cnt++;
-            sim_debug(0x01, &sq_dev, "SQ RX arrived len=%u rx_ctrl=0x%08X rx_nbdp=0x%08X desc_cbp=0x%08X desc_bc=0x%08X\n",
-                      rxp.len, sq.rx_ctrl, sq.rx_nbdp, cbp, bc);
-        }
-
-        if (cbp == 0 || max_len < 64u)
-            return SCPE_OK;
-        avail = max_len - 3u;
-        copy_len = (rxp.len < avail) ? rxp.len : avail;
-        if (copy_len < 60u && avail >= 60u) {
-            memset(rxp.msg + copy_len, 0, 60u - copy_len);
-            copy_len = 60u;
-        }
-        rem = max_len - (copy_len + 3u);
-        new_bc = (bc & ~(HPCDMA_OWN | HPCDMA_BCNT)) | HPCDMA_EORP | (rem & HPCDMA_BCNT);
-
-        if (sq.rx_dbg_cnt < 30u) {
-            sq.rx_dbg_cnt++;
-            sim_debug(0x01, &sq_dev, "SQ RX deliver desc=0x%08X cbp=0x%08X bc=0x%08X->0x%08X nbdp=0x%08X len=%u\n",
-                      desc, cbp, bc, new_bc, nbdp, rxp.len);
-        }
-
-        mips_phys_write_debug((t_uint64)cbp + 0u, 1, 0u);
-        mips_phys_write_debug((t_uint64)cbp + 1u, 1, 0u);
-        for (i = 0; i < copy_len; i++)
-            mips_phys_write_debug((t_uint64)cbp + 2u + i, 1, rxp.msg[i]);
-        mips_phys_write_debug((t_uint64)cbp + 2u + copy_len, 1, 0x20u); /* SEEQ_RSTAT_GOOD */
-        mips_ifetch_invalidate_phys((t_uint64)cbp, copy_len + 3u);
-        sq_write_be32(desc + 4u, new_bc);
-        sq.rx_cbp = cbp + copy_len + 3u;
-        sq.rx_nbdp = nbdp;
-        sq.rx_bc = new_bc;
-        if (bc & 0x80000000u)
-            sq.rx_ctrl &= ~SQ_DMA_ACTIVE;
-        sq.rx_status = 0x20u;
-        sq.rx_irq = TRUE;
-        sq_update_irq();
+        sq_deliver_rx(rxp.msg, rxp.len);
     }
     return SCPE_OK;
 }

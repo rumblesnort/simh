@@ -133,6 +133,110 @@ static uint32 imc_gio64arb = 0x00000000u;
 static uint32 imc_rpss_div = 0x00000100u;
 static uint32 imc_rpss_t0 = 0;
 
+/* IMC Virtual DMA (VDMA) state ([SGI-MC], Linux sgimc.h) */
+static uint32 vdma_ctl = 0;
+static uint32 vdma_cause = 0;
+static uint32 vdma_pte = 0;
+static uint32 vdma_memadr = 0;
+static uint32 vdma_mode = 0;
+static uint32 vdma_size = 0;
+static uint32 vdma_stride = 0;
+static uint32 vdma_gio_adrs = 0;
+static uint32 vdma_run = 0;
+static uint32 imc_dbg_cnt = 0;
+
+static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_write);
+static t_uint64 be_load(const uint8 *buf, uint32 off, uint32 width);
+static void be_store(uint8 *buf, uint32 off, uint32 width, t_uint64 val);
+static uint32 ram_be_load32(uint32 ram_off);
+
+static t_uint64 ip22_vdma_translate(uint32 vaddr)
+{
+    uint32 pte_base, pte_addr, pte;
+    if ((vdma_mode & 0x0001u) == 0u || (vdma_ctl & 0x0010u) == 0u)
+        return (t_uint64)vaddr;
+    pte_base = vdma_pte & 0x1FFFF000u;
+    pte_addr = pte_base + ((vaddr >> 12) * 4u);
+    pte = ram_be_load32(pte_addr - (uint32)IP22_RAM_BASE);
+    if ((pte & 0x02u) == 0u) /* Valid bit in R4000 EntryLo */
+        return (t_uint64)vaddr;
+    return (t_uint64)(((pte >> 6) << 12) | (vaddr & 0x0FFFu));
+}
+
+static void ip22_vdma_exec(void)
+{
+    uint32 lines = (vdma_size >> 16) & 0xFFFFu;
+    uint32 bytes_per_line = vdma_size & 0xFFFFu;
+    int32 stride = (int32)(int16)(vdma_stride & 0xFFFFu);
+    t_bool gio_inc = ((vdma_mode & 0x0008u) != 0u);
+    t_bool is_fill = ((vdma_mode & 0x0002u) != 0u);
+    t_bool gio_to_mem = ((vdma_mode & 0x0004u) != 0u);
+    uint32 mem = vdma_memadr;
+    uint32 gio = vdma_gio_adrs;
+    uint32 y;
+
+    if (lines == 0u || bytes_per_line == 0u) {
+        if (imc_dbg_cnt < 2000u) {
+            imc_dbg_cnt++;
+            sim_debug(0x02, &ip22_dev,
+                      "VDMA_EXEC(noop) ctl=0x%08X pte=0x%08X mem=0x%08X mode=0x%08X size=0x%08X stride=0x%08X gio=0x%08X\n",
+                      vdma_ctl, vdma_pte, vdma_memadr, vdma_mode, vdma_size, vdma_stride, vdma_gio_adrs);
+        }
+        vdma_run = 0u;
+        vdma_cause |= 0x08u;
+        ip22_int_set_local0(INT2_L0_GDMA);
+        return;
+    }
+    if (imc_dbg_cnt < 2000u) {
+        imc_dbg_cnt++;
+        sim_debug(0x02, &ip22_dev,
+                  "VDMA_EXEC ctl=0x%08X pte=0x%08X mem=0x%08X mode=0x%08X size=0x%08X(L=%u,B=%u) stride=%d gio=0x%08X pa0=0x%08X\n",
+                  vdma_ctl, vdma_pte, vdma_memadr, vdma_mode, vdma_size, lines, bytes_per_line, stride, vdma_gio_adrs,
+                  (uint32)ip22_vdma_translate(mem));
+    }
+    if (lines > 4096u)
+        lines = 4096u;
+    if (bytes_per_line > 16384u)
+        bytes_per_line = 16384u;
+
+    vdma_run = 1u;
+    for (y = 0; y < lines; y++) {
+        uint32 rem = bytes_per_line;
+        uint32 cur_mem = mem;
+        while (rem >= 2u) {
+            uint32 chunk = (rem >= 4u) ? 4u : 2u;
+            t_uint64 pa = ip22_vdma_translate(cur_mem);
+            t_uint64 val = 0;
+            if (gio_to_mem) {
+                ip22_phys_rw((t_uint64)gio, chunk, &val, FALSE);
+                if (pa >= IP22_RAM_BASE && pa + chunk <= IP22_RAM_BASE + ip22_ram_size)
+                    be_store(ip22_ram, (uint32)(pa - IP22_RAM_BASE), chunk, val);
+            } else {
+                if (is_fill) {
+                    val = ((t_uint64)vdma_memadr << 32) | (t_uint64)vdma_memadr;
+                } else if (pa >= IP22_RAM_BASE && pa + chunk <= IP22_RAM_BASE + ip22_ram_size) {
+                    val = be_load(ip22_ram, (uint32)(pa - IP22_RAM_BASE), chunk);
+                }
+                ip22_phys_rw((t_uint64)gio, chunk, &val, TRUE);
+            }
+            if (!is_fill)
+                cur_mem += chunk;
+            if (gio_inc)
+                gio += chunk;
+            rem -= chunk;
+        }
+        if (!is_fill)
+            mem = (uint32)((int32)(cur_mem) + stride);
+    }
+
+    vdma_memadr = mem;
+    vdma_gio_adrs = gio;
+    vdma_size = 0u;
+    vdma_run = 0x08u; /* VDMA complete */
+    vdma_cause |= 0x08u; /* VDMA complete */
+    ip22_int_set_local0(INT2_L0_GDMA);
+}
+
 static uint8 int_local0_stat = 0;
 static uint8 int_local0_mask = 0;
 static uint8 int_local1_stat = 0;
@@ -2019,7 +2123,7 @@ static void arcs_exec_cmd(uint32 line_va)
 #include "sim_video.h"
 #endif
 
-#define IP22_KBC_Q_SIZE 64u
+#define IP22_KBC_Q_SIZE 256u
 
 typedef struct {
     uint8 data;
@@ -2384,6 +2488,8 @@ void ip22_kbc_mouse_event(int32 dx, int32 dy, t_bool b1, t_bool b2, t_bool b3)
     if (b2) hdr |= 0x04u;
     if (dx < 0) hdr |= 0x10u;
     if (dy_ps2 < 0) hdr |= 0x20u;
+    if (kbc_cnt + 3u > IP22_KBC_Q_SIZE)
+        return;
     kbc_push(hdr, 1u);
     kbc_push((uint8)(dx & 0xFF), 1u);
     kbc_push((uint8)(dy_ps2 & 0xFF), 1u);
@@ -2468,6 +2574,30 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
             case IMC_CPUCTRL1: imc_cpuctrl1 = (uint32)*val; break;
             case IMC_GIO64ARB: imc_gio64arb = (uint32)*val; break;
             case IMC_RPSS_DIV: imc_rpss_div = (uint32)*val; break;
+            case IMC_DMA_CTL:  vdma_ctl = (uint32)*val; break;
+            case IMC_DMA_CAUSE:
+                vdma_cause &= ~(uint32)*val;
+                if ((uint32)*val == 0u)
+                    vdma_cause = 0u;
+                if (vdma_cause == 0u) {
+                    vdma_run = 0u;
+                    ip22_int_clr_local0(INT2_L0_GDMA);
+                }
+                break;
+            case IMC_DMA_MEMADR:
+            case IMC_DMA_MEMADR_D:
+                vdma_memadr = (uint32)*val;
+                break;
+            case IMC_DMA_MODE:   vdma_mode = (uint32)*val; break;
+            case IMC_DMA_SIZE:   vdma_size = (uint32)*val; break;
+            case IMC_DMA_STRIDE: vdma_stride = (uint32)*val; break;
+            case IMC_DMA_GIO_ADRS:
+                vdma_gio_adrs = (uint32)*val;
+                ip22_vdma_exec();
+                break;
+            case IMC_DMA_STDMA:
+                ip22_vdma_exec();
+                break;
             default: break;
             }
         } else {
@@ -2478,6 +2608,15 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
             case IMC_SYSID:    v = m->imc_sysid; break;
             case IMC_RPSS_DIV: v = imc_rpss_div; break;
             case IMC_GIO64ARB: v = imc_gio64arb; break;
+            case IMC_DMA_CTL:  v = vdma_ctl; break;
+            case IMC_DMA_CAUSE: v = vdma_cause; break;
+            case IMC_DMA_MEMADR:
+            case IMC_DMA_MEMADR_D: v = vdma_memadr; break;
+            case IMC_DMA_MODE:   v = vdma_mode; break;
+            case IMC_DMA_SIZE:   v = vdma_size; break;
+            case IMC_DMA_STRIDE: v = vdma_stride; break;
+            case IMC_DMA_GIO_ADRS: v = vdma_gio_adrs; break;
+            case IMC_DMA_RUN:  v = vdma_run; break;
             case IMC_MEMCFG0:
             {
                 uint32 mb = (uint32)(ip22_ram_size >> 20);
@@ -2516,6 +2655,11 @@ static t_bool ip22_phys_rw(t_uint64 pa, uint32 width, t_uint64 *val, t_bool is_w
             default: break;
             }
             *val = v;
+        }
+        if (off >= 0x0100u && off != IMC_RPSS && imc_dbg_cnt < 2000u) {
+            imc_dbg_cnt++;
+            sim_debug(0x02, &ip22_dev, "IMC %c off=0x%04X w=%u val=0x%08X\n",
+                      is_write ? 'W' : 'R', off, width, (uint32)*val);
         }
         ip22_io_log_once(pa, is_write, "IMC", width, (uint32)*val);
         return TRUE;

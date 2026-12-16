@@ -61,7 +61,7 @@
 
 /* Physical Address Map ([SGI-MC], [SGI-HPC3], [NETBSD-SGI]) */
 #define IP22_PHYS_IMC_BASE      0x1FA00000ULL
-#define IP22_PHYS_IMC_END       0x1FA02000ULL
+#define IP22_PHYS_IMC_END       0x1FA03000ULL
 
 #define IP22_PHYS_NG1_BASE      0x1F0F0000ULL
 #define IP22_PHYS_NG1_SIZE      0x00010000u
@@ -110,6 +110,18 @@
 #define IMC_CPU_ERRSTAT         0x00ECu
 #define IMC_GIO_ERRSTAT         0x00FCu
 #define IMC_RPSS                0x1004u
+
+/* IMC Virtual DMA (VDMA) registers ([SGI-MC], Linux sgimc.h) */
+#define IMC_DMA_CAUSE           0x0164u
+#define IMC_DMA_CTL             0x016Cu
+#define IMC_DMA_MEMADR          0x2004u
+#define IMC_DMA_MEMADR_D        0x200Cu
+#define IMC_DMA_SIZE            0x2014u
+#define IMC_DMA_STRIDE          0x201Cu
+#define IMC_DMA_GIO_ADRS        0x202Cu
+#define IMC_DMA_MODE            0x2034u
+#define IMC_DMA_STDMA           0x203Cu
+#define IMC_DMA_RUN             0x204Cu
 
 /* INT2 / INT3 register offsets ([NETBSD-SGI] int2reg.h) */
 #define INT2_LOCAL0_STATUS      0x03u
