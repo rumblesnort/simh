@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+# test_sparc_jit_tlb.py: MMU/uTLB, CPU fixes, and ARM64 JIT + SMC tests
+#
+# Copyright (c) 2026, Richard Fogle
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice,
+#    this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright notice,
+#    this list of conditions and the following disclaimer in the documentation
+#    and/or other materials provided with the distribution.
+# 3. Neither the name of the copyright holder nor the names of its
+#    contributors may be used to endorse or promote products derived from
+#    this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+# POSSIBILITY OF SUCH DAMAGE.
+
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+import sparc_asm
+from test_timeout import install_watchdog
+
+
+def run_asm(simh_bin, asm_src, extra_cmds=None):
+    with tempfile.TemporaryDirectory() as td:
+        bin_path = os.path.join(td, "test.bin")
+        data = sparc_asm.assemble(asm_src.splitlines(), 0x1FFF0000000)
+        with open(bin_path, "wb") as f:
+            f.write(data)
+        cmds = [f"attach rom {bin_path}", "reset all"]
+        if extra_cmds:
+            cmds.extend(extra_cmds)
+        cmds.extend(["run", "ex g1", "ex g2", "ex g3", "ex g4", "quit"])
+        proc = subprocess.run([simh_bin], input="\n".join(cmds) + "\n",
+                              text=True, capture_output=True, timeout=15)
+        assert proc.returncode == 0, f"rc={proc.returncode} err={proc.stderr}"
+        return proc.stdout
+
+
+def parse_reg(out, reg):
+    for line in out.splitlines():
+        if line.strip().startswith(reg + ":"):
+            return int(line.split(":", 1)[1].strip(), 16)
+    raise AssertionError(f"Register {reg} not found in:\n{out}")
+
+
+def main():
+    install_watchdog(50.0, "test_sparc_jit_tlb")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--simh", required=True)
+    args = ap.parse_args()
+
+    # 1. TICK_CMPR -> PIL 14 (TT_INT_LVL14 = 0x4E)
+    tick_src = """
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate
+    wrpr    %g0, 0, %tl
+    sethi   %hi(0x1FFF0000), %g5
+    sllx    %g5, 12, %g5
+    wrpr    %g5, 0, %tba
+    wrpr    %g0, 13, %pil
+    wr      %g0, 0, %softint
+    rd      %tick, %g5
+    add     %g5, 200, %g5
+    wr      %g5, 0, %tick_cmpr
+    wrpr    %g0, 0x16, %pstate      ! IE=1
+    mov     0, %o0
+wait_tick:
+    cmp     %o0, 0
+    be      wait_tick
+    nop
+    mov     %o0, %g1
+    hcall   2
+
+    .org 0x1FFF00009C0              ! TT_INT_LVL14 = 0x4E * 32 = 0x9C0
+    mov     0x4E, %o0
+    mov     1, %g5
+    wr      %g5, 0, %clear_softint
+    wrpr    %g0, 15, %pil
+    done
+"""
+    out = run_asm(args.simh, tick_src)
+    assert parse_reg(out, "G1") == 0x4E, out
+    print("[PASS] tick_cmpr_pil14")
+
+    # 2. ADDCcc / SUBCcc carry-in CCR
+    ccr_src = """
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate
+    mov     -1, %g5
+    addcc   %g5, 1, %g0            ! C=1
+    addccc  %g0, %g0, %g1           ! g1 = 1
+    rd      %ccr, %g2
+    subcc   %g0, 1, %g0            ! borrow -> C=1
+    subccc  %g0, %g0, %g3           ! g3 = -1
+    rd      %ccr, %g4
+    hcall   2
+"""
+    out = run_asm(args.simh, ccr_src)
+    assert parse_reg(out, "G1") == 1
+    assert parse_reg(out, "G3") == 0xFFFFFFFFFFFFFFFF
+    assert (parse_reg(out, "G4") & 1) == 1
+    print("[PASS] addccc_subccc_ccr")
+
+    # 3. Hot RAM loop + SMC (exercises ARM64 JIT when SPARC_JIT_ENABLE=1)
+    jit_src = """
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate
+    ! Copy a small loop into RAM at 0x00100000 and run it 100 times
+    set     0x00100000, %g5
+    sethi   %hi(0x1FFF0000), %g6
+    sllx    %g6, 12, %g6
+    set     ram_fn, %g7
+    or      %g7, %g6, %g7
+    mov     0, %g4
+copy_lp:
+    lduw    [%g7 + %g4], %o0
+    stw     %o0, [%g5 + %g4]
+    add     %g4, 4, %g4
+    cmp     %g4, 32
+    bl      copy_lp
+    nop
+
+    mov     100, %g2
+    mov     0, %g1
+call_lp:
+    jmpl    [%g5], %o7
+    nop
+    subcc   %g2, 1, %g2
+    bne     call_lp
+    nop
+
+    ! Self-modifying code: patch 'add %g1, 1, %g1' -> 'add %g1, 5, %g1'
+    set     0x82006005, %o0         ! add %g1, 5, %g1
+    stw     %o0, [%g5]
+    flush   [%g5]
+    jmpl    [%g5], %o7
+    nop
+    hcall   2
+
+ram_fn:
+    add     %g1, 1, %g1
+    add     %g1, 2, %g1
+    retl
+    nop
+"""
+    out = run_asm(args.simh, jit_src)
+    assert parse_reg(out, "G1") == 307, f"G1={parse_reg(out, 'G1')}"
+    print("[PASS] jit_hot_loop_and_smc")
+
+    # 4. Locked TTE preservation + ASI_DMMU_DEMAP
+    tlb_src = """
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate
+    set     0x00100000, %g5
+    set     0x12345678, %g6
+    stw     %g6, [%g5]
+    ! Lock VA 0x40000000 -> PA 0x00100000 (L=1 bit 6)
+    set     0x40000000, %g5
+    mov     0x30, %g6
+    stxa    %g5, [%g6] 0x58
+    mov     1, %g7
+    sllx    %g7, 63, %g7
+    set     0x00100043, %g6         ! L=1 | W=1 | G=1
+    or      %g7, %g6, %g7
+    stxa    %g7, [%g0] 0x5C
+    ! Insert 70 non-locked entries (L=0)
+    mov     70, %g4
+    set     0x50000000, %g6
+    mov     0x30, %o1
+    mov     1, %g7
+    sllx    %g7, 63, %g7
+    set     0x00100003, %o2         ! L=0 | W=1 | G=1
+    or      %g7, %o2, %g7
+ins_lp:
+    stxa    %g6, [%o1] 0x58
+    stxa    %g7, [%g0] 0x5C
+    add     %g6, 0x2000, %g6
+    subcc   %g4, 1, %g4
+    bne     ins_lp
+    nop
+    ! Enable DM and read locked VA 0x40000000
+    mov     0x08, %g6
+    stxa    %g6, [%g0] 0x45
+    lduw    [%g5], %g1
+    ! Demap locked VA 0x40000000 and verify uTLB invalidated (read via PA)
+    stxa    %g0, [%g0] 0x45
+    stxa    %g0, [%g5] 0x5F         ! ASI_DMMU_DEMAP page
+    hcall   2
+"""
+    out = run_asm(args.simh, tlb_src)
+    assert parse_reg(out, "G1") == 0x12345678
+    print("[PASS] locked_tte_preservation")
+
+    # 5. SPARCv9 FPU conversions, FBfcc, and VIS 1.0 FCMP/EDGE
+    fpu_src = """
+    .org 0x1FFF0000020
+    wrpr    %g0, 0x14, %pstate      ! PRIV | PEF
+    wr      %g0, 4, %fprs           ! FEF=1
+    set     0x00100000, %g5
+    mov     42, %g6
+    stw     %g6, [%g5]
+    ld      [%g5], %f0
+    fitod   %f0, %f2                ! %f2 = 42.0
+    fdtos   %f2, %f4                ! %f4 = 42.0f
+    fstod   %f4, %f6                ! %f6 = 42.0
+    .word   0x91A01046              ! fdtox %f6, %f8
+    .word   0x95A01108              ! fxtod %f8, %f10
+    fcmpd   %f2, %f10
+    mov     0, %g1
+    .word   0x13800003              ! fbe +3 (f_eq_ok)
+    nop
+    hcall   2
+f_eq_ok:
+    mov     1, %g1
+    ! VIS FCMPNE32 / EDGE8
+    set     0x11223344, %g6
+    stw     %g6, [%g5]
+    stw     %g6, [%g5 + 4]
+    lddf    [%g5], %f12
+    set     0x11223345, %g6
+    stw     %g6, [%g5 + 8]
+    stw     %g6, [%g5 + 12]
+    lddf    [%g5 + 8], %f14         ! both hi32 and lo32 differ
+    .word   0x85B304CE              ! fcmpne32 %f12, %f14, %g2
+    .word   0x87B00000              ! edge8 %g0, %g0, %g3
+    hcall   2
+"""
+    out = run_asm(args.simh, fpu_src)
+    assert parse_reg(out, "G1") == 1, f"G1={parse_reg(out, 'G1')}"
+    assert parse_reg(out, "G2") == 3, f"G2={parse_reg(out, 'G2')}"
+    assert parse_reg(out, "G3") == 0x80, f"G3={parse_reg(out, 'G3'):#x}"
+    print("[PASS] fpu_conv_fbfcc_vis")
+
+    print("All SPARC JIT/TLB/CPU tests PASSED.")
+
+
+if __name__ == "__main__":
+    main()

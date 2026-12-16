@@ -1,5 +1,32 @@
 #!/usr/bin/env python3
-"""Clean-room SPARC v9 / Ultra 5 automated test suite."""
+# run_sparc_tests.py: Clean-room SPARC v9 / Ultra 5 automated test suite
+#
+# Copyright (c) 2026, Richard Fogle
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice,
+#    this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright notice,
+#    this list of conditions and the following disclaimer in the documentation
+#    and/or other materials provided with the distribution.
+# 3. Neither the name of the copyright holder nor the names of its
+#    contributors may be used to endorse or promote products derived from
+#    this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+# POSSIBILITY OF SUCH DAMAGE.
 
 import argparse
 import os
@@ -76,6 +103,10 @@ def main():
     mulx    %g1, %g2, %g2
     udivx   %g2, 3, %g2
     popc    0xFF, %g3
+    wr      %g0, 1, %y
+    mov     6, %g5
+    .word   0x8b214002              ! mulscc %g5, %g2, %g5 -> (6>>1) + 6 = 9
+    add     %g3, %g5, %g3           ! 8 + 9 = 17
     ba,a    skip_me
     mov     99, %g3
 skip_me:
@@ -94,7 +125,7 @@ sub_fn:
         g4 = parse_reg(out, "G4")
         assert g1 == 0x123456780, f"g1={g1:#x}"
         assert g2 == 0x123456780 * 2, f"g2={g2:#x}"
-        assert g3 == 8, f"g3={g3}"
+        assert g3 == 11 + (0x2468ACF00 & 0xFFFFFFFF), f"g3={g3:#x}"
         assert g4 == 42, f"g4={g4}"
         print(f"[PASS] {name}")
 
@@ -195,7 +226,7 @@ base_case:
     ! Read Sabre PCI Vendor/Device ID at 0x1FE01000000 (little-endian)
     sethi   %hi(0x1FE01000), %g5
     sllx    %g5, 12, %g5
-    lduwa   [%g5] 0x14, %g1         ! 0x00a08e10 in BE -> 0x108ea000 in LE
+    lduwa   [%g5] 0x1C, %g1         ! 0x00a08e10 in BE -> 0x108ea000 in LE
     ! Read M48T59 IDPROM format+machtype at 0x1FFF1001FD8
     sethi   %hi(0x1FFF1000), %g5
     sllx    %g5, 12, %g5

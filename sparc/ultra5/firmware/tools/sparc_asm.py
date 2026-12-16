@@ -1,5 +1,32 @@
 #!/usr/bin/env python3
-"""Clean-room two-pass SPARC v9 big-endian assembler."""
+# sparc_asm.py: Clean-room two-pass SPARC v9 big-endian assembler
+#
+# Copyright (c) 2026, Richard Fogle
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice,
+#    this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright notice,
+#    this list of conditions and the following disclaimer in the documentation
+#    and/or other materials provided with the distribution.
+# 3. Neither the name of the copyright holder nor the names of its
+#    contributors may be used to endorse or promote products derived from
+#    this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+# POSSIBILITY OF SUCH DAMAGE.
 
 import argparse
 import re
@@ -59,6 +86,7 @@ ALU_OP3 = {
     "addc": 0x08, "mulx": 0x09, "umul": 0x0A, "smul": 0x0B,
     "subc": 0x0C, "udivx": 0x0D, "udiv": 0x0E, "sdiv": 0x0F,
     "addcc": 0x10, "andcc": 0x11, "orcc": 0x12, "xorcc": 0x13,
+    "addc": 0x08, "subc": 0x0C, "addccc": 0x18, "subccc": 0x1C,
     "subcc": 0x14, "andncc": 0x15, "orncc": 0x16, "xnorcc": 0x17,
     "sdivx": 0x1D,
     "sll": 0x25, "srl": 0x26, "sra": 0x27,
@@ -280,6 +308,9 @@ def assemble(lines, base_addr):
                 rs1, is_i, op2 = parse_mem_arg(args[0], syms)
                 rd = REGS[args[1]]
                 word = enc_fmt3_imm(2, rd, 0x38, rs1, op2) if is_i else enc_fmt3_i(2, rd, 0x38, rs1, op2)
+            elif op == "flush":
+                rs1, is_i, op2 = parse_mem_arg(args[0], syms)
+                word = enc_fmt3_imm(2, 0, 0x3B, rs1, op2) if is_i else enc_fmt3_i(2, 0, 0x3B, rs1, op2)
             elif op == "rdpr":
                 word = enc_fmt3_i(2, REGS[args[1]], 0x2A, PREGS[args[0]], 0)
             elif op == "wrpr":

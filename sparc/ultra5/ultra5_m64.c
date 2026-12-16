@@ -1,0 +1,383 @@
+/* ultra5_m64.c: ATI Mach64 / 3D Rage II+ (SUNW,m64B) PCI Framebuffer
+
+   Copyright (c) 2026, Richard Fogle
+   SPDX-License-Identifier: BSD-3-Clause
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions are met:
+
+   1. Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+   2. Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+   3. Neither the name of the copyright holder nor the names of its
+      contributors may be used to endorse or promote products derived from
+      this software without specific prior written permission.
+
+   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+   AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+   IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+   ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+   LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+   SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+   CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+   ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+   POSSIBILITY OF SUCH DAMAGE.
+
+   Clean-Room Sources Cited:
+     [MACH64] ATI Technologies, 3D Rage II+ / Mach64 Register Reference Guide
+*/
+
+#include "ultra5_defs.h"
+#ifdef USE_SIM_VIDEO
+#include "sim_video.h"
+#endif
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define M64_DEFAULT_W       1152u
+#define M64_DEFAULT_H       900u
+#define M64_VRAM_SIZE       (4u * 1024u * 1024u)
+#define M64_REFRESH_TICKS   50000
+
+static struct {
+    uint8  *vram;
+    uint32 *fb_rgb;
+    uint8   palette[256][3];
+    uint32  regs[256];
+    uint32  aux[256];
+    uint8   pll[64];
+
+    uint8   dac_w_idx;
+    uint8   dac_r_idx;
+    uint8   dac_mask;
+    uint8   dac_comp;
+
+    uint32  width;
+    uint32  height;
+    t_bool  dirty;
+    t_bool  window_en;
+    t_bool  vid_open;
+} m64;
+
+static t_stat m64_svc(UNIT *uptr);
+static t_stat m64_reset(DEVICE *dptr);
+static t_stat m64_set_display(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
+static t_stat m64_show_display(FILE *st, UNIT *uptr, int32 val, CONST void *desc);
+static t_stat m64_set_snapshot(UNIT *uptr, int32 val, CONST char *cptr, void *desc);
+
+static const char *m64_description(DEVICE *dptr)
+{
+    (void)dptr;
+    return "ATI Mach64 / 3D Rage II+ PCI Framebuffer (SUNW,m64B, 1152x900, 4 MB VRAM)";
+}
+
+static MTAB m64_mod[] = {
+    { MTAB_XTD | MTAB_VDV, 1, "DISPLAY", "WINDOW", &m64_set_display, &m64_show_display, NULL, "Enable SDL2 display window" },
+    { MTAB_XTD | MTAB_VDV, 0, NULL,      "HEADLESS", &m64_set_display, NULL, NULL, "Disable display window (headless)" },
+    { MTAB_XTD | MTAB_VDV | MTAB_VALR, 0, NULL, "SNAPSHOT", &m64_set_snapshot, NULL, NULL, "Write PPM framebuffer snapshot" },
+    { 0 }
+};
+
+UNIT m64_unit = { UDATA(&m64_svc, 0, 0), M64_REFRESH_TICKS };
+DEVICE m64_dev = {
+    "M64", &m64_unit, NULL, m64_mod,
+    1, 16, 24, 4, 16, 32,
+    NULL, NULL, &m64_reset,
+    NULL, NULL, NULL, NULL, 0, 0, NULL,
+    NULL, NULL, NULL, NULL, NULL, &m64_description
+};
+
+static uint32 m64_bswap32(uint32 v)
+{
+    return ((v & 0xFFu) << 24) | ((v & 0xFF00u) << 8) |
+           ((v >> 8) & 0xFF00u) | ((v >> 24) & 0xFFu);
+}
+
+static uint16 m64_bswap16(uint16 v)
+{
+    return (uint16)(((v & 0xFFu) << 8) | ((v >> 8) & 0xFFu));
+}
+
+static void m64_ensure_vram(void)
+{
+    if (m64.vram == NULL)
+        m64.vram = (uint8 *)calloc(M64_VRAM_SIZE, 1u);
+    if (m64.fb_rgb == NULL)
+        m64.fb_rgb = (uint32 *)calloc((size_t)M64_DEFAULT_W * M64_DEFAULT_H, sizeof(uint32));
+}
+
+static void m64_gui_exec(void)
+{
+    uint32 dst_off_pitch = m64.regs[0x100u >> 2];
+    uint32 dst_yx = m64.regs[0x10Cu >> 2];
+    uint32 dst_hw = m64.regs[0x118u >> 2];
+    uint32 src_yx = m64.regs[0x18Cu >> 2];
+    uint32 dp_frgd = m64.regs[0x2C4u >> 2];
+    uint32 dp_src = m64.regs[0x2CCu >> 2];
+    uint32 pitch = ((dst_off_pitch >> 22) & 0x3FFu) * 8u;
+    uint32 base_off = (dst_off_pitch & 0xFFFFFu) * 8u;
+    int32 dx = (int32)(int16)(dst_yx >> 16);
+    int32 dy = (int32)(int16)(dst_yx & 0xFFFFu);
+    int32 w = (int32)(dst_hw >> 16);
+    int32 h = (int32)(dst_hw & 0xFFFFu);
+    int32 sx = (int32)(int16)(src_yx >> 16);
+    int32 sy = (int32)(int16)(src_yx & 0xFFFFu);
+    int32 y, x;
+
+    m64_ensure_vram();
+    if (m64.vram == NULL || pitch == 0u || w <= 0 || h <= 0)
+        return;
+
+    if ((dp_src & 0x700u) == 0x100u) {
+        /* Solid fill using DP_FRGD_CLR */
+        uint8 c = (uint8)(dp_frgd & 0xFFu);
+        for (y = 0; y < h; y++) {
+            uint32 row = base_off + (uint32)(dy + y) * pitch;
+            for (x = 0; x < w; x++) {
+                uint32 idx = row + (uint32)(dx + x);
+                if (idx < M64_VRAM_SIZE)
+                    m64.vram[idx] = c;
+            }
+        }
+        m64.dirty = TRUE;
+    } else if ((dp_src & 0x700u) == 0x300u) {
+        /* Screen-to-screen blit */
+        for (y = 0; y < h; y++) {
+            uint32 drow = base_off + (uint32)(dy + y) * pitch;
+            uint32 srow = base_off + (uint32)(sy + y) * pitch;
+            for (x = 0; x < w; x++) {
+                uint32 didx = drow + (uint32)(dx + x);
+                uint32 sidx = srow + (uint32)(sx + x);
+                if (didx < M64_VRAM_SIZE && sidx < M64_VRAM_SIZE)
+                    m64.vram[didx] = m64.vram[sidx];
+            }
+        }
+        m64.dirty = TRUE;
+    }
+}
+
+static uint32 m64_reg_read(uint32 reg)
+{
+    switch (reg) {
+    case 0x0090: { /* CLOCK_CNTL */
+        uint32 v = m64.regs[reg >> 2];
+        uint32 pll_addr = (v >> 10) & 0x3Fu;
+        return (v & ~0x00FF0000u) | ((uint32)m64.pll[pll_addr] << 16);
+    }
+    case 0x00C0: /* DAC_REGS */
+        return ((uint32)m64.dac_r_idx << 24) | ((uint32)m64.dac_mask << 16) | (uint32)m64.dac_w_idx;
+    case 0x00E0: /* CONFIG_CHIP_ID */
+        return 0x9A004754u;
+    case 0x00E4: /* CONFIG_STAT0 */
+        return 0x00000004u;
+    case 0x0310: /* FIFO_STAT */
+    case 0x0338: /* GUI_STAT */
+        return 0x00000000u;
+    default:
+        return m64.regs[reg >> 2];
+    }
+}
+
+static void m64_reg_write(uint32 reg, uint32 val)
+{
+    m64.regs[reg >> 2] = val;
+    if (reg == 0x0090u) {
+        if (val & 0x00000200u) { /* PLL_WR_EN */
+            uint32 pll_addr = (val >> 10) & 0x3Fu;
+            m64.pll[pll_addr] = (uint8)((val >> 16) & 0xFFu);
+        }
+    } else if (reg == 0x0118u || reg == 0x0114u) {
+        m64_gui_exec();
+    }
+}
+
+static void m64_dac_write_byte(uint32 b_off, uint8 v)
+{
+    switch (b_off & 3u) {
+    case 0u: m64.dac_w_idx = v; m64.dac_comp = 0u; break;
+    case 1u:
+        m64.palette[m64.dac_w_idx][m64.dac_comp++] = v;
+        if (m64.dac_comp >= 3u) {
+            m64.dac_comp = 0u;
+            m64.dac_w_idx++;
+        }
+        m64.dirty = TRUE;
+        break;
+    case 2u: m64.dac_mask = v; break;
+    case 3u: m64.dac_r_idx = v; m64.dac_comp = 0u; break;
+    }
+}
+
+t_uint64 ultra5_m64_read(uint32 off, uint32 size)
+{
+    m64_ensure_vram();
+    if (off < 0x400000u || (off >= 0x800000u && off < 0xC00000u)) {
+        uint32 voff = off & 0x3FFFFFu;
+        t_uint64 v = 0;
+        uint32 i;
+        if (m64.vram == NULL)
+            return 0;
+        for (i = 0; i < size && voff + i < M64_VRAM_SIZE; i++)
+            v = (v << 8) | m64.vram[voff + i];
+        return v;
+    }
+    if ((off >= 0x7FFC00u && off <= 0x7FFFFFu) || (off >= 0xFFFC00u && off <= 0xFFFFFFu)) {
+        uint32 reg = off & 0x3FFu;
+        uint32 v = m64_reg_read(reg & ~3u);
+        if (size == 4u) return (t_uint64)m64_bswap32(v);
+        if (size == 2u) return (t_uint64)m64_bswap16((uint16)((v >> ((reg & 2u) * 8u)) & 0xFFFFu));
+        return (t_uint64)((v >> ((reg & 3u) * 8u)) & 0xFFu);
+    }
+    if ((off >= 0x7FF800u && off <= 0x7FFBFFu) || (off >= 0xFFF800u && off <= 0xFFFBFFu)) {
+        uint32 reg = off & 0x3FFu;
+        uint32 v = m64.aux[reg >> 2];
+        if (size == 4u) return (t_uint64)m64_bswap32(v);
+        if (size == 2u) return (t_uint64)m64_bswap16((uint16)((v >> ((reg & 2u) * 8u)) & 0xFFFFu));
+        return (t_uint64)((v >> ((reg & 3u) * 8u)) & 0xFFu);
+    }
+    return 0;
+}
+
+void ultra5_m64_write(uint32 off, uint32 size, t_uint64 val)
+{
+    m64_ensure_vram();
+    if (off < 0x400000u || (off >= 0x800000u && off < 0xC00000u)) {
+        uint32 voff = off & 0x3FFFFFu;
+        uint32 i;
+        if (m64.vram == NULL)
+            return;
+        for (i = 0; i < size && voff + i < M64_VRAM_SIZE; i++)
+            m64.vram[voff + i] = (uint8)(val >> ((size - 1u - i) * 8u));
+        m64.dirty = TRUE;
+        return;
+    }
+    if ((off >= 0x7FFC00u && off <= 0x7FFFFFu) || (off >= 0xFFFC00u && off <= 0xFFFFFFu)) {
+        uint32 reg = off & 0x3FFu;
+        if (size == 1u && (reg & ~3u) == 0x00C0u) {
+            m64_dac_write_byte(reg & 3u, (uint8)val);
+            return;
+        }
+        if (size == 4u)
+            m64_reg_write(reg & ~3u, m64_bswap32((uint32)val));
+        else if (size == 2u)
+            m64_reg_write(reg & ~3u, (uint32)m64_bswap16((uint16)val));
+        else
+            m64_reg_write(reg & ~3u, (uint32)(val & 0xFFu));
+        return;
+    }
+    if ((off >= 0x7FF800u && off <= 0x7FFBFFu) || (off >= 0xFFF800u && off <= 0xFFFBFFu)) {
+        uint32 reg = off & 0x3FFu;
+        m64.aux[reg >> 2] = (size == 4u) ? m64_bswap32((uint32)val) : (uint32)val;
+    }
+}
+
+static t_stat m64_svc(UNIT *uptr)
+{
+#ifdef USE_SIM_VIDEO
+    if (m64.vid_open && m64.dirty && m64.vram && m64.fb_rgb) {
+        uint32 y, x;
+        for (y = 0; y < m64.height; y++) {
+            for (x = 0; x < m64.width; x++) {
+                uint8 idx = m64.vram[y * m64.width + x];
+                m64.fb_rgb[y * m64.width + x] =
+                    ((uint32)m64.palette[idx][0] << 16) |
+                    ((uint32)m64.palette[idx][1] << 8) |
+                    (uint32)m64.palette[idx][2];
+            }
+        }
+        vid_draw(0, 0, (int32)m64.width, (int32)m64.height, m64.fb_rgb);
+        vid_refresh();
+        m64.dirty = FALSE;
+    }
+#endif
+    sim_activate_after(uptr, M64_REFRESH_TICKS);
+    return SCPE_OK;
+}
+
+static t_stat m64_reset(DEVICE *dptr)
+{
+    uint32 i;
+    (void)dptr;
+    m64_ensure_vram();
+    if (m64.vram)
+        memset(m64.vram, 0, M64_VRAM_SIZE);
+    memset(m64.regs, 0, sizeof(m64.regs));
+    memset(m64.aux, 0, sizeof(m64.aux));
+    memset(m64.pll, 0, sizeof(m64.pll));
+    for (i = 0; i < 256u; i++) {
+        m64.palette[i][0] = (uint8)i;
+        m64.palette[i][1] = (uint8)i;
+        m64.palette[i][2] = (uint8)i;
+    }
+    m64.width = M64_DEFAULT_W;
+    m64.height = M64_DEFAULT_H;
+    m64.regs[0x0000u >> 2] = 0x008F00AFu; /* CRTC_H_TOTAL_DISP */
+    m64.regs[0x0008u >> 2] = 0x038303A0u; /* CRTC_V_TOTAL_DISP */
+    m64.regs[0x0014u >> 2] = (M64_DEFAULT_W / 8u) << 22; /* CRTC_OFF_PITCH */
+    m64.regs[0x001Cu >> 2] = 0x02000200u; /* CRTC_GEN_CNTL: CRTC_EN | 8bpp */
+    m64.regs[0x00B0u >> 2] = 0x00000004u; /* MEM_CNTL: 4 MB */
+    m64.regs[0x00C4u >> 2] = 0x00000100u; /* DAC_CNTL: 8-bit */
+    m64.dirty = TRUE;
+#ifdef USE_SIM_VIDEO
+    if (m64.window_en && !m64.vid_open) {
+        if (vid_open(&m64_dev, "Sun Ultra 5 Mach64 (m64B)", m64.width, m64.height, 0) == SCPE_OK)
+            m64.vid_open = TRUE;
+    } else if (!m64.window_en && m64.vid_open) {
+        vid_close();
+        m64.vid_open = FALSE;
+    }
+#endif
+    sim_activate_after(&m64_unit, M64_REFRESH_TICKS);
+    return SCPE_OK;
+}
+
+static t_stat m64_set_display(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    (void)uptr; (void)cptr; (void)desc;
+    m64.window_en = (val != 0);
+    return m64_reset(&m64_dev);
+}
+
+static t_stat m64_show_display(FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+    (void)uptr; (void)val; (void)desc;
+    fprintf(st, "%s (%s)", m64.window_en ? "WINDOW" : "HEADLESS",
+            m64.vid_open ? "open" : "closed");
+    return SCPE_OK;
+}
+
+static t_stat m64_set_snapshot(UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+    FILE *fp;
+    uint32 y, x, nz = 0;
+    (void)uptr; (void)val; (void)desc;
+    if (cptr == NULL || *cptr == '\0')
+        return SCPE_ARG;
+    m64_ensure_vram();
+    if (m64.vram == NULL)
+        return SCPE_MEM;
+    fp = fopen(cptr, "wb");
+    if (fp == NULL)
+        return SCPE_OPENERR;
+    fprintf(fp, "P6\n%u %u\n255\n", m64.width, m64.height);
+    for (y = 0; y < m64.height; y++) {
+        uint8 line[M64_DEFAULT_W * 3u];
+        for (x = 0; x < m64.width; x++) {
+            uint8 idx = m64.vram[y * m64.width + x];
+            if (idx != 0u)
+                nz++;
+            line[x * 3u + 0u] = m64.palette[idx][0];
+            line[x * 3u + 1u] = m64.palette[idx][1];
+            line[x * 3u + 2u] = m64.palette[idx][2];
+        }
+        fwrite(line, 1, m64.width * 3u, fp);
+    }
+    fclose(fp);
+    sim_printf("M64 SNAPSHOT: %ux%u bpp=8 nz_pixels=%u -> %s\n", m64.width, m64.height, nz, cptr);
+    return SCPE_OK;
+}

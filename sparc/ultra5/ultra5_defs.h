@@ -62,14 +62,18 @@
 #define U5_PCI_DID_HME      0x1001
 #define U5_PCI_VID_CMD      0x1095
 #define U5_PCI_DID_CMD646   0x0646
+#define U5_PCI_VID_ATI      0x1002
+#define U5_PCI_DID_M64      0x4754
 
 /* EBus2 BAR0/BAR1 default PCI Mem bases */
 #define U5_EBUS_BAR0_BASE   0xF0000000u
 #define U5_EBUS_BAR1_BASE   0xF1000000u
 #define U5_HME_BAR0_BASE    0xF2000000u
+#define U5_M64_BAR0_BASE    0xE0000000u
+#define U5_M64_BAR0_SIZE    0x01000000u
 
 /* Sabre INO Interrupt Numbers */
-#define U5_INO_IDE          0x20
+#define U5_INO_IDE          0x1C
 #define U5_INO_HME          0x21
 #define U5_INO_POWER        0x25
 #define U5_INO_SU_KBD       0x29
@@ -83,11 +87,19 @@ extern DEVICE rtc_dev;
 extern DEVICE se_dev;
 extern DEVICE ide_dev;
 extern DEVICE hme_dev;
+extern DEVICE m64_dev;
 
 /* Board helpers */
 void ultra5_set_irq(uint32 ino, t_bool level);
 t_bool ultra5_iommu_translate(t_uint64 dma_addr, t_uint64 *pa);
+t_bool ultra5_dma_copy_to_guest(uint32 dma_addr, const uint8 *src, uint32 len);
+t_bool ultra5_dma_copy_from_guest(uint32 dma_addr, uint8 *dst, uint32 len);
+t_uint64 ultra5_hme_read(uint32 off, uint32 size);
+void ultra5_hme_write(uint32 off, uint32 size, t_uint64 val);
+t_uint64 ultra5_m64_read(uint32 off, uint32 size);
+void ultra5_m64_write(uint32 off, uint32 size, t_uint64 val);
 t_bool ultra5_ide_read_sectors(int unit, t_uint64 lba, uint32 count, uint8 *buf);
+t_bool ultra5_ide_write_sectors(int unit, t_uint64 lba, uint32 count, const uint8 *buf);
 t_bool ultra5_ide_is_attached(int unit);
 t_bool ultra5_ide_is_cdrom(int unit);
 void ultra5_prom_init_ram(void);

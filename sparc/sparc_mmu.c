@@ -32,18 +32,28 @@
 */
 
 #include "sparc_defs.h"
+#include "sparc_jit.h"
 
 #define TTE_VALID       (1ULL << 63)
 #define TTE_SIZE_SHIFT  61
 #define TTE_NFO         (1ULL << 60)
 #define TTE_IE          (1ULL << 59)
 #define TTE_PA_MASK     0x000001FFFFFFE000ULL /* PA[40:13] */
+#define TTE_LOCK        (1ULL << 6)
 #define TTE_PRIV        (1ULL << 2)
 #define TTE_WRITE       (1ULL << 1)
 #define TTE_GLOBAL      (1ULL << 0)
 
 static t_uint64 bswap_val(t_uint64 val, uint32 size)
 {
+#if SPARC_HAS_BIT_BUILTINS
+    switch (size) {
+    case 2: return __builtin_bswap16((uint16)val);
+    case 4: return __builtin_bswap32((uint32)val);
+    case 8: return __builtin_bswap64(val);
+    default: return val;
+    }
+#else
     switch (size) {
     case 2: return ((val & 0xFFu) << 8) | ((val >> 8) & 0xFFu);
     case 4: return ((val & 0xFFu) << 24) | ((val & 0xFF00u) << 8) |
@@ -54,6 +64,7 @@ static t_uint64 bswap_val(t_uint64 val, uint32 size)
                    ((val >> 40) & 0xFF00ULL) | ((val >> 56) & 0xFFULL);
     default: return val;
     }
+#endif
 }
 
 static t_uint64 tte_page_mask(t_uint64 tte)
@@ -100,7 +111,7 @@ static void tlb_insert(SPARC_TLB_ENTRY *tlb, uint32 *rr, t_uint64 tag, t_uint64 
             return;
         }
     }
-    /* Otherwise find a free slot or round-robin */
+    /* Otherwise find a free slot or round-robin (preserving TTE_LOCK entries) */
     for (i = 0; i < SPARC_TLB_ENTRIES; i++) {
         if (!tlb[i].valid) {
             tlb[i].tag = tag;
@@ -109,8 +120,18 @@ static void tlb_insert(SPARC_TLB_ENTRY *tlb, uint32 *rr, t_uint64 tag, t_uint64 
             return;
         }
     }
+    for (i = 0; i < SPARC_TLB_ENTRIES; i++) {
+        uint32 slot = *rr % SPARC_TLB_ENTRIES;
+        *rr = (*rr + 1u) % SPARC_TLB_ENTRIES;
+        if (!(tlb[slot].data & TTE_LOCK)) {
+            tlb[slot].tag = tag;
+            tlb[slot].data = data;
+            tlb[slot].valid = 1;
+            return;
+        }
+    }
     i = (int)(*rr % SPARC_TLB_ENTRIES);
-    *rr = (*rr + 1) % SPARC_TLB_ENTRIES;
+    *rr = (*rr + 1u) % SPARC_TLB_ENTRIES;
     tlb[i].tag = tag;
     tlb[i].data = data;
     tlb[i].valid = 1;
@@ -155,16 +176,21 @@ static t_uint64 compute_tsb_ptr(const SPARC_MMU_REGS *regs, t_uint64 va, t_bool 
     uint32 shift = is_64k ? 16u : 13u;
     t_uint64 mask = ((512ULL << sz) - 1ULL);
     t_uint64 idx = (va >> shift) & mask;
-    return base + (idx << 4);
+    t_uint64 ptr = base + (idx << 4);
+    if (is_64k && (tsb & 0x1000ULL))
+        ptr |= (8192ULL << sz);
+    return ptr;
 }
 
-static void record_mmu_fault(SPARC_MMU_REGS *regs, t_uint64 va, uint32 ctx, uint32 ft, t_bool write, t_bool priv)
+static void record_mmu_fault(SPARC_MMU_REGS *regs, t_uint64 va, uint32 ctx, uint32 ct, uint32 asi, uint32 ft, t_bool write, t_bool priv)
 {
     regs->tag_access = (va & ~0x1FFFULL) | (ctx & 0x1FFFu);
     regs->tag_target = ((t_uint64)(ctx & 0x1FFFu) << 48) | ((va >> 22) & 0x3FFFFFFFFFFULL);
     regs->sfar = va;
     regs->sfsr = ((regs->sfsr & 1u) ? 2ULL : 0ULL) | /* OW */
+                 ((t_uint64)(asi & 0xFFu) << 16) |
                  ((t_uint64)(ft & 0x7Fu) << 7) |
+                 ((t_uint64)(ct & 3u) << 4) |
                  (priv ? (1ULL << 3) : 0ULL) |
                  (write ? (1ULL << 2) : 0ULL) |
                  1ULL; /* FV */
@@ -173,6 +199,7 @@ static void record_mmu_fault(SPARC_MMU_REGS *regs, t_uint64 va, uint32 ctx, uint
 t_bool sparc_immu_translate(SPARC_CPU *cpu, t_uint64 va, t_uint64 *pa)
 {
     uint32 ctx;
+    uint32 ct = (cpu->tl > 0) ? 2u : 0u;
     int idx;
 
     if ((cpu->pstate & PSTATE_RED) || !(cpu->lsu_ctrl & LSU_IM)) {
@@ -183,13 +210,13 @@ t_bool sparc_immu_translate(SPARC_CPU *cpu, t_uint64 va, t_uint64 *pa)
     ctx = (cpu->tl > 0) ? 0u : (uint32)(cpu->immu.primary_ctx & 0x1FFFu);
     idx = tlb_lookup(cpu->itlb, va, ctx);
     if (idx < 0) {
-        record_mmu_fault(&cpu->immu, va, ctx, 0, FALSE, (cpu->pstate & PSTATE_PRIV) != 0);
+        record_mmu_fault(&cpu->immu, va, ctx, ct, 0u, 0u, FALSE, (cpu->pstate & PSTATE_PRIV) != 0);
         sparc_trap(cpu, TT_FAST_IMMU_MISS);
         return FALSE;
     }
 
     if ((cpu->itlb[idx].data & TTE_PRIV) && !(cpu->pstate & PSTATE_PRIV)) {
-        record_mmu_fault(&cpu->immu, va, ctx, 0x08, FALSE, FALSE);
+        record_mmu_fault(&cpu->immu, va, ctx, ct, 0u, 0x01u, FALSE, FALSE);
         sparc_trap(cpu, TT_IAEX);
         return FALSE;
     }
@@ -204,7 +231,8 @@ t_bool sparc_immu_translate(SPARC_CPU *cpu, t_uint64 va, t_uint64 *pa)
 t_bool sparc_dmmu_translate(SPARC_CPU *cpu, t_uint64 va, uint32 asi, t_bool write, t_bool *le, t_bool *nofault, t_uint64 *pa)
 {
     uint32 ctx = 0;
-    t_bool priv_asi = FALSE;
+    uint32 ct = 0;
+    t_bool eff_priv = (cpu->pstate & PSTATE_PRIV) != 0;
     int idx;
 
     *le = (cpu->pstate & PSTATE_CLE) != 0;
@@ -221,26 +249,54 @@ t_bool sparc_dmmu_translate(SPARC_CPU *cpu, t_uint64 va, uint32 asi, t_bool writ
         *pa = va & 0x1FFFFFFFFFFULL;
         *le = TRUE;
         return TRUE;
-    case ASI_N:      ctx = 0; priv_asi = TRUE; break;
-    case ASI_NL:     ctx = 0; priv_asi = TRUE; *le = TRUE; break;
-    case ASI_AIUP:   ctx = (uint32)cpu->dmmu.primary_ctx; priv_asi = TRUE; break;
-    case ASI_AIUPL:  ctx = (uint32)cpu->dmmu.primary_ctx; priv_asi = TRUE; *le = TRUE; break;
-    case ASI_AIUS:   ctx = (uint32)cpu->dmmu.secondary_ctx; priv_asi = TRUE; break;
-    case ASI_AIUSL:  ctx = (uint32)cpu->dmmu.secondary_ctx; priv_asi = TRUE; *le = TRUE; break;
-    case ASI_P:      ctx = (cpu->tl > 0) ? 0u : (uint32)cpu->dmmu.primary_ctx; break;
-    case ASI_PL:     ctx = (cpu->tl > 0) ? 0u : (uint32)cpu->dmmu.primary_ctx; *le = TRUE; break;
-    case ASI_S:      ctx = (uint32)cpu->dmmu.secondary_ctx; break;
-    case ASI_SL:     ctx = (uint32)cpu->dmmu.secondary_ctx; *le = TRUE; break;
-    case ASI_PNF:    ctx = (cpu->tl > 0) ? 0u : (uint32)cpu->dmmu.primary_ctx; *nofault = TRUE; break;
-    case ASI_PNFL:   ctx = (cpu->tl > 0) ? 0u : (uint32)cpu->dmmu.primary_ctx; *nofault = TRUE; *le = TRUE; break;
-    case ASI_SNF:    ctx = (uint32)cpu->dmmu.secondary_ctx; *nofault = TRUE; break;
-    case ASI_SNFL:   ctx = (uint32)cpu->dmmu.secondary_ctx; *nofault = TRUE; *le = TRUE; break;
-    case ASI_BLK_P:  ctx = (cpu->tl > 0) ? 0u : (uint32)cpu->dmmu.primary_ctx; break;
-    case ASI_BLK_S:  ctx = (uint32)cpu->dmmu.secondary_ctx; break;
-    case ASI_BLK_AIUP: ctx = (uint32)cpu->dmmu.primary_ctx; priv_asi = TRUE; break;
-    case ASI_BLK_AIUS: ctx = (uint32)cpu->dmmu.secondary_ctx; priv_asi = TRUE; break;
+    case ASI_N:
+        if (!eff_priv) { sparc_trap(cpu, TT_PRIV_ACT); return FALSE; }
+        ctx = 0; ct = 2u; eff_priv = TRUE; break;
+    case ASI_NL:
+        if (!eff_priv) { sparc_trap(cpu, TT_PRIV_ACT); return FALSE; }
+        ctx = 0; ct = 2u; eff_priv = TRUE; *le = TRUE; break;
+    case ASI_AIUP:
+        if (!eff_priv) { sparc_trap(cpu, TT_PRIV_ACT); return FALSE; }
+        ctx = (uint32)cpu->dmmu.primary_ctx; ct = 0u; eff_priv = FALSE; break;
+    case ASI_AIUPL:
+        if (!eff_priv) { sparc_trap(cpu, TT_PRIV_ACT); return FALSE; }
+        ctx = (uint32)cpu->dmmu.primary_ctx; ct = 0u; eff_priv = FALSE; *le = TRUE; break;
+    case ASI_AIUS:
+        if (!eff_priv) { sparc_trap(cpu, TT_PRIV_ACT); return FALSE; }
+        ctx = (uint32)cpu->dmmu.secondary_ctx; ct = 1u; eff_priv = FALSE; break;
+    case ASI_AIUSL:
+        if (!eff_priv) { sparc_trap(cpu, TT_PRIV_ACT); return FALSE; }
+        ctx = (uint32)cpu->dmmu.secondary_ctx; ct = 1u; eff_priv = FALSE; *le = TRUE; break;
+    case ASI_P:      if (cpu->tl > 0) { ctx = 0u; ct = 2u; } else { ctx = (uint32)cpu->dmmu.primary_ctx; ct = 0u; } break;
+    case ASI_PL:     if (cpu->tl > 0) { ctx = 0u; ct = 2u; } else { ctx = (uint32)cpu->dmmu.primary_ctx; ct = 0u; } *le = TRUE; break;
+    case ASI_S:      ctx = (uint32)cpu->dmmu.secondary_ctx; ct = 1u; break;
+    case ASI_SL:     ctx = (uint32)cpu->dmmu.secondary_ctx; ct = 1u; *le = TRUE; break;
+    case ASI_PNF:    if (cpu->tl > 0) { ctx = 0u; ct = 2u; } else { ctx = (uint32)cpu->dmmu.primary_ctx; ct = 0u; } *nofault = TRUE; break;
+    case ASI_PNFL:   if (cpu->tl > 0) { ctx = 0u; ct = 2u; } else { ctx = (uint32)cpu->dmmu.primary_ctx; ct = 0u; } *nofault = TRUE; *le = TRUE; break;
+    case ASI_SNF:    ctx = (uint32)cpu->dmmu.secondary_ctx; ct = 1u; *nofault = TRUE; break;
+    case ASI_SNFL:   ctx = (uint32)cpu->dmmu.secondary_ctx; ct = 1u; *nofault = TRUE; *le = TRUE; break;
+    case ASI_BLK_P:
+    case ASI_BLK_COMMIT_P:
+        if (cpu->tl > 0) { ctx = 0u; ct = 2u; } else { ctx = (uint32)cpu->dmmu.primary_ctx; ct = 0u; } break;
+    case ASI_BLK_S:
+    case ASI_BLK_COMMIT_S:
+        ctx = (uint32)cpu->dmmu.secondary_ctx; ct = 1u; break;
+    case ASI_BLK_AIUP:
+        if (!eff_priv) { sparc_trap(cpu, TT_PRIV_ACT); return FALSE; }
+        ctx = (uint32)cpu->dmmu.primary_ctx; ct = 0u; eff_priv = FALSE; break;
+    case ASI_BLK_AIUS:
+        if (!eff_priv) { sparc_trap(cpu, TT_PRIV_ACT); return FALSE; }
+        ctx = (uint32)cpu->dmmu.secondary_ctx; ct = 1u; eff_priv = FALSE; break;
+    case ASI_BLK_AIUP_L:
+        if (!eff_priv) { sparc_trap(cpu, TT_PRIV_ACT); return FALSE; }
+        ctx = (uint32)cpu->dmmu.primary_ctx; ct = 0u; eff_priv = FALSE; *le = TRUE; break;
+    case ASI_BLK_AIUS_L:
+        if (!eff_priv) { sparc_trap(cpu, TT_PRIV_ACT); return FALSE; }
+        ctx = (uint32)cpu->dmmu.secondary_ctx; ct = 1u; eff_priv = FALSE; *le = TRUE; break;
+    case ASI_BLK_PL: if (cpu->tl > 0) { ctx = 0u; ct = 2u; } else { ctx = (uint32)cpu->dmmu.primary_ctx; ct = 0u; } *le = TRUE; break;
+    case ASI_BLK_SL: ctx = (uint32)cpu->dmmu.secondary_ctx; ct = 1u; *le = TRUE; break;
     default:
-        ctx = (cpu->tl > 0) ? 0u : (uint32)cpu->dmmu.primary_ctx;
+        if (cpu->tl > 0) { ctx = 0u; ct = 2u; } else { ctx = (uint32)cpu->dmmu.primary_ctx; ct = 0u; }
         break;
     }
 
@@ -253,27 +309,27 @@ t_bool sparc_dmmu_translate(SPARC_CPU *cpu, t_uint64 va, uint32 asi, t_bool writ
     if (idx < 0) {
         if (*nofault)
             return FALSE;
-        record_mmu_fault(&cpu->dmmu, va, ctx, 0, write, (cpu->pstate & PSTATE_PRIV) != 0);
+        record_mmu_fault(&cpu->dmmu, va, ctx, ct, asi, 0u, write, eff_priv);
         sparc_trap(cpu, TT_FAST_DMMU_MISS);
         return FALSE;
     }
 
     {
         t_uint64 tte = cpu->dtlb[idx].data;
-        if ((tte & TTE_PRIV) && !(cpu->pstate & PSTATE_PRIV) && !priv_asi) {
+        if ((tte & TTE_PRIV) && !eff_priv) {
             if (*nofault)
                 return FALSE;
-            record_mmu_fault(&cpu->dmmu, va, ctx, 0x08, write, FALSE);
+            record_mmu_fault(&cpu->dmmu, va, ctx, ct, asi, 0x01u, write, FALSE);
             sparc_trap(cpu, TT_DAEX);
             return FALSE;
         }
         if ((tte & TTE_NFO) && !*nofault) {
-            record_mmu_fault(&cpu->dmmu, va, ctx, 0x04, write, (cpu->pstate & PSTATE_PRIV) != 0);
+            record_mmu_fault(&cpu->dmmu, va, ctx, ct, asi, 0x10u, write, eff_priv);
             sparc_trap(cpu, TT_DAEX);
             return FALSE;
         }
         if (write && !(tte & TTE_WRITE)) {
-            record_mmu_fault(&cpu->dmmu, va, ctx, 0x01, TRUE, (cpu->pstate & PSTATE_PRIV) != 0);
+            record_mmu_fault(&cpu->dmmu, va, ctx, ct, asi, 0x00u, TRUE, eff_priv);
             sparc_trap(cpu, TT_FAST_DMMU_PROT);
             return FALSE;
         }
@@ -303,17 +359,130 @@ static t_uint64 mmu_reg_read(const SPARC_MMU_REGS *regs, t_uint64 va)
     }
 }
 
-static void mmu_reg_write(SPARC_MMU_REGS *regs, t_uint64 va, t_uint64 val)
+static void mmu_reg_write(SPARC_CPU *cpu, SPARC_MMU_REGS *regs, t_uint64 va, t_uint64 val)
 {
     switch (va & 0xFFULL) {
-    case 0x08: regs->primary_ctx = val & 0x1FFFULL; break;
-    case 0x10: regs->secondary_ctx = val & 0x1FFFULL; break;
+    case 0x08:
+        /* UltraSPARC-IIi Primary Context Register is shared between I-MMU and D-MMU [US2I] */
+        cpu->immu.primary_ctx = val & 0x1FFFULL;
+        cpu->dmmu.primary_ctx = val & 0x1FFFULL;
+        sparc_ifetch_invalidate(cpu);
+        break;
+    case 0x10:
+        cpu->immu.secondary_ctx = val & 0x1FFFULL;
+        cpu->dmmu.secondary_ctx = val & 0x1FFFULL;
+        sparc_ifetch_invalidate(cpu);
+        break;
     case 0x18: regs->sfsr = val; break;
     case 0x28: regs->tsb = val; break;
     case 0x30: regs->tag_access = val; break;
     case 0x38: regs->va_watch = val; break;
     case 0x40: regs->pa_watch = val; break;
     default:   break;
+    }
+}
+
+void sparc_utlb_invalidate(SPARC_CPU *cpu)
+{
+    cpu->ifetch_page.valid = 0;
+    sparc_jit_invalidate_gen();
+    cpu->utlb_gen++;
+    if (cpu->utlb_gen == 0u) {
+        memset(cpu->utlb_ifetch, 0, sizeof(cpu->utlb_ifetch));
+        memset(cpu->utlb_read, 0, sizeof(cpu->utlb_read));
+        memset(cpu->utlb_write, 0, sizeof(cpu->utlb_write));
+        cpu->utlb_gen = 1u;
+    }
+}
+
+void sparc_ifetch_invalidate(SPARC_CPU *cpu)
+{
+    cpu->ifetch_page.valid = 0;
+}
+
+uint16 sparc_immu_ctx_key(const SPARC_CPU *cpu)
+{
+    uint32 bypass = ((cpu->pstate & PSTATE_RED) || !(cpu->lsu_ctrl & LSU_IM)) ? 1u : 0u;
+    uint32 priv = (cpu->pstate & PSTATE_PRIV) ? 1u : 0u;
+    uint32 ctx = bypass ? 0u : ((cpu->tl > 0) ? 0u : (uint32)(cpu->immu.primary_ctx & 0x1FFFu));
+    return (uint16)(ctx | (priv << 13) | (bypass << 14));
+}
+
+static SIM_INLINE uint16 sparc_dmmu_ctx_key(const SPARC_CPU *cpu, uint32 ctx, t_bool cle)
+{
+    uint32 bypass = ((cpu->pstate & PSTATE_RED) || !(cpu->lsu_ctrl & LSU_DM)) ? 1u : 0u;
+    uint32 priv = (cpu->pstate & PSTATE_PRIV) ? 1u : 0u;
+    uint32 eff_ctx = bypass ? 0u : (ctx & 0x1FFFu);
+    return (uint16)(eff_ctx | (priv << 13) | (bypass << 14) | ((cle ? 1u : 0u) << 15));
+}
+
+t_bool sparc_ifetch_fast(SPARC_CPU *cpu, t_uint64 va, uint32 *insn_out)
+{
+    uint16 key = sparc_immu_ctx_key(cpu);
+    t_uint64 vpage = va & ~SPARC_PAGE_MASK;
+    uint32 off = (uint32)(va & SPARC_PAGE_MASK);
+
+#if SPARC_FAST_TLB
+    if (cpu->ifetch_page.valid &&
+        cpu->ifetch_page.gen == cpu->utlb_gen &&
+        cpu->ifetch_page.ctx_key == key &&
+        cpu->ifetch_page.vpage_base == vpage) {
+        *insn_out = (uint32)sparc_ram_load_be(cpu->ifetch_page.host_page + off, 4);
+        return TRUE;
+    }
+    {
+        uint32 uidx = (uint32)((va >> SPARC_PAGE_SHIFT) & SPARC_UTLB_MASK);
+        const SPARC_UTLB_ENTRY *u = &cpu->utlb_ifetch[uidx];
+        if (u->gen == cpu->utlb_gen && u->ctx_key == key && u->vpn_tag == vpage && u->host_page != NULL) {
+            cpu->ifetch_page.vpage_base = vpage;
+            cpu->ifetch_page.ppage_base = u->phys_page;
+            cpu->ifetch_page.host_page = u->host_page;
+            cpu->ifetch_page.gen = cpu->utlb_gen;
+            cpu->ifetch_page.ctx_key = key;
+            cpu->ifetch_page.valid = 1;
+            *insn_out = (uint32)sparc_ram_load_be(u->host_page + off, 4);
+            return TRUE;
+        }
+    }
+#endif
+
+    {
+        t_uint64 pa = 0;
+        t_uint64 ppage;
+        const uint8 *hp;
+        if (!sparc_immu_translate(cpu, va, &pa))
+            return FALSE;
+        ppage = pa & ~SPARC_PAGE_MASK;
+        hp = sparc_phys_host_ptr(ppage);
+        if (hp != NULL) {
+#if SPARC_FAST_TLB
+            uint32 uidx = (uint32)((va >> SPARC_PAGE_SHIFT) & SPARC_UTLB_MASK);
+            SPARC_UTLB_ENTRY *u = &cpu->utlb_ifetch[uidx];
+            u->vpn_tag = vpage;
+            u->host_page = (uint8 *)(uintptr_t)hp;
+            u->phys_page = ppage;
+            u->gen = cpu->utlb_gen;
+            u->ctx_key = key;
+            u->flags = 0;
+            cpu->ifetch_page.vpage_base = vpage;
+            cpu->ifetch_page.ppage_base = ppage;
+            cpu->ifetch_page.host_page = hp;
+            cpu->ifetch_page.gen = cpu->utlb_gen;
+            cpu->ifetch_page.ctx_key = key;
+            cpu->ifetch_page.valid = 1;
+#endif
+            *insn_out = (uint32)sparc_ram_load_be(hp + off, 4);
+            return TRUE;
+        }
+        {
+            t_uint64 insn64 = 0;
+            if (!sparc_phys_read(pa, 4, &insn64)) {
+                sparc_trap(cpu, TT_IAEX);
+                return FALSE;
+            }
+            *insn_out = (uint32)insn64;
+            return TRUE;
+        }
     }
 }
 
@@ -396,11 +565,35 @@ t_bool sparc_asi_load(SPARC_CPU *cpu, t_uint64 va, uint32 asi, uint32 size, t_ui
     case ASI_ECACHE_TAG_DATA:
     case ASI_ICACHE_INSTR:
     case ASI_ICACHE_TAG:
+    case ASI_ICACHE_PRE_DECODE:
+    case ASI_ICACHE_NEXT_FIELD:
+    case ASI_ECACHE_R:
+    case ASI_ECACHE_W:
         *val = 0;
         return TRUE;
     default:
         break;
     }
+
+#if SPARC_FAST_TLB
+    if (asi == ASI_P || asi == ASI_N) {
+        uint32 ctx = (asi == ASI_N || cpu->tl > 0) ? 0u : (uint32)(cpu->dmmu.primary_ctx & 0x1FFFu);
+        t_bool cle = (cpu->pstate & PSTATE_CLE) != 0;
+        uint16 key = sparc_dmmu_ctx_key(cpu, ctx, cle);
+        t_uint64 vpage = va & ~SPARC_PAGE_MASK;
+        uint32 off = (uint32)(va & SPARC_PAGE_MASK);
+        uint32 uidx = (uint32)((va >> SPARC_PAGE_SHIFT) & SPARC_UTLB_MASK);
+        const SPARC_UTLB_ENTRY *u = &cpu->utlb_read[uidx];
+        if (u->gen == cpu->utlb_gen && u->ctx_key == key && u->vpn_tag == vpage &&
+            u->host_page != NULL && off + size <= SPARC_PAGE_SIZE) {
+            t_uint64 v = sparc_ram_load_be(u->host_page + off, size);
+            if ((u->flags & 1u) && size > 1)
+                v = bswap_val(v, size);
+            *val = v;
+            return TRUE;
+        }
+    }
+#endif
 
     if (!sparc_dmmu_translate(cpu, va, asi, FALSE, &le, &nofault, &pa)) {
         if (nofault) {
@@ -417,6 +610,21 @@ t_bool sparc_asi_load(SPARC_CPU *cpu, t_uint64 va, uint32 asi, uint32 size, t_ui
         sparc_trap(cpu, TT_DAEX);
         return FALSE;
     }
+#if SPARC_FAST_TLB
+    if ((asi == ASI_P || asi == ASI_N) && !nofault && pa + size <= sparc_mem_size &&
+        (pa & SPARC_PAGE_MASK) + size <= SPARC_PAGE_SIZE) {
+        uint32 ctx = (asi == ASI_N || cpu->tl > 0) ? 0u : (uint32)(cpu->dmmu.primary_ctx & 0x1FFFu);
+        t_bool cle = (cpu->pstate & PSTATE_CLE) != 0;
+        uint32 uidx = (uint32)((va >> SPARC_PAGE_SHIFT) & SPARC_UTLB_MASK);
+        SPARC_UTLB_ENTRY *u = &cpu->utlb_read[uidx];
+        u->vpn_tag = va & ~SPARC_PAGE_MASK;
+        u->phys_page = pa & ~SPARC_PAGE_MASK;
+        u->host_page = sparc_mem + u->phys_page;
+        u->gen = cpu->utlb_gen;
+        u->ctx_key = sparc_dmmu_ctx_key(cpu, ctx, cle);
+        u->flags = le ? 1u : 0u;
+    }
+#endif
     if (le && size > 1)
         *val = bswap_val(*val, size);
     return TRUE;
@@ -430,9 +638,11 @@ t_bool sparc_asi_store(SPARC_CPU *cpu, t_uint64 va, uint32 asi, uint32 size, t_u
     switch (asi) {
     case ASI_LSU_CONTROL_REG:
         cpu->lsu_ctrl = val;
+        sparc_utlb_invalidate(cpu);
         return TRUE;
     case ASI_INTR_RECEIVE:
         cpu->intr_rx_reg = val;
+        sparc_irq_dirty = 1u;
         return TRUE;
     case ASI_UPA_CONFIG_REG:
         cpu->upa_config = val;
@@ -444,46 +654,75 @@ t_bool sparc_asi_store(SPARC_CPU *cpu, t_uint64 va, uint32 asi, uint32 size, t_u
         cpu->afsr &= ~val;
         return TRUE;
     case ASI_IMMU:
-        mmu_reg_write(&cpu->immu, va, val);
+        mmu_reg_write(cpu, &cpu->immu, va, val);
         return TRUE;
     case ASI_ITLB_DATA_IN:
         tlb_insert(cpu->itlb, &cpu->itlb_rr, cpu->immu.tag_access, val);
+        sparc_utlb_invalidate(cpu);
         return TRUE;
     case ASI_ITLB_DATA_ACCESS: {
         uint32 idx = (uint32)((va >> 3) & (SPARC_TLB_ENTRIES - 1));
         cpu->itlb[idx].tag = cpu->immu.tag_access;
         cpu->itlb[idx].data = val;
         cpu->itlb[idx].valid = (val & TTE_VALID) ? 1 : 0;
+        sparc_utlb_invalidate(cpu);
         return TRUE;
     }
     case ASI_IMMU_DEMAP:
         tlb_demap(cpu->itlb, &cpu->immu, va);
+        sparc_utlb_invalidate(cpu);
         return TRUE;
     case ASI_DMMU:
-        mmu_reg_write(&cpu->dmmu, va, val);
+        mmu_reg_write(cpu, &cpu->dmmu, va, val);
         return TRUE;
     case ASI_DTLB_DATA_IN:
         tlb_insert(cpu->dtlb, &cpu->dtlb_rr, cpu->dmmu.tag_access, val);
+        sparc_utlb_invalidate(cpu);
         return TRUE;
     case ASI_DTLB_DATA_ACCESS: {
         uint32 idx = (uint32)((va >> 3) & (SPARC_TLB_ENTRIES - 1));
         cpu->dtlb[idx].tag = cpu->dmmu.tag_access;
         cpu->dtlb[idx].data = val;
         cpu->dtlb[idx].valid = (val & TTE_VALID) ? 1 : 0;
+        sparc_utlb_invalidate(cpu);
         return TRUE;
     }
     case ASI_DMMU_DEMAP:
         tlb_demap(cpu->dtlb, &cpu->dmmu, va);
+        sparc_utlb_invalidate(cpu);
         return TRUE;
     case ASI_DCACHE_DATA:
     case ASI_DCACHE_TAG:
     case ASI_ECACHE_TAG_DATA:
     case ASI_ICACHE_INSTR:
     case ASI_ICACHE_TAG:
+    case ASI_ICACHE_PRE_DECODE:
+    case ASI_ICACHE_NEXT_FIELD:
+    case ASI_ECACHE_R:
+    case ASI_ECACHE_W:
         return TRUE;
     default:
         break;
     }
+
+#if SPARC_FAST_TLB
+    if (asi == ASI_P || asi == ASI_N) {
+        uint32 ctx = (asi == ASI_N || cpu->tl > 0) ? 0u : (uint32)(cpu->dmmu.primary_ctx & 0x1FFFu);
+        t_bool cle = (cpu->pstate & PSTATE_CLE) != 0;
+        uint16 key = sparc_dmmu_ctx_key(cpu, ctx, cle);
+        t_uint64 vpage = va & ~SPARC_PAGE_MASK;
+        uint32 off = (uint32)(va & SPARC_PAGE_MASK);
+        uint32 uidx = (uint32)((va >> SPARC_PAGE_SHIFT) & SPARC_UTLB_MASK);
+        const SPARC_UTLB_ENTRY *u = &cpu->utlb_write[uidx];
+        if (u->gen == cpu->utlb_gen && u->ctx_key == key && u->vpn_tag == vpage &&
+            u->host_page != NULL && off + size <= SPARC_PAGE_SIZE) {
+            t_uint64 wv = ((u->flags & 1u) && size > 1) ? bswap_val(val, size) : val;
+            sparc_ram_store_be(u->host_page + off, size, wv);
+            sparc_jit_invalidate_phys(u->phys_page + off, size);
+            return TRUE;
+        }
+    }
+#endif
 
     if (!sparc_dmmu_translate(cpu, va, asi, TRUE, &le, &nofault, &pa))
         return FALSE;
@@ -493,5 +732,21 @@ t_bool sparc_asi_store(SPARC_CPU *cpu, t_uint64 va, uint32 asi, uint32 size, t_u
         sparc_trap(cpu, TT_DAEX);
         return FALSE;
     }
+    sparc_jit_invalidate_phys(pa, size);
+#if SPARC_FAST_TLB
+    if ((asi == ASI_P || asi == ASI_N) && pa + size <= sparc_mem_size &&
+        (pa & SPARC_PAGE_MASK) + size <= SPARC_PAGE_SIZE) {
+        uint32 ctx = (asi == ASI_N || cpu->tl > 0) ? 0u : (uint32)(cpu->dmmu.primary_ctx & 0x1FFFu);
+        t_bool cle = (cpu->pstate & PSTATE_CLE) != 0;
+        uint32 uidx = (uint32)((va >> SPARC_PAGE_SHIFT) & SPARC_UTLB_MASK);
+        SPARC_UTLB_ENTRY *u = &cpu->utlb_write[uidx];
+        u->vpn_tag = va & ~SPARC_PAGE_MASK;
+        u->phys_page = pa & ~SPARC_PAGE_MASK;
+        u->host_page = sparc_mem + u->phys_page;
+        u->gen = cpu->utlb_gen;
+        u->ctx_key = sparc_dmmu_ctx_key(cpu, ctx, cle);
+        u->flags = le ? 1u : 0u;
+    }
+#endif
     return TRUE;
 }

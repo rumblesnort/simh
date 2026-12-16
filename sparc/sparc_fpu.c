@@ -109,11 +109,11 @@ void sparc_exec_fpop1(SPARC_CPU *cpu, uint32 insn)
         return;
 
     switch (opf) {
-    case 0x001: set_f32(cpu, rd, get_f32(cpu, rs2)); break; /* FMOVs */
+    case 0x001: cpu->f[rd & 0x1Fu] = cpu->f[rs2 & 0x1Fu]; cpu->fprs |= FPRS_DL; break; /* FMOVs */
     case 0x002: set_f64_bits(cpu, rd, get_f64_bits(cpu, rs2)); break; /* FMOVd */
-    case 0x005: set_f32(cpu, rd, -get_f32(cpu, rs2)); break; /* FNEGs */
+    case 0x005: cpu->f[rd & 0x1Fu] = cpu->f[rs2 & 0x1Fu] ^ 0x80000000u; cpu->fprs |= FPRS_DL; break; /* FNEGs */
     case 0x006: set_f64_bits(cpu, rd, get_f64_bits(cpu, rs2) ^ (1ULL << 63)); break; /* FNEGd */
-    case 0x009: set_f32(cpu, rd, fabsf(get_f32(cpu, rs2))); break; /* FABSs */
+    case 0x009: cpu->f[rd & 0x1Fu] = cpu->f[rs2 & 0x1Fu] & 0x7FFFFFFFu; cpu->fprs |= FPRS_DL; break; /* FABSs */
     case 0x00A: set_f64_bits(cpu, rd, get_f64_bits(cpu, rs2) & ~(1ULL << 63)); break; /* FABSd */
     case 0x029: set_f32(cpu, rd, sqrtf(get_f32(cpu, rs2))); break; /* FSQRTs */
     case 0x02A: set_f64(cpu, rd, sqrt(get_f64(cpu, rs2))); break; /* FSQRTd */
@@ -126,20 +126,20 @@ void sparc_exec_fpop1(SPARC_CPU *cpu, uint32 insn)
     case 0x04D: set_f32(cpu, rd, get_f32(cpu, rs1) / get_f32(cpu, rs2)); break; /* FDIVs */
     case 0x04E: set_f64(cpu, rd, get_f64(cpu, rs1) / get_f64(cpu, rs2)); break; /* FDIVd */
     case 0x069: set_f64(cpu, rd, (double)get_f32(cpu, rs1) * (double)get_f32(cpu, rs2)); break; /* FsMULd */
-    case 0x081: set_f64(cpu, rd, (double)(t_int64)get_f64_bits(cpu, rs2)); break; /* FxTOd */
+    case 0x081: set_f64_bits(cpu, rd, (t_uint64)(t_int64)get_f32(cpu, rs2)); break; /* FsTOx */
+    case 0x082: set_f64_bits(cpu, rd, (t_uint64)(t_int64)get_f64(cpu, rs2)); break; /* FdTOx */
     case 0x084: set_f32(cpu, rd, (float)(t_int64)get_f64_bits(cpu, rs2)); break; /* FxTOs */
+    case 0x088: set_f64(cpu, rd, (double)(t_int64)get_f64_bits(cpu, rs2)); break; /* FxTOd */
     case 0x0C4: set_f32(cpu, rd, (float)(int32)cpu->f[rs2 & 0x1Fu]); break; /* FiTOs */
+    case 0x0C6: set_f32(cpu, rd, (float)get_f64(cpu, rs2)); break; /* FdTOs */
     case 0x0C8: set_f64(cpu, rd, (double)(int32)cpu->f[rs2 & 0x1Fu]); break; /* FiTOd */
-    case 0x0C6: set_f64(cpu, rd, (double)get_f32(cpu, rs2)); break; /* FsTOd */
-    case 0x0C9: set_f32(cpu, rd, (float)get_f64(cpu, rs2)); break; /* FdTOs */
+    case 0x0C9: set_f64(cpu, rd, (double)get_f32(cpu, rs2)); break; /* FsTOd */
     case 0x0D1: { int32 iv = (int32)get_f32(cpu, rs2); memcpy(&cpu->f[rd & 0x1Fu], &iv, 4); cpu->fprs |= FPRS_DL; break; } /* FsTOi */
     case 0x0D2: { int32 iv = (int32)get_f64(cpu, rs2); memcpy(&cpu->f[rd & 0x1Fu], &iv, 4); cpu->fprs |= FPRS_DL; break; } /* FdTOi */
-    case 0x082: set_f64_bits(cpu, rd, (t_uint64)(t_int64)get_f32(cpu, rs2)); break; /* FsTOx */
-    case 0x083: set_f64_bits(cpu, rd, (t_uint64)(t_int64)get_f64(cpu, rs2)); break; /* FdTOx */
     case 0x003: case 0x007: case 0x00B: case 0x02B:
     case 0x043: case 0x047: case 0x04B: case 0x04F:
-    case 0x06E: case 0x088: case 0x08C: case 0x0C7:
-    case 0x0CB: case 0x0CC: case 0x0CD: case 0x0D3:
+    case 0x06E: case 0x083: case 0x08C: case 0x0C7:
+    case 0x0CB: case 0x0CC: case 0x0CD: case 0x0CE: case 0x0D3:
         /* Quad FP operations raise fp_exception_other with ftt = unimplemented_FPop */
         cpu->fsr = (cpu->fsr & ~FSR_FTT_MASK) | ((t_uint64)FSR_FTT_UNIMP << FSR_FTT_SHIFT);
         sparc_trap(cpu, TT_FP_OTHER);
@@ -177,24 +177,29 @@ void sparc_exec_fpop2(SPARC_CPU *cpu, uint32 insn)
         set_fcc(cpu, cc, res);
         return;
     }
-    /* FMOVcc: opf[4:0] = 0x01 (s) or 0x02 (d) with opf_cc in bits [13:11] (insn[13:11]) */
+    /* FMOVcc: insn[18] == 0, opf[5:0] = 0x01 (s) or 0x02 (d) with opf_cc in insn[13:11] */
     {
-        uint32 low = opf & 0x1Fu;
+        uint32 low6 = opf & 0x3Fu;
+        uint32 low5 = opf & 0x1Fu;
         uint32 opf_cc = (insn >> 11) & 0x7u;
         uint32 cond = SPARC_MCOND(insn);
-        if (low == 0x01 || low == 0x02) {
+        if (((insn & (1u << 18)) == 0) && (low6 == 0x01 || low6 == 0x02)) {
             t_bool take = FALSE;
             if (opf_cc == 4)      take = sparc_eval_icc_xcc(cpu->ccr, cond, FALSE);
             else if (opf_cc == 6) take = sparc_eval_icc_xcc(cpu->ccr, cond, TRUE);
             else if (opf_cc < 4)  take = sparc_eval_fcc(cpu->fsr, opf_cc, cond);
             if (take) {
-                if (low == 0x01) set_f32(cpu, rd, get_f32(cpu, rs2));
-                else             set_f64_bits(cpu, rd, get_f64_bits(cpu, rs2));
+                if (low6 == 0x01) {
+                    cpu->f[rd & 0x1Fu] = cpu->f[rs2 & 0x1Fu];
+                    cpu->fprs |= FPRS_DL;
+                } else {
+                    set_f64_bits(cpu, rd, get_f64_bits(cpu, rs2));
+                }
             }
             return;
         }
-        /* FMOVr: bit 13 == 0, rcond = insn[12:10], low = 0x05 (s) or 0x06 (d) */
-        if (!SPARC_I(insn) && (low == 0x05 || low == 0x06)) {
+        /* FMOVr: bit 13 == 0, rcond = insn[12:10], low5 = 0x05 (s) or 0x06 (d) */
+        if (!SPARC_I(insn) && (low5 == 0x05 || low5 == 0x06)) {
             t_int64 v = (t_int64)sparc_get_reg(cpu, rs1);
             uint32 rcond = SPARC_RCOND(insn);
             t_bool take = FALSE;
@@ -208,8 +213,12 @@ void sparc_exec_fpop2(SPARC_CPU *cpu, uint32 insn)
             default: break;
             }
             if (take) {
-                if (low == 0x05) set_f32(cpu, rd, get_f32(cpu, rs2));
-                else             set_f64_bits(cpu, rd, get_f64_bits(cpu, rs2));
+                if (low5 == 0x05) {
+                    cpu->f[rd & 0x1Fu] = cpu->f[rs2 & 0x1Fu];
+                    cpu->fprs |= FPRS_DL;
+                } else {
+                    set_f64_bits(cpu, rd, get_f64_bits(cpu, rs2));
+                }
             }
             return;
         }
@@ -241,11 +250,76 @@ void sparc_exec_vis(SPARC_CPU *cpu, uint32 insn)
         return;
     }
 
+    /* EDGE8/8L/16/16L/32/32L (integer-only, do not require FEF) */
+    if (opf == 0x000 || opf == 0x002 || opf == 0x004 ||
+        opf == 0x006 || opf == 0x008 || opf == 0x00A) {
+        t_uint64 a = sparc_get_reg(cpu, rs1);
+        t_uint64 b = sparc_get_reg(cpu, rs2);
+        t_uint64 res = a - b;
+        uint32 a32 = (uint32)a, b32 = (uint32)b, r32 = (uint32)res;
+        uint32 ccr = 0;
+        t_uint64 aa = (cpu->pstate & PSTATE_AM) ? (a & 0xFFFFFFFFULL) : a;
+        t_uint64 bb = (cpu->pstate & PSTATE_AM) ? (b & 0xFFFFFFFFULL) : b;
+        t_bool same = ((aa & ~7ULL) == (bb & ~7ULL));
+        uint32 l = 0, r = 0, mask = 0;
+
+        if (r32 >> 31) ccr |= CCR_ICC_N;
+        if (r32 == 0)  ccr |= CCR_ICC_Z;
+        if ((((a32 ^ b32) & (a32 ^ r32)) >> 31) & 1u) ccr |= CCR_ICC_V;
+        if ((t_uint64)a32 < (t_uint64)b32) ccr |= CCR_ICC_C;
+        if (res >> 63) ccr |= CCR_XCC_N;
+        if (res == 0)  ccr |= CCR_XCC_Z;
+        if ((((a ^ b) & (a ^ res)) >> 63) & 1ULL) ccr |= CCR_XCC_V;
+        if (a < b) ccr |= CCR_XCC_C;
+        cpu->ccr = ccr;
+
+        switch (opf) {
+        case 0x000: l = 0xFFu >> (a & 7u); r = (0xFFu << (7u - (b & 7u))) & 0xFFu; break;
+        case 0x002: l = (0xFFu << (a & 7u)) & 0xFFu; r = 0xFFu >> (7u - (b & 7u)); break;
+        case 0x004: l = 0xFu >> ((a >> 1) & 3u); r = (0xFu << (3u - ((b >> 1) & 3u))) & 0xFu; break;
+        case 0x006: l = (0xFu << ((a >> 1) & 3u)) & 0xFu; r = 0xFu >> (3u - ((b >> 1) & 3u)); break;
+        case 0x008: l = 0x3u >> ((a >> 2) & 1u); r = (0x3u << (1u - ((b >> 2) & 1u))) & 0x3u; break;
+        case 0x00A: l = (0x3u << ((a >> 2) & 1u)) & 0x3u; r = 0x3u >> (1u - ((b >> 2) & 1u)); break;
+        }
+        mask = same ? (l & r) : l;
+        sparc_set_reg(cpu, rd, mask);
+        return;
+    }
+
     check_fp_enabled(cpu);
     if (!(cpu->pstate & PSTATE_PEF) || !(cpu->fprs & FPRS_FEF))
         return;
 
     switch (opf) {
+    case 0x020: case 0x022: case 0x024: case 0x026:
+    case 0x028: case 0x02A: case 0x02C: case 0x02E: {
+        t_uint64 a = get_f64_bits(cpu, rs1);
+        t_uint64 b = get_f64_bits(cpu, rs2);
+        uint32 mask = 0, i;
+        if (opf == 0x020 || opf == 0x022 || opf == 0x028 || opf == 0x02A) {
+            for (i = 0; i < 4; i++) {
+                uint32 sh = i * 16u;
+                int16 sa = (int16)(uint16)(a >> sh);
+                int16 sb = (int16)(uint16)(b >> sh);
+                t_bool hit = (opf == 0x020) ? (sa <= sb) :
+                             (opf == 0x022) ? (sa != sb) :
+                             (opf == 0x028) ? (sa > sb) : (sa == sb);
+                if (hit) mask |= (1u << i);
+            }
+        } else {
+            for (i = 0; i < 2; i++) {
+                uint32 sh = i * 32u;
+                int32 sa = (int32)(uint32)(a >> sh);
+                int32 sb = (int32)(uint32)(b >> sh);
+                t_bool hit = (opf == 0x024) ? (sa <= sb) :
+                             (opf == 0x026) ? (sa != sb) :
+                             (opf == 0x02C) ? (sa > sb) : (sa == sb);
+                if (hit) mask |= (1u << i);
+            }
+        }
+        sparc_set_reg(cpu, rd, mask);
+        break;
+    }
     case 0x048: { /* FALIGNDATA */
         uint32 off = (uint32)(cpu->gsr & 7u);
         t_uint64 hi = get_f64_bits(cpu, rs1);
@@ -272,6 +346,20 @@ void sparc_exec_vis(SPARC_CPU *cpu, uint32 insn)
     case 0x064: set_f64_bits(cpu, rd, get_f64_bits(cpu, rs1) & (~get_f64_bits(cpu, rs2))); break; /* FANDNOT2 */
     case 0x07A: set_f64_bits(cpu, rd, (~get_f64_bits(cpu, rs1)) | get_f64_bits(cpu, rs2)); break; /* FORNOT1 */
     case 0x076: set_f64_bits(cpu, rd, get_f64_bits(cpu, rs1) | (~get_f64_bits(cpu, rs2))); break; /* FORNOT2 */
+    case 0x063: cpu->f[rd & 0x1Fu] = ~(cpu->f[rs1 & 0x1Fu] | cpu->f[rs2 & 0x1Fu]); cpu->fprs |= FPRS_DL; break; /* FNORs */
+    case 0x065: cpu->f[rd & 0x1Fu] = cpu->f[rs1 & 0x1Fu] & (~cpu->f[rs2 & 0x1Fu]); cpu->fprs |= FPRS_DL; break; /* FANDNOT2s */
+    case 0x067: cpu->f[rd & 0x1Fu] = ~cpu->f[rs2 & 0x1Fu]; cpu->fprs |= FPRS_DL; break; /* FNOT2s */
+    case 0x069: cpu->f[rd & 0x1Fu] = (~cpu->f[rs1 & 0x1Fu]) & cpu->f[rs2 & 0x1Fu]; cpu->fprs |= FPRS_DL; break; /* FANDNOT1s */
+    case 0x06B: cpu->f[rd & 0x1Fu] = ~cpu->f[rs1 & 0x1Fu]; cpu->fprs |= FPRS_DL; break; /* FNOT1s */
+    case 0x06D: cpu->f[rd & 0x1Fu] = cpu->f[rs1 & 0x1Fu] ^ cpu->f[rs2 & 0x1Fu]; cpu->fprs |= FPRS_DL; break; /* FXORs */
+    case 0x06F: cpu->f[rd & 0x1Fu] = ~(cpu->f[rs1 & 0x1Fu] & cpu->f[rs2 & 0x1Fu]); cpu->fprs |= FPRS_DL; break; /* FNANDs */
+    case 0x071: cpu->f[rd & 0x1Fu] = cpu->f[rs1 & 0x1Fu] & cpu->f[rs2 & 0x1Fu]; cpu->fprs |= FPRS_DL; break; /* FANDs */
+    case 0x073: cpu->f[rd & 0x1Fu] = ~(cpu->f[rs1 & 0x1Fu] ^ cpu->f[rs2 & 0x1Fu]); cpu->fprs |= FPRS_DL; break; /* FXNORs */
+    case 0x075: cpu->f[rd & 0x1Fu] = cpu->f[rs1 & 0x1Fu]; cpu->fprs |= FPRS_DL; break; /* FSRC1s */
+    case 0x077: cpu->f[rd & 0x1Fu] = cpu->f[rs1 & 0x1Fu] | (~cpu->f[rs2 & 0x1Fu]); cpu->fprs |= FPRS_DL; break; /* FORNOT2s */
+    case 0x079: cpu->f[rd & 0x1Fu] = cpu->f[rs2 & 0x1Fu]; cpu->fprs |= FPRS_DL; break; /* FSRC2s */
+    case 0x07B: cpu->f[rd & 0x1Fu] = (~cpu->f[rs1 & 0x1Fu]) | cpu->f[rs2 & 0x1Fu]; cpu->fprs |= FPRS_DL; break; /* FORNOT1s */
+    case 0x07D: cpu->f[rd & 0x1Fu] = cpu->f[rs1 & 0x1Fu] | cpu->f[rs2 & 0x1Fu]; cpu->fprs |= FPRS_DL; break; /* FORs */
     default:
         sparc_trap(cpu, TT_ILL_INSN);
         break;

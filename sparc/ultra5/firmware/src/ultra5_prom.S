@@ -49,6 +49,16 @@ clean_win_vec:
     wrpr    %o0, 0, %cleanwin
     retry
 
+    ! Vector 0x64: fast_instruction_access_MMU_miss (0x64 * 32 = 0xC80)
+    .org 0x1FFF0000C80
+    hcall   3
+    retry
+
+    ! Vector 0x68: fast_data_access_MMU_miss (0x68 * 32 = 0xD00)
+    .org 0x1FFF0000D00
+    hcall   4
+    retry
+
     ! Vectors 0x80..0x9F: spill_0_normal .. spill_7_normal (0x1000..0x13E0)
     .org 0x1FFF0001000
     ba,a    spill_common
@@ -91,6 +101,16 @@ cif_entry:
     hcall   1
     retl
     nop
+
+    ! TL>1 Vector 0x64: fast_instruction_access_MMU_miss (0x4000 + 0xC80 = 0x4C80)
+    .org 0x1FFF0004C80
+    hcall   3
+    retry
+
+    ! TL>1 Vector 0x68: fast_data_access_MMU_miss (0x4000 + 0xD00 = 0x4D00)
+    .org 0x1FFF0004D00
+    hcall   4
+    retry
 
 spill_common:
     andcc   %sp, 1, %g0

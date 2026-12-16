@@ -37,7 +37,9 @@
 #define _SPARC_DEFS_H_ 0
 
 #include "sim_defs.h"
+#include "sparc_caps.h"
 #include "sparc_machines.h"
+#include <string.h>
 
 /* Simulator stop codes */
 #define STOP_HALT       1
@@ -54,6 +56,11 @@
 #define SPARC_MAXWIN        (SPARC_NWINDOWS - 1)
 #define SPARC_MAXTL         5
 #define SPARC_TLB_ENTRIES   64
+#define SPARC_PAGE_SHIFT    13u
+#define SPARC_PAGE_SIZE     8192u
+#define SPARC_PAGE_MASK     0x1FFFULL
+#define SPARC_UTLB_SIZE     256u
+#define SPARC_UTLB_MASK     (SPARC_UTLB_SIZE - 1u)
 #define TMR_CLK             0
 
 /* Instruction field extraction [SPARCV9 Ch. 6] */
@@ -71,6 +78,9 @@
 #define SPARC_CC2(i)        (((i) >> 18) & 0x1u)
 #define SPARC_CC1(i)        (((i) >> 12) & 0x1u)
 #define SPARC_CC0(i)        (((i) >> 11) & 0x1u)
+/* BPcc uses bits [21:20] for cc1/cc0, whereas MOVcc/Tcc use [12:11] [SPARCV9] */
+#define SPARC_BP_CC1(i)     (((i) >> 21) & 0x1u)
+#define SPARC_BP_CC0(i)     (((i) >> 20) & 0x1u)
 #define SPARC_P(i)          (((i) >> 19) & 0x1u)
 #define SPARC_RCOND(i)      (((i) >> 10) & 0x7u)
 #define SPARC_MCOND(i)      (((i) >> 14) & 0xFu)
@@ -214,6 +224,14 @@
 #define ASI_DMMU_DEMAP      0x5F
 #define ASI_ICACHE_INSTR    0x66
 #define ASI_ICACHE_TAG      0x67
+#define ASI_ICACHE_PRE_DECODE 0x6E
+#define ASI_ICACHE_NEXT_FIELD 0x6F
+#define ASI_ECACHE_R        0x76
+#define ASI_ECACHE_W        0x7E
+#define ASI_BLK_AIUP_L      0x78
+#define ASI_BLK_AIUS_L      0x79
+#define ASI_BLK_PL          0xF8
+#define ASI_BLK_SL          0xF9
 #define ASI_INTR_W          0x77
 #define ASI_INTR_R          0x7F
 #define ASI_P               0x80
@@ -245,6 +263,27 @@ typedef struct {
     t_uint64 data;  /* TTE: [63]=V, [62:61]=Size, [60]=NFO, [59]=IE, [40:13]=PA[40:13], [6]=L, [5]=CP, [4]=CV, [3]=E, [2]=P, [1]=W, [0]=G */
     uint8    valid;
 } SPARC_TLB_ENTRY;
+
+/* 32-byte Direct-Mapped Micro-TLB Entry */
+typedef struct {
+    t_uint64 vpn_tag;    /* VA & ~0x1FFFULL */
+    uint8   *host_page;  /* host RAM (or PROM for ifetch) page base */
+    t_uint64 phys_page;  /* PA & ~0x1FFFULL */
+    uint32   gen;
+    uint16   ctx_key;    /* [12:0]=ctx, [13]=priv, [14]=bypass, [15]=cle */
+    uint16   flags;      /* bit 0 = eff_le (cle ^ tte_ie) */
+} SPARC_UTLB_ENTRY;
+
+/* 8 KB Instruction-Fetch Page Cache */
+typedef struct {
+    t_uint64     vpage_base;
+    t_uint64     ppage_base;
+    const uint8 *host_page;
+    uint32       gen;
+    uint16       ctx_key;
+    uint8        valid;
+    uint8        pad;
+} SPARC_IFETCH_PAGE;
 
 /* MMU Register Bank */
 typedef struct {
@@ -313,10 +352,20 @@ typedef struct {
     t_uint64 estate_err_en;
     t_uint64 afsr;
     t_uint64 afar;
+
+    /* Fast-path RAM, uTLB & ifetch cache */
+    uint8   *ram_host_base;
+    t_uint64 ram_size_bytes;
+    uint32   utlb_gen;
+    SPARC_IFETCH_PAGE ifetch_page;
+    SPARC_UTLB_ENTRY  utlb_ifetch[SPARC_UTLB_SIZE];
+    SPARC_UTLB_ENTRY  utlb_read[SPARC_UTLB_SIZE];
+    SPARC_UTLB_ENTRY  utlb_write[SPARC_UTLB_SIZE];
 } SPARC_CPU;
 
 extern SPARC_CPU sparc_cpu;
 extern volatile t_bool sparc_halt_req;
+extern volatile uint32 sparc_irq_dirty;
 extern uint8 *sparc_mem;
 extern t_uint64 sparc_mem_size;
 extern DEVICE cpu_dev;
@@ -363,12 +412,53 @@ static SIM_INLINE void sparc_set_reg(SPARC_CPU *cpu, uint32 r, t_uint64 val)
         cpu->regwin[cpu->cwp & SPARC_MAXWIN][r - 24] = val;
 }
 
+/* Fast big-endian RAM load/store helpers */
+static SIM_INLINE t_uint64 sparc_ram_load_be(const uint8 *p, uint32 size)
+{
+#if SPARC_HOST_LITTLE_ENDIAN && SPARC_HAS_BIT_BUILTINS
+    switch (size) {
+    case 1: return p[0];
+    case 2: { uint16 v; memcpy(&v, p, 2); return __builtin_bswap16(v); }
+    case 4: { uint32 v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
+    case 8: { t_uint64 v; memcpy(&v, p, 8); return __builtin_bswap64(v); }
+    default: return 0;
+    }
+#else
+    t_uint64 v = 0;
+    uint32 i;
+    for (i = 0; i < size; i++)
+        v = (v << 8) | p[i];
+    return v;
+#endif
+}
+
+static SIM_INLINE void sparc_ram_store_be(uint8 *p, uint32 size, t_uint64 val)
+{
+#if SPARC_HOST_LITTLE_ENDIAN && SPARC_HAS_BIT_BUILTINS
+    switch (size) {
+    case 1: p[0] = (uint8)val; break;
+    case 2: { uint16 v = __builtin_bswap16((uint16)val); memcpy(p, &v, 2); break; }
+    case 4: { uint32 v = __builtin_bswap32((uint32)val); memcpy(p, &v, 4); break; }
+    case 8: { t_uint64 v = __builtin_bswap64(val); memcpy(p, &v, 8); break; }
+    default: break;
+    }
+#else
+    uint32 i;
+    for (i = 0; i < size; i++)
+        p[i] = (uint8)(val >> ((size - 1u - i) * 8u));
+#endif
+}
+
 /* Core functions */
 void sparc_trap(SPARC_CPU *cpu, uint32 tt);
 t_bool sparc_immu_translate(SPARC_CPU *cpu, t_uint64 va, t_uint64 *pa);
 t_bool sparc_dmmu_translate(SPARC_CPU *cpu, t_uint64 va, uint32 asi, t_bool write, t_bool *le, t_bool *nofault, t_uint64 *pa);
 t_bool sparc_asi_load(SPARC_CPU *cpu, t_uint64 va, uint32 asi, uint32 size, t_uint64 *val);
 t_bool sparc_asi_store(SPARC_CPU *cpu, t_uint64 va, uint32 asi, uint32 size, t_uint64 val);
+void sparc_utlb_invalidate(SPARC_CPU *cpu);
+void sparc_ifetch_invalidate(SPARC_CPU *cpu);
+t_bool sparc_ifetch_fast(SPARC_CPU *cpu, t_uint64 va, uint32 *insn_out);
+uint16 sparc_immu_ctx_key(const SPARC_CPU *cpu);
 void sparc_exec_fpop1(SPARC_CPU *cpu, uint32 insn);
 void sparc_exec_fpop2(SPARC_CPU *cpu, uint32 insn);
 void sparc_exec_vis(SPARC_CPU *cpu, uint32 insn);
@@ -378,6 +468,7 @@ t_bool sparc_eval_fcc(t_uint64 fsr, uint32 cc, uint32 cond);
 /* Board hooks (implemented in ultra5_io.c / ultra5_prom.c) */
 t_bool sparc_phys_read(t_uint64 pa, uint32 size, t_uint64 *val);
 t_bool sparc_phys_write(t_uint64 pa, uint32 size, t_uint64 val);
+const uint8 *sparc_phys_host_ptr(t_uint64 pa_page);
 void sparc_prom_hypercall(SPARC_CPU *cpu, uint32 imm);
 void sparc_check_irqs(SPARC_CPU *cpu);
 
