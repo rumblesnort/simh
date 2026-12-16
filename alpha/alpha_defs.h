@@ -108,6 +108,14 @@ typedef struct {
 #define MOD_CLIPPER_DS10    4
 #define MOD_CLIPPER_DP264   5
 #define ALPHA_MOD_MAX       6
+#elif defined(ALPHA_DEC3000)
+#define MOD_DEC3000_500     0
+#define MOD_DEC3000_400     1
+#define MOD_DEC3000_600     2
+#define MOD_DEC3000_700     3
+#define MOD_DEC3000_800     4
+#define MOD_DEC3000_900     5
+#define ALPHA_MOD_MAX       6
 #else
 #define MOD_MIATA_433AU     0
 #define MOD_MIATA_433A      1

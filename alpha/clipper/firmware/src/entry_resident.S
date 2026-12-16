@@ -224,7 +224,15 @@ _resident_entry:
         lda     $1, 32($31)
         hw_st/pq $1, 0x40($11)          ; /* map[0].count = 32 */
 
-        ; /* MEMDSC at +0x700: 3 clusters (0..0x80 reserved, 0x80..0x7FC0 free, 0x7FC0..0x8000 reserved) */
+        ; /* MEMDSC at +0x700: 3 clusters (0..0x80 reserved, 0x80..total-0x40 free, total-0x40..total reserved) */
+        LI      $5, 0x801A0000100       ; /* Tsunami Cchip AAR0 */
+        hw_ld/pq $5, 0($5)
+        srl     $5, 12, $5
+        and     $5, 0xF, $5             ; /* size code: MEMSIZE = 8MB << code */
+        cmoveq  $5, 5, $5               ; /* fallback 256MB (code=5) */
+        lda     $6, 0x400($31)          ; /* 1024 pages (8MB) */
+        sll     $6, $5, $6              ; /* $6 = total_pages (0x8000=256M, 0x10000=512M, 0x20000=1024M) */
+
         lda     $11, 0x700($10)
         lda     $1, 3($31)
         hw_st/pq $1, 0x010($11)         ; /* numclusters = 3 */
@@ -234,9 +242,7 @@ _resident_entry:
         lda     $2, 1($31)
         hw_st/pq $2, 0x048($11)         ; /* c0 usage = 1 */
         hw_st/pq $1, 0x050($11)         ; /* c1 start_pfn = 0x80 */
-        lda     $1, 0x80($31)
-        sll     $1, 8, $1
-        subq    $1, 0xC0, $1            ; /* 0x7F40 = 32576 pages */
+        subq    $6, 0xC0, $1            ; /* total_pages - 0xC0 */
         hw_st/pq $1, 0x058($11)         ; /* c1 numpages */
         hw_st/pq $1, 0x060($11)         ; /* c1 tested_pages */
         lda     $2, 0x1005($31)
@@ -246,17 +252,17 @@ _resident_entry:
         sll     $2, 16, $2
         hw_st/pq $2, 0x070($11)         ; /* c1 bitmap_pa = 0x90000 */
         hw_st/pq $31, 0x080($11)        ; /* c1 usage = 0 */
-        ; /* c2: 64 reserved pages at top of 256MB (0x7FC0..0x7FFF) */
-        lda     $1, 0x7FC0($31)
+        ; /* c2: 64 reserved pages at top of RAM (total_pages - 0x40 .. total_pages - 1) */
+        subq    $6, 0x40, $1
         hw_st/pq $1, 0x088($11)         ; /* c2 start_pfn */
         lda     $1, 0x40($31)
         hw_st/pq $1, 0x090($11)         ; /* c2 numpages = 64 */
         lda     $1, 1($31)
         hw_st/pq $1, 0x0B8($11)         ; /* c2 usage = 1 */
 
-        ; /* Fill 4KB bitmap at 0x90000 with 0xFFFFFFFFFFFFFFFF and compute csum */
+        ; /* Fill (total_pages >> 6) qwords of bitmap at 0x90000 with 0xFFFFFFFFFFFFFFFF and compute csum */
         lda     $1, -1($31)
-        lda     $3, 512($31)
+        srl     $6, 6, $3               ; /* qwords = total_pages / 64 */
         lda     $4, 0($31)
 5:      hw_st/pq $1, 0($2)
         addq    $4, $1, $4

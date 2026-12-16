@@ -499,7 +499,7 @@ if (fnc & 0x80) return ev5_palent (PC, PALO_CALLUNPR + off);
 if (!pal_mode && (itlb_cm != MODE_K)) ABORT (EXC_RSVI);
 if ((pal_type != PAL_NT) && (fnc == 0x3E) && sim_idle_enab && !pal_eval_intr (1))
     sim_idle (TMR_CLK, 0);
-if ((pal_type != PAL_NT) && (fnc == 0x09) && (R[16] == 0x43) && srm_try_ccb ())
+if ((pal_type != PAL_NT) && (fnc == 0x09) && ((R[16] == 0x43) || (R[25] == 0x43434200ULL)) && srm_try_ccb ())
     return SCPE_OK;
 return ev5_palent (PC, PALO_CALLPR + off);
 }
@@ -950,7 +950,9 @@ switch (fnc) {
         fpen = (((uint32) val) >> ICSR_V_FPE) & 1;
         /* OS quirk: legacy EV5 PALcode (e.g. A221164.PAL) writes ICSR with bit 17=0;
          * on EV56 (21164A) silicon, ICSR<17> does not disable BWX. */
-        if (val & ICSR_BSE) arch_mask = arch_mask | AMASK_BWX;
+        if ((val & ICSR_BSE) &&
+            (alpha_cpu_tab[(cpu_model < ALPHA_MOD_MAX) ? cpu_model : 0u].amask & AMASK_BWX))
+            arch_mask = arch_mask | AMASK_BWX;
         break;
 
     case ICPERR_STAT:
@@ -1083,7 +1085,7 @@ pal_type = PAL_UNDF;
 alpha_utlb_flush ();
 ev5_palbase = entry & PAL_BASE_RW;
 ev5_ipl = IPL_1F;
-ev5_icsr = ICSR_SDE | ICSR_HWE | ICSR_BSE;
+ev5_icsr = ICSR_SDE | ICSR_HWE | ((m->amask & AMASK_BWX) ? ICSR_BSE : 0);
 arch_mask = m->amask;
 impl_ver = m->implver;
 fpen = 1;

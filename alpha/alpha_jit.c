@@ -409,8 +409,14 @@ switch (op) {
             }
     case OP_ISHFT:
         switch (fnc) {
-            case 0x34: case 0x39: case 0x3C:
+            case 0x02: case 0x06: case 0x0B:
+            case 0x12: case 0x16: case 0x1B:
+            case 0x22: case 0x26: case 0x2B:
+            case 0x32: case 0x34: case 0x36:
+            case 0x39: case 0x3C:
                 return TRUE;
+            case 0x30: case 0x31:
+                return (ir & I_ILIT) != 0u;
             default:
                 return FALSE;
             }
@@ -577,18 +583,32 @@ if (rc == 31u) return;
             case 0x00: emit32 (j, 0x0B000000u | (s2 << 16) | (s1 << 5) | d); emit32 (j, 0x93407C00u | (d << 5) | d); break;
             case 0x02: emit32 (j, 0x0B000800u | (s1 << 16) | (s2 << 5) | d); emit32 (j, 0x93407C00u | (d << 5) | d); break;
             case 0x09: emit32 (j, 0x4B000000u | (s2 << 16) | (s1 << 5) | d); emit32 (j, 0x93407C00u | (d << 5) | d); break;
-            case 0x0B: emit32 (j, 0x4B000800u | (s1 << 16) | (s2 << 5) | d); emit32 (j, 0x93407C00u | (d << 5) | d); break;
+            case 0x0B:
+                emit32 (j, 0xD37EF400u | (s1 << 5) | A64_X14);
+                emit32 (j, 0x4B000000u | (s2 << 16) | (A64_X14 << 5) | d);
+                emit32 (j, 0x93407C00u | (d << 5) | d);
+                break;
             case 0x12: emit32 (j, 0x0B000C00u | (s1 << 16) | (s2 << 5) | d); emit32 (j, 0x93407C00u | (d << 5) | d); break;
-            case 0x1B: emit32 (j, 0x4B000C00u | (s1 << 16) | (s2 << 5) | d); emit32 (j, 0x93407C00u | (d << 5) | d); break;
+            case 0x1B:
+                emit32 (j, 0xD37DF000u | (s1 << 5) | A64_X14);
+                emit32 (j, 0x4B000000u | (s2 << 16) | (A64_X14 << 5) | d);
+                emit32 (j, 0x93407C00u | (d << 5) | d);
+                break;
             case 0x1D: emit32 (j, 0xEB000000u | (s2 << 16) | (s1 << 5) | A64_XZR); emit32 (j, 0x9A9F07E0u | ((A64_COND_CC ^ 1u) << 12) | d); break;
             case 0x20: emit32 (j, 0x8B000000u | (s2 << 16) | (s1 << 5) | d); break;
             case 0x22: emit32 (j, 0x8B000800u | (s1 << 16) | (s2 << 5) | d); break;
             case 0x29: emit32 (j, 0xCB000000u | (s2 << 16) | (s1 << 5) | d); break;
-            case 0x2B: emit32 (j, 0xCB000800u | (s1 << 16) | (s2 << 5) | d); break;
+            case 0x2B:
+                emit32 (j, 0xD37EF400u | (s1 << 5) | A64_X14);
+                emit32 (j, 0xCB000000u | (s2 << 16) | (A64_X14 << 5) | d);
+                break;
             case 0x2D: emit32 (j, 0xEB000000u | (s2 << 16) | (s1 << 5) | A64_XZR); emit32 (j, 0x9A9F07E0u | ((A64_COND_EQ ^ 1u) << 12) | d); break;
             case 0x32: emit32 (j, 0x8B000C00u | (s1 << 16) | (s2 << 5) | d); break;
-            case 0x3B: emit32 (j, 0xCB000C00u | (s1 << 16) | (s2 << 5) | d); break;
-            case 0x3D: emit32 (j, 0xEB000000u | (s2 << 16) | (s1 << 5) | A64_XZR); emit32 (j, 0x9A9F07E0u | (((A64_COND_CC | 0u) /* LS */ + 7u - 0u) << 12) | d); j->len--; emit32 (j, 0x9A9F07E0u | ((9u ^ 1u) << 12) | d); break;
+            case 0x3B:
+                emit32 (j, 0xD37DF000u | (s1 << 5) | A64_X14);
+                emit32 (j, 0xCB000000u | (s2 << 16) | (A64_X14 << 5) | d);
+                break;
+            case 0x3D: emit32 (j, 0xEB000000u | (s2 << 16) | (s1 << 5) | A64_XZR); emit32 (j, 0x9A9F07E0u | ((9u ^ 1u) << 12) | d); break;
             case 0x4D: emit32 (j, 0xEB000000u | (s2 << 16) | (s1 << 5) | A64_XZR); emit32 (j, 0x9A9F07E0u | ((A64_COND_LT ^ 1u) << 12) | d); break;
             case 0x6D: emit32 (j, 0xEB000000u | (s2 << 16) | (s1 << 5) | A64_XZR); emit32 (j, 0x9A9F07E0u | ((A64_COND_LE ^ 1u) << 12) | d); break;
             default: break;
@@ -625,7 +645,77 @@ if (rc == 31u) return;
         }
     else if (op == OP_ISHFT) {
         switch (fnc) {
+            case 0x02:
+                emit32 (j, 0xD37DF000u | (s2 << 5) | A64_X14);
+                emit_mov_imm64 (j, A64_X13, 0xFFULL);
+                emit32 (j, 0x9AC02000u | (A64_X14 << 16) | (A64_X13 << 5) | A64_X13);
+                emit32 (j, 0x8A200000u | (A64_X13 << 16) | (s1 << 5) | d);
+                break;
+            case 0x06:
+                emit32 (j, 0xD37DF000u | (s2 << 5) | A64_X14);
+                emit32 (j, 0x9AC02400u | (A64_X14 << 16) | (s1 << 5) | d);
+                emit32 (j, 0x92401C00u | (d << 5) | d);
+                break;
+            case 0x0B:
+                emit32 (j, 0xD37DF000u | (s2 << 5) | A64_X14);
+                emit32 (j, 0x92401C00u | (s1 << 5) | A64_X13);
+                emit32 (j, 0x9AC02000u | (A64_X14 << 16) | (A64_X13 << 5) | d);
+                break;
+            case 0x12:
+                emit32 (j, 0xD37DF000u | (s2 << 5) | A64_X14);
+                emit_mov_imm64 (j, A64_X13, 0xFFFFULL);
+                emit32 (j, 0x9AC02000u | (A64_X14 << 16) | (A64_X13 << 5) | A64_X13);
+                emit32 (j, 0x8A200000u | (A64_X13 << 16) | (s1 << 5) | d);
+                break;
+            case 0x16:
+                emit32 (j, 0xD37DF000u | (s2 << 5) | A64_X14);
+                emit32 (j, 0x9AC02400u | (A64_X14 << 16) | (s1 << 5) | d);
+                emit32 (j, 0x92403C00u | (d << 5) | d);
+                break;
+            case 0x1B:
+                emit32 (j, 0xD37DF000u | (s2 << 5) | A64_X14);
+                emit32 (j, 0x92403C00u | (s1 << 5) | A64_X13);
+                emit32 (j, 0x9AC02000u | (A64_X14 << 16) | (A64_X13 << 5) | d);
+                break;
+            case 0x22:
+                emit32 (j, 0xD37DF000u | (s2 << 5) | A64_X14);
+                emit_mov_imm64 (j, A64_X13, 0xFFFFFFFFULL);
+                emit32 (j, 0x9AC02000u | (A64_X14 << 16) | (A64_X13 << 5) | A64_X13);
+                emit32 (j, 0x8A200000u | (A64_X13 << 16) | (s1 << 5) | d);
+                break;
+            case 0x26:
+                emit32 (j, 0xD37DF000u | (s2 << 5) | A64_X14);
+                emit32 (j, 0x9AC02400u | (A64_X14 << 16) | (s1 << 5) | d);
+                emit32 (j, 0x92407C00u | (d << 5) | d);
+                break;
+            case 0x2B:
+                emit32 (j, 0xD37DF000u | (s2 << 5) | A64_X14);
+                emit32 (j, 0x92407C00u | (s1 << 5) | A64_X13);
+                emit32 (j, 0x9AC02000u | (A64_X14 << 16) | (A64_X13 << 5) | d);
+                break;
+            case 0x30: case 0x31: {
+                t_uint64 mask = 0;
+                uint32 lit = (uint32) I_GETLIT8 (ir);
+                uint32 keep = (fnc == 0x30u) ? (~lit & 0xFFu) : (lit & 0xFFu);
+                for (uint32 b = 0u; b < 8u; b++) {
+                    if (keep & (1u << b))
+                        mask |= 0xFFULL << (b * 8u);
+                    }
+                emit_mov_imm64 (j, A64_X14, mask);
+                emit32 (j, 0x8A000000u | (A64_X14 << 16) | (s1 << 5) | d);
+                break;
+                }
+            case 0x32:
+                emit32 (j, 0xD37DF000u | (s2 << 5) | A64_X14);
+                emit_mov_imm64 (j, A64_X13, 0xFFFFFFFFFFFFFFFFULL);
+                emit32 (j, 0x9AC02000u | (A64_X14 << 16) | (A64_X13 << 5) | A64_X13);
+                emit32 (j, 0x8A200000u | (A64_X13 << 16) | (s1 << 5) | d);
+                break;
             case 0x34: emit32 (j, 0x9AC02400u | (s2 << 16) | (s1 << 5) | d); break;
+            case 0x36:
+                emit32 (j, 0xD37DF000u | (s2 << 5) | A64_X14);
+                emit32 (j, 0x9AC02400u | (A64_X14 << 16) | (s1 << 5) | d);
+                break;
             case 0x39: emit32 (j, 0x9AC02000u | (s2 << 16) | (s1 << 5) | d); break;
             case 0x3C: emit32 (j, 0x9AC02800u | (s2 << 16) | (s1 << 5) | d); break;
             default: break;
@@ -865,7 +955,7 @@ if (pc & 3ULL)
     return 0u;
 
 if (slot->fn != NULL && slot->gen == jit_gen &&
-    slot->start_pc == pc && slot->mode_ctx == mode_ctx) {
+    slot->start_pc == pc && slot->ppage == ppage && slot->mode_ctx == mode_ctx) {
     uint32 n = slot->fn (ctx);
     if (n > 0u) {
         jit_stat_exec++;
@@ -874,7 +964,8 @@ if (slot->fn != NULL && slot->gen == jit_gen &&
     return n;
     }
 
-if (slot->start_pc == pc && slot->mode_ctx == mode_ctx && slot->gen == jit_gen) {
+if (slot->start_pc == pc && slot->ppage == ppage &&
+    slot->mode_ctx == mode_ctx && slot->gen == jit_gen) {
     if (slot->hits < ALPHA_JIT_HOT_THRESH) {
         slot->hits++;
         return 0u;
@@ -883,6 +974,7 @@ if (slot->start_pc == pc && slot->mode_ctx == mode_ctx && slot->gen == jit_gen) 
 else {
     slot->start_pc = pc;
     slot->vpage = vpage;
+    slot->ppage = ppage;
     slot->mode_ctx = mode_ctx;
     slot->gen = jit_gen;
     slot->hits = 1u;

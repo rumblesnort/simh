@@ -2430,6 +2430,10 @@ static struct {
     t_bool kbd_expect_arg;
     uint8 aux_rate;
     uint8 aux_res;
+    uint8 aux_last_cmd;
+    uint8 kbd_scancode_set;
+    uint8 kbd_last_cmd;
+    t_bool prev_b1, prev_b2, prev_b3;
     } kbd8042;
 
 static UNIT kbd_unit = { UDATA (NULL, UNIT_DISABLE, 0) };
@@ -2468,6 +2472,7 @@ memset (&kbd8042, 0, sizeof (kbd8042));
 kbd8042.ccb = 0x45u;
 kbd8042.aux_rate = 100u;
 kbd8042.aux_res = 2u;
+kbd8042.kbd_scancode_set = 2u;
 isa_set_irq_ext (1u, FALSE);
 isa_set_irq_ext (12u, FALSE);
 return SCPE_OK;
@@ -2481,16 +2486,36 @@ static const char *kbd_description (DEVICE *dptr)
 return "Intel 8042 PS/2 keyboard & auxiliary mouse controller (ISA 0x60/0x64, IRQ 1 & IRQ 12)";
 }
 
+static t_stat kbd_set_testmouse (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+(void) uptr; (void) val; (void) cptr; (void) desc;
+kbd_push (0x28u, TRUE);
+kbd_push (0x28u, TRUE);
+kbd_push (0xECu, TRUE);
+return SCPE_OK;
+}
+
+static REG kbd_reg[] = {
+    { HRDATA (CCB, kbd8042.ccb, 8) },
+    { FLDATA (AUX_REP, kbd8042.aux_reporting, 0) },
+    { DRDATA (HEAD, kbd8042.obuf_head, 8) },
+    { DRDATA (TAIL, kbd8042.obuf_tail, 8) },
+    { HRDATA (CMD, kbd8042.cmd, 8) },
+    { NULL }
+    };
+
 static MTAB kbd_mod[] = {
     { MTAB_XTD|MTAB_VDV, 0, "Intel 8042 PS/2 Keyboard & Mouse", NULL,
       NULL, NULL, NULL, "Display keyboard controller model" },
     { MTAB_XTD|MTAB_VDV, 0, "ISA 0x60/0x64, IRQ 1/12", NULL,
       NULL, NULL, NULL, "Display keyboard controller ports and IRQs" },
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "TESTMOUSE",
+      &kbd_set_testmouse, NULL, NULL, "Inject a synthetic PS/2 mouse packet" },
     { 0 }
     };
 
 DEVICE kbd_dev = {
-    "KBD", &kbd_unit, NULL, kbd_mod,
+    "KBD", &kbd_unit, kbd_reg, kbd_mod,
     1, 16, 8, 1, 16, 8,
     NULL, NULL, &kbd_reset,
     NULL, NULL, NULL,
@@ -2545,6 +2570,8 @@ if (p == 0x64u) {
         case 0xA8u: kbd8042.ccb &= ~0x20u; break;       /* Enable AUX */
         case 0xADu: kbd8042.ccb |= 0x10u; break;        /* Disable KBD */
         case 0xAEu: kbd8042.ccb &= ~0x10u; break;       /* Enable KBD */
+        case 0xD2u:                                     /* Write KBD obuf */
+        case 0xD3u:                                     /* Write AUX obuf */
         case 0xD4u: kbd8042.expect_param = TRUE; break;  /* Write aux */
         default: break;
         }
@@ -2556,9 +2583,17 @@ if (kbd8042.expect_param) {
         kbd8042.ccb = b;
         kbd_update_irq ();
         }
+    else if (kbd8042.cmd == 0xD2u) {
+        kbd_push (b, FALSE);
+        }
+    else if (kbd8042.cmd == 0xD3u) {
+        kbd_push (b, TRUE);
+        }
     else if (kbd8042.cmd == 0xD4u) {
         if (kbd8042.aux_expect_arg) {
             kbd8042.aux_expect_arg = FALSE;
+            if (kbd8042.aux_last_cmd == 0xF3u) kbd8042.aux_rate = b;
+            else if (kbd8042.aux_last_cmd == 0xE8u) kbd8042.aux_res = b;
             kbd_push (0xFAu, TRUE);
             }
         else if (b == 0xFFu) {
@@ -2580,7 +2615,12 @@ if (kbd8042.expect_param) {
             }
         else if (b == 0xF3u || b == 0xE8u) {
             kbd8042.aux_expect_arg = TRUE;
+            kbd8042.aux_last_cmd = b;
             kbd_push (0xFAu, TRUE);
+            }
+        else if (b == 0xEBu) {
+            kbd_push (0xFAu, TRUE);
+            kbd_push (0x08u, TRUE); kbd_push (0x00u, TRUE); kbd_push (0x00u, TRUE);
             }
         else kbd_push (0xFAu, TRUE);
         }
@@ -2588,12 +2628,31 @@ if (kbd8042.expect_param) {
     }
 if (kbd8042.kbd_expect_arg) {
     kbd8042.kbd_expect_arg = FALSE;
-    kbd_push (0xFAu, FALSE);
+    if (kbd8042.kbd_last_cmd == 0xF0u) {
+        if (b == 0x00u) {
+            kbd_push (0xFAu, FALSE);
+            kbd_push (kbd8042.kbd_scancode_set, FALSE);
+            }
+        else if (b >= 1u && b <= 3u) {
+            kbd8042.kbd_scancode_set = b;
+            kbd_push (0xFAu, FALSE);
+            }
+        else
+            kbd_push (0xFAu, FALSE);
+        }
+    else
+        kbd_push (0xFAu, FALSE);
     return;
     }
-if (b == 0xFFu) { kbd_push (0xFAu, FALSE); kbd_push (0xAAu, FALSE); }
+if (b == 0xFFu) { kbd8042.kbd_scancode_set = 2u; kbd_push (0xFAu, FALSE); kbd_push (0xAAu, FALSE); }
+else if (b == 0xF6u) { kbd8042.kbd_scancode_set = 2u; kbd_push (0xFAu, FALSE); }
 else if (b == 0xF2u) { kbd_push (0xFAu, FALSE); kbd_push (0xABu, FALSE); kbd_push (0x83u, FALSE); }
-else if (b == 0xEDu || b == 0xF0u || b == 0xF3u) { kbd8042.kbd_expect_arg = TRUE; kbd_push (0xFAu, FALSE); }
+else if (b == 0xEEu) { kbd_push (0xEEu, FALSE); }
+else if (b == 0xEDu || b == 0xF0u || b == 0xF3u || b == 0xFBu || b == 0xFCu || b == 0xFDu) {
+    kbd8042.kbd_expect_arg = TRUE;
+    kbd8042.kbd_last_cmd = b;
+    kbd_push (0xFAu, FALSE);
+    }
 else kbd_push (0xFAu, FALSE);
 }
 
@@ -2704,6 +2763,190 @@ switch (k) {
     default:                    return 0u;
     }
 }
+
+static uint8 sim_key_to_ps2_set3 (uint32 k)
+{
+switch (k) {
+    case SIM_KEY_ESC:           return 0x08u;
+    case SIM_KEY_1:             return 0x16u;
+    case SIM_KEY_2:             return 0x1Eu;
+    case SIM_KEY_3:             return 0x26u;
+    case SIM_KEY_4:             return 0x25u;
+    case SIM_KEY_5:             return 0x2Eu;
+    case SIM_KEY_6:             return 0x36u;
+    case SIM_KEY_7:             return 0x3Du;
+    case SIM_KEY_8:             return 0x3Eu;
+    case SIM_KEY_9:             return 0x46u;
+    case SIM_KEY_0:             return 0x45u;
+    case SIM_KEY_MINUS:         return 0x4Eu;
+    case SIM_KEY_EQUALS:        return 0x55u;
+    case SIM_KEY_BACKSPACE:     return 0x66u;
+    case SIM_KEY_TAB:           return 0x0Du;
+    case SIM_KEY_Q:             return 0x15u;
+    case SIM_KEY_W:             return 0x1Du;
+    case SIM_KEY_E:             return 0x24u;
+    case SIM_KEY_R:             return 0x2Du;
+    case SIM_KEY_T:             return 0x2Cu;
+    case SIM_KEY_Y:             return 0x35u;
+    case SIM_KEY_U:             return 0x3Cu;
+    case SIM_KEY_I:             return 0x43u;
+    case SIM_KEY_O:             return 0x44u;
+    case SIM_KEY_P:             return 0x4Du;
+    case SIM_KEY_LEFT_BRACKET:  return 0x54u;
+    case SIM_KEY_RIGHT_BRACKET: return 0x5Bu;
+    case SIM_KEY_ENTER:         return 0x5Au;
+    case SIM_KEY_BACKSLASH:     return 0x5Cu;
+    case SIM_KEY_A:             return 0x1Cu;
+    case SIM_KEY_S:             return 0x1Bu;
+    case SIM_KEY_D:             return 0x23u;
+    case SIM_KEY_F:             return 0x2Bu;
+    case SIM_KEY_G:             return 0x34u;
+    case SIM_KEY_H:             return 0x33u;
+    case SIM_KEY_J:             return 0x3Bu;
+    case SIM_KEY_K:             return 0x42u;
+    case SIM_KEY_L:             return 0x4Bu;
+    case SIM_KEY_SEMICOLON:     return 0x4Cu;
+    case SIM_KEY_SINGLE_QUOTE:  return 0x52u;
+    case SIM_KEY_BACKQUOTE:     return 0x0Eu;
+    case SIM_KEY_Z:             return 0x1Au;
+    case SIM_KEY_X:             return 0x22u;
+    case SIM_KEY_C:             return 0x21u;
+    case SIM_KEY_V:             return 0x2Au;
+    case SIM_KEY_B:             return 0x32u;
+    case SIM_KEY_N:             return 0x31u;
+    case SIM_KEY_M:             return 0x3Au;
+    case SIM_KEY_COMMA:         return 0x41u;
+    case SIM_KEY_PERIOD:        return 0x49u;
+    case SIM_KEY_SLASH:         return 0x4Au;
+    case SIM_KEY_SPACE:         return 0x29u;
+    case SIM_KEY_SHIFT_L:       return 0x12u;
+    case SIM_KEY_SHIFT_R:       return 0x59u;
+    case SIM_KEY_CTRL_L:        return 0x11u;
+    case SIM_KEY_CTRL_R:        return 0x58u;
+    case SIM_KEY_ALT_L:         return 0x19u;
+    case SIM_KEY_ALT_R:         return 0x39u;
+    case SIM_KEY_CAPS_LOCK:     return 0x14u;
+    case SIM_KEY_F1:            return 0x07u;
+    case SIM_KEY_F2:            return 0x0Fu;
+    case SIM_KEY_F3:            return 0x17u;
+    case SIM_KEY_F4:            return 0x1Fu;
+    case SIM_KEY_F5:            return 0x27u;
+    case SIM_KEY_F6:            return 0x2Fu;
+    case SIM_KEY_F7:            return 0x37u;
+    case SIM_KEY_F8:            return 0x3Fu;
+    case SIM_KEY_F9:            return 0x47u;
+    case SIM_KEY_F10:           return 0x4Fu;
+    case SIM_KEY_F11:           return 0x56u;
+    case SIM_KEY_F12:           return 0x5Eu;
+    case SIM_KEY_NUM_LOCK:      return 0x76u;
+    case SIM_KEY_SCRL_LOCK:     return 0x5Fu;
+    case SIM_KEY_INSERT:        return 0x67u;
+    case SIM_KEY_DELETE:        return 0x64u;
+    case SIM_KEY_HOME:          return 0x6Eu;
+    case SIM_KEY_END:           return 0x65u;
+    case SIM_KEY_PAGE_UP:       return 0x6Fu;
+    case SIM_KEY_PAGE_DOWN:     return 0x6Du;
+    case SIM_KEY_UP:            return 0x63u;
+    case SIM_KEY_DOWN:          return 0x60u;
+    case SIM_KEY_LEFT:          return 0x61u;
+    case SIM_KEY_RIGHT:         return 0x6Au;
+    case SIM_KEY_KP_INSERT:     return 0x70u;
+    case SIM_KEY_KP_END:        return 0x69u;
+    case SIM_KEY_KP_DOWN:       return 0x72u;
+    case SIM_KEY_KP_PAGE_DOWN:  return 0x7Au;
+    case SIM_KEY_KP_LEFT:       return 0x6Bu;
+    case SIM_KEY_KP_5:          return 0x73u;
+    case SIM_KEY_KP_RIGHT:      return 0x74u;
+    case SIM_KEY_KP_HOME:       return 0x6Cu;
+    case SIM_KEY_KP_UP:         return 0x75u;
+    case SIM_KEY_KP_PAGE_UP:    return 0x7Du;
+    case SIM_KEY_KP_DELETE:     return 0x71u;
+    case SIM_KEY_KP_ENTER:      return 0x79u;
+    case SIM_KEY_KP_ADD:        return 0x7Cu;
+    case SIM_KEY_KP_SUBTRACT:   return 0x84u;
+    case SIM_KEY_KP_MULTIPLY:   return 0x7Eu;
+    case SIM_KEY_KP_DIVIDE:     return 0x77u;
+    default:                    return 0u;
+    }
+}
+
+static uint8 sim_key_to_ps2_set2 (uint32 k, t_bool *ext)
+{
+*ext = FALSE;
+switch (k) {
+    case SIM_KEY_ESC:           return 0x76u;
+    case SIM_KEY_CTRL_L:        return 0x14u;
+    case SIM_KEY_CTRL_R:        *ext = TRUE; return 0x14u;
+    case SIM_KEY_ALT_L:         return 0x11u;
+    case SIM_KEY_ALT_R:         *ext = TRUE; return 0x11u;
+    case SIM_KEY_CAPS_LOCK:     return 0x58u;
+    case SIM_KEY_BACKSLASH:     return 0x5Du;
+    case SIM_KEY_F1:            return 0x05u;
+    case SIM_KEY_F2:            return 0x06u;
+    case SIM_KEY_F3:            return 0x04u;
+    case SIM_KEY_F4:            return 0x0Cu;
+    case SIM_KEY_F5:            return 0x03u;
+    case SIM_KEY_F6:            return 0x0Bu;
+    case SIM_KEY_F7:            return 0x83u;
+    case SIM_KEY_F8:            return 0x0Au;
+    case SIM_KEY_F9:            return 0x01u;
+    case SIM_KEY_F10:           return 0x09u;
+    case SIM_KEY_F11:           return 0x78u;
+    case SIM_KEY_F12:           return 0x07u;
+    case SIM_KEY_INSERT:        *ext = TRUE; return 0x70u;
+    case SIM_KEY_DELETE:        *ext = TRUE; return 0x71u;
+    case SIM_KEY_HOME:          *ext = TRUE; return 0x6Cu;
+    case SIM_KEY_END:           *ext = TRUE; return 0x69u;
+    case SIM_KEY_PAGE_UP:       *ext = TRUE; return 0x7Du;
+    case SIM_KEY_PAGE_DOWN:     *ext = TRUE; return 0x7Au;
+    case SIM_KEY_UP:            *ext = TRUE; return 0x75u;
+    case SIM_KEY_DOWN:          *ext = TRUE; return 0x72u;
+    case SIM_KEY_LEFT:          *ext = TRUE; return 0x6Bu;
+    case SIM_KEY_RIGHT:         *ext = TRUE; return 0x74u;
+    case SIM_KEY_KP_ENTER:      *ext = TRUE; return 0x5Au;
+    case SIM_KEY_KP_DIVIDE:     *ext = TRUE; return 0x4Au;
+    default:                    return sim_key_to_ps2_set3 (k);
+    }
+}
+
+static void kbd_send_sim_key (uint32 key, uint32 state)
+{
+t_bool ext = FALSE;
+uint8 code;
+if ((kbd8042.ccb & 0x40u) != 0u || kbd8042.kbd_scancode_set == 1u) {
+    code = sim_key_to_ps2 (key, &ext);
+    if (code != 0u) {
+        if (ext) kbd_push (0xE0u, FALSE);
+        if (state == SIM_KEYPRESS_DOWN || state == SIM_KEYPRESS_REPEAT)
+            kbd_push (code, FALSE);
+        else if (state == SIM_KEYPRESS_UP)
+            kbd_push ((uint8) (code | 0x80u), FALSE);
+        }
+    }
+else if (kbd8042.kbd_scancode_set == 3u) {
+    code = sim_key_to_ps2_set3 (key);
+    if (code != 0u) {
+        if (state == SIM_KEYPRESS_DOWN || state == SIM_KEYPRESS_REPEAT)
+            kbd_push (code, FALSE);
+        else if (state == SIM_KEYPRESS_UP) {
+            kbd_push (0xF0u, FALSE);
+            kbd_push (code, FALSE);
+            }
+        }
+    }
+else {
+    code = sim_key_to_ps2_set2 (key, &ext);
+    if (code != 0u) {
+        if (ext) kbd_push (0xE0u, FALSE);
+        if (state == SIM_KEYPRESS_DOWN || state == SIM_KEYPRESS_REPEAT)
+            kbd_push (code, FALSE);
+        else if (state == SIM_KEYPRESS_UP) {
+            kbd_push (0xF0u, FALSE);
+            kbd_push (code, FALSE);
+            }
+        }
+    }
+}
 #endif
 
 static void kbd_poll_video (void)
@@ -2712,23 +2955,22 @@ static void kbd_poll_video (void)
 SIM_KEY_EVENT kev;
 SIM_MOUSE_EVENT mev;
 
-while (vid_poll_kb (&kev) == SCPE_OK) {
-    t_bool ext = FALSE;
-    uint8 code = sim_key_to_ps2 (kev.key, &ext);
-    if (code != 0u) {
-        if (ext)
-            kbd_push (0xE0u, FALSE);
-        if (kev.state == SIM_KEYPRESS_DOWN || kev.state == SIM_KEYPRESS_REPEAT)
-            kbd_push (code, FALSE);
-        else if (kev.state == SIM_KEYPRESS_UP)
-            kbd_push ((uint8) (code | 0x80u), FALSE);
-        }
-    }
+while (vid_poll_kb (&kev) == SCPE_OK)
+    kbd_send_sim_key (kev.key, kev.state);
 
 while (vid_poll_mouse (&mev) == SCPE_OK) {
     if (kbd8042.aux_reporting) {
         int32 dx = mev.x_rel;
         int32 dy = -mev.y_rel;
+        if (dx == 0 && dy == 0 &&
+            mev.b1_state == kbd8042.prev_b1 &&
+            mev.b2_state == kbd8042.prev_b2 &&
+            mev.b3_state == kbd8042.prev_b3)
+            continue;
+        kbd8042.prev_b1 = mev.b1_state;
+        kbd8042.prev_b2 = mev.b2_state;
+        kbd8042.prev_b3 = mev.b3_state;
+        {
         uint8 b0 = 0x08u;
         if (dx > 127) dx = 127;
         if (dx < -127) dx = -127;
@@ -2742,6 +2984,7 @@ while (vid_poll_mouse (&mev) == SCPE_OK) {
         kbd_push (b0, TRUE);
         kbd_push ((uint8) (dx & 0xFF), TRUE);
         kbd_push ((uint8) (dy & 0xFF), TRUE);
+        }
         }
     }
 #endif
@@ -2796,6 +3039,11 @@ static const VGA_MODEL_INFO vga_models[] = {
 static uint32 vga_model_idx = VGA_MODEL_S3TRIO64;
 static t_bool vga_window_en = FALSE;
 static t_bool vga_capture_en = FALSE;
+#ifdef ALPHA_CLIPPER
+static const char * const vga_win_title = "AlphaServer Clipper Graphics";
+#else
+static const char * const vga_win_title = "Miata Graphics";
+#endif
 static t_bool vga_vid_open = FALSE;
 static uint32 vga_vid_w = 640u;
 static uint32 vga_vid_h = 480u;
@@ -2844,6 +3092,137 @@ static uint8  tga_bt485_cmd[4];
 static uint8  tga_bt485_cur_ram[1024];
 static uint16 tga_bt485_cur_x = 0, tga_bt485_cur_y = 0;
 static uint8  tga_epsr_reg = 0;
+/* DEC 21030 TGA 2D accelerator state */
+static uint32 tga_fore = 0xFFFFFFFFu, tga_back = 0u, tga_planemask = 0xFFFFFFFFu;
+static uint32 tga_pmask_persist = 0xFFFFFFFFu, tga_pmask_oneshot = 0xFFFFFFFFu;
+static uint32 tga_mode = 0u, tga_rop = 3u, tga_address = 0u, tga_data = 0xFFFFFFFFu, tga_dma_base = 0u;
+static uint32 tga_bres1 = 0u, tga_bres2 = 0u, tga_bres3 = 0u, tga_bres_cnt = 0u, tga_bres_rem = 0u;
+static int32  tga_pixelshift = 0, tga_bres_err = 0;
+static uint32 tga_block_color[8];
+static uint8  tga_copy_buf[64];
+static uint8  tga_copy_phase = 0u;
+static t_uint64 tga_modes_lo = 0u, tga_modes_hi = 0u;
+typedef struct { uint32 mode; uint32 foff; uint32 val; uint32 extra; } TGA_LOG_ENT;
+static TGA_LOG_ENT tga_log[32];
+static uint32 tga_log_cnt = 0u;
+
+static void tga_record_log (uint32 mode, uint32 foff, uint32 val, uint32 extra)
+{
+uint32 i, seen = 0u;
+if (tga_log_cnt >= 32u) return;
+for (i = 0; i < tga_log_cnt; i++) {
+    if (tga_log[i].mode == mode && ++seen >= 4u)
+        return;
+    }
+tga_log[tga_log_cnt].mode = mode;
+tga_log[tga_log_cnt].foff = foff;
+tga_log[tga_log_cnt].val = val;
+tga_log[tga_log_cnt].extra = extra;
+tga_log_cnt++;
+}
+
+static uint8 tga_rop_byte (uint8 src, uint8 dst, uint8 rop)
+{
+switch (rop & 0x0Fu) {
+    case 0x0u: return 0x00u;
+    case 0x1u: return src & dst;
+    case 0x2u: return src & (uint8) (~dst);
+    case 0x3u: return src;
+    case 0x4u: return (uint8) (~src) & dst;
+    case 0x5u: return dst;
+    case 0x6u: return src ^ dst;
+    case 0x7u: return src | dst;
+    case 0x8u: return (uint8) (~(src | dst));
+    case 0x9u: return (uint8) (~(src ^ dst));
+    case 0xAu: return (uint8) (~dst);
+    case 0xBu: return src | (uint8) (~dst);
+    case 0xCu: return (uint8) (~src);
+    case 0xDu: return (uint8) (~src) | dst;
+    case 0xEu: return (uint8) (~(src & dst));
+    case 0xFu: return 0xFFu;
+    }
+return src;
+}
+
+static uint32 vga_pbxga_stride (void)
+{
+uint32 vw = (vga_mmio_regs[0x64u >> 2] & 0x1FFu) * 4u;
+return (vw >= 640u && vw <= 1280u)? vw: 640u;
+}
+
+static uint32 vga_pbxga_vbase (void)
+{
+uint32 vb = (vga_mmio_regs[0x58u >> 2] & 0x1FFu) << 12u;
+/* OS QUIRK (OpenVMS GYDRIVER / sfb+): sets VHCR<31>=1 (ODD) with VIDEO_BASE=0
+   and maps scanline 0 at VRAM +0x1000 (4 KB). */
+if (vb == 0u && (vga_mmio_regs[0x64u >> 2] & 0x80000000u) != 0u)
+    vb = 0x1000u;
+return (vb < 0x100000u)? vb: 0u;
+}
+
+static void tga_write_px (uint32 foff, uint8 src, uint8 pm, uint8 rop, uint32 w, uint32 h)
+{
+if (foff >= 0x200000u)
+    return;
+{
+    uint8 dst = vga_fb[0x200000u + foff];
+    uint8 out = (rop == 3u)? src: tga_rop_byte (src, dst, rop);
+    if (pm != 0xFFu)
+        out = (out & pm) | (dst & (uint8) (~pm));
+    vga_fb[0x200000u + foff] = out;
+    if (w > 0u) {
+        uint32 stride = vga_pbxga_stride ();
+        uint32 vb = vga_pbxga_vbase ();
+        if (foff >= vb) {
+            uint32 y = (foff - vb) / stride;
+            if (y < h && y < 1024u)
+                vga_dirty[y] = TRUE;
+            }
+        }
+}
+}
+
+static uint8 tga_block_px (uint32 foff)
+{
+return (uint8) ((tga_block_color[(foff >> 2) & 1u] >> ((foff & 3u) * 8u)) & 0xFFu);
+}
+
+static void vga_get_dims (uint32 *w_out, uint32 *h_out);
+
+static void tga_draw_line (uint32 mask16)
+{
+uint32 w, h, cnt, i;
+int32 a1 = (int16) (tga_bres1 >> 16);
+int32 e1 = (int32) (tga_bres1 & 0xFFFFu);
+int32 a2 = (int16) (tga_bres2 >> 16);
+int32 e2 = (int32) (tga_bres2 & 0xFFFFu);
+uint8 rop = (uint8) (tga_rop & 0x0Fu);
+uint8 pm = (uint8) (tga_planemask & 0xFFu);
+t_bool opaque = ((tga_mode & 0x0Fu) == 0x02u);
+vga_get_dims (&w, &h);
+cnt = (tga_bres_rem > 16u)? 16u: tga_bres_rem;
+if (cnt == 0u)
+    return;
+tga_bres_rem -= cnt;
+for (i = 0; i < cnt; i++) {
+    uint32 pmo = (tga_pmask_oneshot >> (i & 31u)) & 1u;
+    if (pmo) {
+        if ((mask16 >> (i & 15u)) & 1u)
+            tga_write_px (tga_address, (uint8) (tga_fore & 0xFFu), pm, rop, w, h);
+        else if (opaque)
+            tga_write_px (tga_address, (uint8) (tga_back & 0xFFu), pm, rop, w, h);
+        }
+    if (tga_bres_err < 0) {
+        tga_bres_err += e1;
+        tga_address = (uint32) ((int32) tga_address + a1) & 0x1FFFFFu;
+        }
+    else {
+        tga_bres_err -= e2;
+        tga_address = (uint32) ((int32) tga_address + a2) & 0x1FFFFFu;
+        }
+    }
+tga_pmask_oneshot = tga_pmask_persist;
+}
 static int32  vga_cur_x = -100, vga_cur_y = -100;
 static int32  vga_prev_cur_x = -100, vga_prev_cur_y = -100;
 static t_bool vga_prev_cur_en = FALSE;
@@ -2994,7 +3373,7 @@ static void vga_get_dims (uint32 *w_out, uint32 *h_out)
 uint32 w = 640u, h = 480u;
 /* OS QUIRK (NetBSD tga_init / OpenBSD tga_getdevconfig): reads GREV (0x54) and VHCR/VVCR/VVVR at attach; panics ("TGA Revision not recognized") if 0. */
 if (vga_model_idx == VGA_MODEL_PBXGA) {
-    uint32 vw = (vga_mmio_regs[0x64u >> 2] & 0x1FFu) * 4u;
+    uint32 vw = vga_pbxga_stride () & ~7u;
     uint32 vh = vga_mmio_regs[0x68u >> 2] & 0x7FFu;
     w = (vw >= 640u && vw <= 1280u)? vw: 640u;
     h = (vh >= 400u && vh <= 1024u)? vh: 480u;
@@ -3110,8 +3489,13 @@ memset (vga_attr, 0, sizeof (vga_attr));
 memset (vga_mmio_regs, 0, sizeof (vga_mmio_regs));
 /* OS QUIRK (NetBSD tga_init / OpenBSD tga_getdevconfig): reads GREV (0x54) and VHCR/VVCR/VVVR at attach; panics ("TGA Revision not recognized") if 0. */
 if (vga_model_idx == VGA_MODEL_PBXGA) {
+#ifdef ALPHA_CLIPPER
+    vga_mmio_regs[0x64u >> 2] = (40u << 21) | (34u << 14) | (6u << 9) | 0x100u; /* VHCR: 1024px */
+    vga_mmio_regs[0x68u >> 2] = (29u << 22) | (6u << 16) | (3u << 11) | 0x300u; /* VVCR: 768 lines */
+#else
     vga_mmio_regs[0x64u >> 2] = 0xA0u;  /* VHCR: 640px (160 * 4) */
     vga_mmio_regs[0x68u >> 2] = 0x1E0u; /* VVCR: 480 lines */
+#endif
     vga_mmio_regs[0x6Cu >> 2] = 1u;     /* VVVR: video valid */
     vga_mmio_regs[0x54u >> 2] = 0x03u;  /* GREV (0x54): TGA1 rev 3 */
     }
@@ -3150,6 +3534,15 @@ memset (tga_bt485_cmd, 0, sizeof (tga_bt485_cmd));
 memset (tga_bt485_cur_ram, 0, sizeof (tga_bt485_cur_ram));
 tga_bt485_cur_x = tga_bt485_cur_y = 0u;
 tga_epsr_reg = 0u;
+tga_fore = 0xFFFFFFFFu; tga_back = 0u; tga_planemask = 0xFFFFFFFFu;
+tga_pmask_persist = 0xFFFFFFFFu; tga_pmask_oneshot = 0xFFFFFFFFu;
+tga_mode = 0u; tga_rop = 3u; tga_address = 0u; tga_data = 0xFFFFFFFFu; tga_dma_base = 0u;
+tga_bres1 = 0u; tga_bres2 = 0u; tga_bres3 = 0u; tga_bres_cnt = 0u; tga_bres_rem = 0u;
+tga_pixelshift = 0; tga_bres_err = 0; tga_copy_phase = 0u;
+tga_modes_lo = 0u; tga_modes_hi = 0u; tga_log_cnt = 0u;
+memset (tga_block_color, 0, sizeof (tga_block_color));
+memset (tga_copy_buf, 0, sizeof (tga_copy_buf));
+memset (tga_log, 0, sizeof (tga_log));
 vga_cur_x = vga_prev_cur_x = -100;
 vga_cur_y = vga_prev_cur_y = -100;
 vga_prev_cur_en = FALSE;
@@ -3161,10 +3554,14 @@ if (vga_vid_open && (!alpha_vga_enabled () || !vga_window_en)) {
     }
 if (alpha_vga_enabled () && vga_window_en && !vga_vid_open) {
     int flags = vga_capture_en? SIM_VID_INPUTCAPTURED: 0;
-    if (vid_open (&vga_dev, "Miata Graphics", w, h, flags) == SCPE_OK) {
+    if (vid_open (&vga_dev, vga_win_title, w, h, flags) == SCPE_OK) {
         vga_vid_open = TRUE;
         vga_vid_w = w;
         vga_vid_h = h;
+        if (!vga_capture_en) {
+            static uint8 blank[8] = { 0 };
+            vid_set_cursor (TRUE, 8, 8, blank, blank, 0, 0);
+            }
         }
     }
 #endif
@@ -3269,6 +3666,72 @@ static const char *vga_description (DEVICE *dptr)
 return "Selectable PCI Graphics (S3 Trio64/ViRGE/PBXGA-AA/ATI Mach64/Matrox Millennium/PowerStorm 4D40T, PCI1 slot 12)";
 }
 
+static t_stat vga_dump_ppm (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+FILE *f;
+uint32 w, h, x, y;
+(void) uptr; (void) val; (void) desc;
+if (cptr == NULL || *cptr == 0)
+    return SCPE_ARG;
+vga_get_dims (&w, &h);
+f = fopen (cptr, "wb");
+if (f == NULL)
+    return SCPE_OPENERR;
+fprintf (f, "P6\n%u %u\n255\n", w, h);
+for (y = 0; y < h; y++) {
+    for (x = 0; x < w; x++) {
+        uint8 r = 0, g = 0, b = 0;
+        if (vga_model_idx == VGA_MODEL_PBXGA) {
+            uint32 stride = vga_pbxga_stride ();
+            uint32 off = 0x200000u + vga_pbxga_vbase () + y * stride + x;
+            uint8 idx = (off < VGA_FB_SIZE)? vga_fb[off]: 0u;
+            uint32 rgb = tga_cmap[idx & tga_dac_mask];
+            r = (uint8) ((rgb >> 16) & 0xFFu);
+            g = (uint8) ((rgb >> 8) & 0xFFu);
+            b = (uint8) (rgb & 0xFFu);
+            }
+        else {
+            uint8 idx = vga_fb[y * w + x];
+            r = (uint8) ((vga_dac[idx * 3u + 0u] << 2) & 0xFFu);
+            g = (uint8) ((vga_dac[idx * 3u + 1u] << 2) & 0xFFu);
+            b = (uint8) ((vga_dac[idx * 3u + 2u] << 2) & 0xFFu);
+            }
+        fputc (r, f);
+        fputc (g, f);
+        fputc (b, f);
+        }
+    }
+fclose (f);
+{
+    uint32 li;
+    sim_messagef (SCPE_OK, "VGA_DUMP %ux%u writes=%u VHCR=0x%X VVCR=0x%X VBA=0x%X MODE=0x%X modes_lo=0x%llX modes_hi=0x%llX dac_mask=0x%02X cmap0..3=%06X,%06X,%06X,%06X\n",
+                  w, h, vga_vram_writes, vga_mmio_regs[0x64u >> 2], vga_mmio_regs[0x68u >> 2],
+                  vga_mmio_regs[0x58u >> 2], vga_mmio_regs[0x30u >> 2],
+                  (unsigned long long) tga_modes_lo, (unsigned long long) tga_modes_hi,
+                  tga_dac_mask, tga_cmap[0], tga_cmap[1], tga_cmap[2], tga_cmap[3]);
+    for (li = 0; li < tga_log_cnt; li++)
+        sim_messagef (SCPE_OK, "  TGA_LOG[%u]: mode=0x%02X foff=0x%06X val=0x%08X extra=0x%08X\n",
+                      li, tga_log[li].mode, tga_log[li].foff, tga_log[li].val, tga_log[li].extra);
+}
+return SCPE_OK;
+}
+
+static t_stat vga_set_testkey (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+(void) uptr; (void) val; (void) cptr; (void) desc;
+#ifdef USE_SIM_VIDEO
+kbd_send_sim_key (SIM_KEY_R, SIM_KEYPRESS_DOWN);
+kbd_send_sim_key (SIM_KEY_R, SIM_KEYPRESS_UP);
+kbd_send_sim_key (SIM_KEY_O, SIM_KEYPRESS_DOWN);
+kbd_send_sim_key (SIM_KEY_O, SIM_KEYPRESS_UP);
+kbd_send_sim_key (SIM_KEY_O, SIM_KEYPRESS_DOWN);
+kbd_send_sim_key (SIM_KEY_O, SIM_KEYPRESS_UP);
+kbd_send_sim_key (SIM_KEY_T, SIM_KEYPRESS_DOWN);
+kbd_send_sim_key (SIM_KEY_T, SIM_KEYPRESS_UP);
+#endif
+return SCPE_OK;
+}
+
 static MTAB vga_mod[] = {
     { MTAB_XTD|MTAB_VDV, 0, "MODEL", "MODEL",
       &vga_set_model, &vga_show_model, NULL, "Select or display PCI graphics model" },
@@ -3288,6 +3751,10 @@ static MTAB vga_mod[] = {
       &vga_set_display, NULL, NULL, "Use headless framebuffer (no GUI window)" },
     { MTAB_XTD|MTAB_VDV, 1, NULL, "CAPTURE",
       &vga_set_capture, NULL, NULL, "Capture mouse/keyboard in SDL2 window" },
+    { MTAB_XTD|MTAB_VDV|MTAB_VALR, 0, NULL, "DUMP",
+      &vga_dump_ppm, NULL, NULL, "Dump current framebuffer to PPM file" },
+    { MTAB_XTD|MTAB_VDV, 0, NULL, "TESTKEY",
+      &vga_set_testkey, NULL, NULL, "Inject synthetic 'root' keystrokes" },
     { MTAB_XTD|MTAB_VDV, 0, NULL, "NOCAPTURE",
       &vga_set_capture, NULL, NULL, "Do not capture mouse/keyboard" },
     { MTAB_XTD|MTAB_VDV, 0, "PCI1 slot 12 (up to 8MB VRAM)", NULL,
@@ -3306,6 +3773,13 @@ static REG vga_reg[] = {
     { FLDATA (CAPTURE, vga_capture_en, 0) },
     { DRDATA (VRAM_WRITES, vga_vram_writes, 32) },
     { HRDATA (MISC, vga_misc_out, 8) },
+    { DRDATA (CUR_X, vga_cur_x, 32) },
+    { DRDATA (CUR_Y, vga_cur_y, 32) },
+    { HRDATA (BT485_CMD2, tga_bt485_cmd[2], 8) },
+    { DRDATA (BT485_X, tga_bt485_cur_x, 16) },
+    { DRDATA (BT485_Y, tga_bt485_cur_y, 16) },
+    { HRDATA (KBD_CCB, kbd8042.ccb, 8) },
+    { DRDATA (KBD_SET, kbd8042.kbd_scancode_set, 8) },
     { NULL }
     };
 
@@ -3347,13 +3821,17 @@ if (alpha_vga_enabled ()) {
         int flags = vga_capture_en? SIM_VID_INPUTCAPTURED: 0;
         vid_close ();
         vga_vid_open = FALSE;
-        if (vid_open (&vga_dev, "Miata Graphics", w, h, flags) == SCPE_OK) {
+        if (vid_open (&vga_dev, vga_win_title, w, h, flags) == SCPE_OK) {
             vga_vid_open = TRUE;
             vga_vid_w = w;
             vga_vid_h = h;
             vga_cmap_dirty = TRUE;
             vga_lut_valid = FALSE;
             memset (vga_dirty, 1, sizeof (vga_dirty));
+            if (!vga_capture_en) {
+                static uint8 blank[8] = { 0 };
+                vid_set_cursor (TRUE, 8, 8, blank, blank, 0, 0);
+                }
             }
         }
     if (vga_vid_open) {
@@ -3393,6 +3871,8 @@ if (alpha_vga_enabled ()) {
             vga_prev_cur_x = vga_cur_x;
             vga_prev_cur_y = vga_cur_y;
             vga_prev_cur_en = cur_en;
+            if (!vga_capture_en && cur_en)
+                vid_set_cursor_position (vga_cur_x, vga_cur_y);
             }
         for (y = 0; y < h; y++) {
             if (vga_dirty[y] || vga_cmap_dirty) {
@@ -3422,7 +3902,9 @@ if (alpha_vga_enabled ()) {
                     }
                 else /* OS QUIRK (NetBSD tga_init / OpenBSD tga_getdevconfig): reads GREV (0x54) and VHCR/VVCR/VVVR at attach; panics ("TGA Revision not recognized") if 0. */
 if (vga_model_idx == VGA_MODEL_PBXGA) {
-                    const uint8 *src = &vga_fb[y * w];
+                    uint32 stride = vga_pbxga_stride ();
+                    uint32 roff = 0x200000u + vga_pbxga_vbase () + y * stride;
+                    const uint8 *src = (roff + w <= VGA_FB_SIZE)? &vga_fb[roff]: &vga_fb[0x200000u];
                     for (x = 0; x < w; x++)
                         dst[x] = tga_cmap_lut[src[x]];
                     if (cur_en && (int32) y >= vga_cur_y && (int32) y < vga_cur_y + 64) {
@@ -3465,6 +3947,8 @@ if (vga_model_idx == VGA_MODEL_PBXGA) {
         vga_mmio_regs[0x7Cu >> 2] |= 1u;
 #ifdef ALPHA_CLIPPER
         pyxis_set_pci_irq (vga_cfg[0x3C], 12u, &vga_asserted_irq, TRUE);
+#elif defined(ALPHA_ALCOR)
+        pyxis_set_pci_irq (vga_cfg[0x3C], 16u, &vga_asserted_irq, TRUE);
 #else
         pyxis_set_pci_irq (vga_cfg[0x3C], 22u, &vga_asserted_irq, TRUE);
 #endif
@@ -3498,6 +3982,8 @@ uint32 vga_pci_cfg_rd (uint32 bus, uint32 slot, uint32 func, uint32 reg, uint32 
 if (!alpha_vga_enabled () ||
 #ifdef ALPHA_CLIPPER
     bus != 0 || slot != 4 || func != 0)
+#elif defined(ALPHA_ALCOR)
+    bus != 0 || slot != 8 || func != 0)
 #else
     ((pal_type == PAL_NT) ? (bus != 0 || slot != 7 || func != 0)
                           : (bus != 1 || slot != 12 || func != 0)))
@@ -3523,6 +4009,8 @@ const VGA_MODEL_INFO *m = &vga_models[vga_model_idx];
 if (!alpha_vga_enabled () ||
 #ifdef ALPHA_CLIPPER
     bus != 0 || slot != 4 || func != 0)
+#elif defined(ALPHA_ALCOR)
+    bus != 0 || slot != 8 || func != 0)
 #else
     ((pal_type == PAL_NT) ? (bus != 0 || slot != 7 || func != 0)
                           : (bus != 1 || slot != 12 || func != 0)))
@@ -3668,10 +4156,14 @@ if (vga_model_idx == VGA_MODEL_4D40T && bar1 != 0 &&
     }
 if (bar0 != 0 && addr >= bar0 && addr < (bar0 + m->bar0_size)) {
     uint32 rel = addr - bar0;
-    /* DEC 21030 TGA (PBXGA-AA) places ASIC registers at +0x100000..+0x1FFFFF, LFB at +0x200000 */
+    /* DEC 21030 TGA (PBXGA-AA) places ASIC registers at +0x100000..+0x1FFFFF, LFB aliases at +0x200000+ */
     if (vga_model_idx == VGA_MODEL_PBXGA && rel >= 0x100000u && rel < 0x200000u) {
         *is_mmio = TRUE;
         *mmio_reg = rel - 0x100000u;
+        return TRUE;
+        }
+    if (vga_model_idx == VGA_MODEL_PBXGA && rel >= 0x200000u) {
+        *fb_off = 0x200000u + (rel & 0x1FFFFFu);
         return TRUE;
         }
     /* ATI Mach64 places MMIO registers at end of aperture (+0x7FFC00 / +0xFFFC00) */
@@ -3701,6 +4193,11 @@ if (!vga_decode_mem (addr, &off, &is_mmio, &mreg))
 if (is_mmio) {
     if (vga_model_idx == VGA_MODEL_MILLENNIUM && (mreg == 0x1E10u || mreg == 0x1E14u))
         return (mreg == 0x1E10u)? 0x000000FFu: 0x00000000u; /* MGA FIFOSTATUS=empty, STATUS=idle */
+    if (vga_model_idx == VGA_MODEL_PBXGA && (mreg & 0x3FCu) < 0x0020u) {
+        uint32 ci = mreg & 0x1Cu;
+        return ((uint32) tga_copy_buf[ci]) | ((uint32) tga_copy_buf[ci + 1u] << 8) |
+               ((uint32) tga_copy_buf[ci + 2u] << 16) | ((uint32) tga_copy_buf[ci + 3u] << 24);
+        }
     if (vga_model_idx == VGA_MODEL_PBXGA && mreg == 0x0050u)
         return 0x00000000u;                             /* TGA Deep: 8bpp packed */
     if (vga_model_idx == VGA_MODEL_PBXGA && (mreg & 0x3FCu) == 0x0054u)
@@ -3754,15 +4251,175 @@ if (vga_model_idx == VGA_MODEL_PBXGA) {
             if ((st & 1u) == 0u)
 #ifdef ALPHA_CLIPPER
                 pyxis_set_pci_irq (vga_cfg[0x3C], 12u, &vga_asserted_irq, FALSE);
+#elif defined(ALPHA_ALCOR)
+                pyxis_set_pci_irq (vga_cfg[0x3C], 16u, &vga_asserted_irq, FALSE);
 #else
                 pyxis_set_pci_irq (vga_cfg[0x3C], 22u, &vga_asserted_irq, FALSE);
 #endif
             return;
             }
-        if (r == 0x0064u || r == 0x0068u)
+        if (r == 0x0058u || r == 0x0064u || r == 0x0068u)
             vga_cmap_dirty = TRUE;
+        if (r < 0x0020u) {
+            tga_copy_buf[r + 0u] = (uint8) (val & 0xFFu);
+            tga_copy_buf[r + 1u] = (uint8) ((val >> 8) & 0xFFu);
+            tga_copy_buf[r + 2u] = (uint8) ((val >> 16) & 0xFFu);
+            tga_copy_buf[r + 3u] = (uint8) ((val >> 24) & 0xFFu);
+            }
+        else if (r == 0x0020u) tga_fore = val;
+        else if (r == 0x0024u) tga_back = val;
+        else if (r == 0x0028u) tga_planemask = val;
+        else if (r == 0x002Cu) tga_pmask_oneshot = val;
+        else if (r == 0x00B4u) { tga_pmask_persist = val; tga_pmask_oneshot = val; }
+        else if (r == 0x0030u) {
+            uint32 m7 = val & 0x7Fu;
+            tga_mode = val;
+            tga_copy_phase = 0u;
+            if (m7 < 64u) tga_modes_lo |= (1ULL << m7);
+            else tga_modes_hi |= (1ULL << (m7 - 64u));
+            }
+        else if (r == 0x0034u) tga_rop = val;
+        else if (r == 0x0038u) tga_pixelshift = (int32) (val << 28) >> 28;
+        else if (r == 0x003Cu) tga_address = val & 0x1FFFFFu;
+        else if (r == 0x0040u) tga_bres1 = val;
+        else if (r == 0x0044u) tga_bres2 = val;
+        else if (r == 0x0048u) {
+            tga_bres3 = val;
+            tga_bres_err = (int32) val >> 15;
+            tga_bres_cnt = val & 0xFu;
+            tga_bres_rem = (tga_bres_cnt == 0u)? 16u: tga_bres_cnt;
+            }
+        else if (r == 0x004Cu) tga_draw_line (val & 0xFFFFu);
+        else if (r == 0x0080u) tga_data = val;
+        else if (r == 0x0098u) tga_dma_base = val;
+        else if (r >= 0x0100u && r <= 0x013Cu) {
+            uint32 s = (r >> 2) & 7u;
+            uint32 dx = val & 0x7FFu;
+            uint32 dy = (val >> 16) & 0x7FFu;
+            uint32 w, h, dmaj, dmin;
+            int32 step_x, step_y, a1, a2;
+            vga_get_dims (&w, &h);
+            step_x = (s & 1u)? -1: 1;
+            step_y = (s & 2u)? -(int32) vga_pbxga_stride (): (int32) vga_pbxga_stride ();
+            dmaj = (s & 4u)? dy: dx;
+            dmin = (s & 4u)? dx: dy;
+            a1 = (s & 4u)? step_y: step_x;
+            a2 = step_x + step_y;
+            tga_bres1 = ((uint32) (uint16) (int16) a1 << 16) | (dmin & 0xFFFFu);
+            tga_bres2 = ((uint32) (uint16) (int16) a2 << 16) | ((dmaj - dmin) & 0xFFFFu);
+            tga_bres_err = (int32) (2u * dmin) - (int32) dmaj;
+            tga_bres_cnt = (dmaj + ((tga_mode & 0x40u)? 1u: 0u)) & 0xFu;
+            tga_bres_rem = dmaj + ((tga_mode & 0x40u)? 1u: 0u);
+            if (r >= 0x0120u && tga_bres_rem > 0u)
+                tga_draw_line (0xFFFFu);
+            }
+        else if (r >= 0x0140u && r <= 0x015Cu)
+            tga_block_color[(r - 0x0140u) >> 2] = val;
+        else if (r >= 0x0160u && r <= 0x017Cu) {
+            uint32 boff = val & 0x1FFFF8u;
+            if ((r & 4u) == 0u) {
+                if (boff + 64u <= 0x200000u)
+                    memcpy (tga_copy_buf, &vga_fb[0x200000u + boff], 64u);
+                }
+            else {
+                uint32 w, h, i;
+                uint8 pm = (uint8) (tga_planemask & 0xFFu);
+                uint8 rop = (uint8) (tga_rop & 0x0Fu);
+                vga_get_dims (&w, &h);
+                for (i = 0; i < 64u; i++)
+                    tga_write_px (boff + i, tga_copy_buf[i], pm, rop, w, h);
+                }
+            }
         }
     vga_mmio_regs[(mreg >> 2) & 0xFFu] = val;
+    return;
+    }
+if (vga_model_idx == VGA_MODEL_PBXGA && off >= 0x200000u) {
+    uint32 w, h, foff = off - 0x200000u;
+    uint32 mode = tga_mode & 0x7Fu;
+    uint8 pm = (uint8) (tga_planemask & 0xFFu);
+    uint8 rop = (uint8) (tga_rop & 0x0Fu);
+    vga_vram_writes++;
+    vga_get_dims (&w, &h);
+    if (mode != 0x00u)
+        tga_record_log (mode, foff, val, tga_block_color[0]);
+    if (mode == 0x00u) { /* SIMPLE */
+        uint32 nb = (lnt >= L_LONG)? 4u: (lnt >= L_WORD)? 2u: 1u;
+        uint32 pmo = (lnt >= L_LONG)? tga_pmask_oneshot: 0xFFFFFFFFu;
+        uint32 i;
+        if (lnt >= L_LONG)
+            tga_pmask_oneshot = tga_pmask_persist;
+        for (i = 0; i < nb; i++) {
+            if ((pmo >> i) & 1u)
+                tga_write_px (foff + i, (uint8) ((val >> (i * 8u)) & 0xFFu), pm, rop, w, h);
+            }
+        }
+    else if (mode == 0x01u || mode == 0x05u || mode == 0x0Du) { /* STIPPLE */
+        uint32 base = foff & ~3u;
+        uint32 bits = val & tga_pmask_oneshot;
+        uint32 i;
+        tga_pmask_oneshot = tga_pmask_persist;
+        for (i = 0; i < 32u; i++) {
+            if (mode == 0x0Du) {
+                if ((bits >> i) & 1u)
+                    tga_write_px (base + i, tga_block_px (base + i), 0xFFu, 3u, w, h);
+                }
+            else if ((bits >> i) & 1u)
+                tga_write_px (base + i, (uint8) (tga_fore & 0xFFu), pm, rop, w, h);
+            else if (mode == 0x01u)
+                tga_write_px (base + i, (uint8) (tga_back & 0xFFu), pm, rop, w, h);
+            }
+        }
+    else if (mode == 0x21u || mode == 0x25u || mode == 0x2Du) { /* FILL */
+        uint32 count = (val & 0x7FFu) + 1u;
+        uint32 start = ((val >> 16) <= 3u)? ((foff & ~3u) + ((val >> 16) & 3u)): foff;
+        uint32 i;
+        tga_pmask_oneshot = tga_pmask_persist;
+        for (i = 0; i < count; i++) {
+            if (mode == 0x2Du)
+                tga_write_px (start + i, tga_block_px (start + i), 0xFFu, 3u, w, h);
+            else if ((tga_data >> (i & 31u)) & 1u)
+                tga_write_px (start + i, (uint8) (tga_fore & 0xFFu), pm, rop, w, h);
+            else if (mode == 0x21u)
+                tga_write_px (start + i, (uint8) (tga_back & 0xFFu), pm, rop, w, h);
+            }
+        }
+    else if (mode == 0x07u) { /* COPY */
+        uint32 base = foff & ~7u;
+        if (tga_copy_phase == 0u) {
+            if (base + 64u <= 0x200000u)
+                memcpy (tga_copy_buf, &vga_fb[0x200000u + base], 64u);
+            tga_copy_phase = 1u;
+            }
+        else {
+            uint32 mask = val & tga_pmask_oneshot;
+            uint32 i;
+            tga_copy_phase = 0u;
+            tga_pmask_oneshot = tga_pmask_persist;
+            for (i = 0; i < 32u; i++) {
+                if ((mask >> i) & 1u)
+                    tga_write_px (base + i, tga_copy_buf[((int32) i + tga_pixelshift) & 63], pm, rop, w, h);
+                }
+            }
+        }
+    else if (mode == 0x17u) { /* DMA_READ_COPY_ND */
+        uint8 tmp[2048];
+        uint32 n_dw = ((val >> 16) & 0xFFu) + 1u;
+        uint32 len = n_dw * 4u;
+        uint32 i;
+        if (len > sizeof (tmp)) len = sizeof (tmp);
+        cia_dma_rd (tga_dma_base, tmp, len);
+        for (i = 0; i < len; i++)
+            tga_write_px (foff + i, tmp[i], pm, rop, w, h);
+        tga_dma_base += len;
+        }
+    else if (mode == 0x02u || mode == 0x06u || mode == 0x42u || mode == 0x46u) {
+        uint32 n = (val >> 16) & 0xFu;
+        tga_address = foff;
+        tga_bres_cnt = n;
+        tga_bres_rem = (n == 0u)? 16u: n;
+        tga_draw_line (val & 0xFFFFu);
+        }
     return;
     }
 vga_fb[off] = (uint8) (val & 0xFFu);
@@ -3772,15 +4429,7 @@ if (lnt >= L_LONG && (off + 3u) < VGA_FB_SIZE) {
     vga_fb[off + 3u] = (uint8) ((val >> 24) & 0xFFu);
     }
 vga_vram_writes++;
-if (vga_model_idx == VGA_MODEL_PBXGA && off >= 0x200000u) {
-    uint32 w, h, foff = off - 0x200000u, y;
-    vga_get_dims (&w, &h);
-    y = foff / w;
-    if (y < h && y < 1024u) vga_dirty[y] = TRUE;
-    if ((foff + 3u) / w != y && (y + 1u) < h && (y + 1u) < 1024u)
-        vga_dirty[y + 1u] = TRUE;
-    }
-else if (addr >= 0xB8000u && addr < 0xC0000u && (vga_gr[6] & 1u) == 0u) {
+if (addr >= 0xB8000u && addr < 0xC0000u && (vga_gr[6] & 1u) == 0u) {
     uint32 row = (addr - 0xB8000u) / 160u;
     uint32 gy;
     for (gy = 0; gy < 16u; gy++) {

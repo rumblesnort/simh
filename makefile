@@ -190,9 +190,9 @@ ifneq (,$(findstring pdp8,${MAKECMDGOALS}))
   VIDEO_USEFUL = true
 endif
 # building miata (DEC 21143 Tulip NIC + PCI VGA), pdp11, any pdp10, any 3b2, or any vax simulator could use networking support
-ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring clipper,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring ip22,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS})$(findstring ultra1,${MAKECMDGOALS})$(findstring ultra1e,${MAKECMDGOALS})$(findstring ultra2,${MAKECMDGOALS})$(findstring ultra5,${MAKECMDGOALS})$(findstring blade100,${MAKECMDGOALS})$(findstring blade150,${MAKECMDGOALS})$(findstring sparc,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
+ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring clipper,${MAKECMDGOALS})$(findstring alcor,${MAKECMDGOALS})$(findstring dec3000,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring ip22,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS})$(findstring ultra1,${MAKECMDGOALS})$(findstring ultra1e,${MAKECMDGOALS})$(findstring ultra2,${MAKECMDGOALS})$(findstring ultra5,${MAKECMDGOALS})$(findstring blade100,${MAKECMDGOALS})$(findstring blade150,${MAKECMDGOALS})$(findstring sparc,${MAKECMDGOALS})$(findstring pdp11,${MAKECMDGOALS})$(findstring pdp10,${MAKECMDGOALS})$(findstring vax,${MAKECMDGOALS})$(findstring infoserver,${MAKECMDGOALS})$(findstring 3b2,${MAKECMDGOALS})$(findstring all,${MAKECMDGOALS}))
   NETWORK_USEFUL = true
-  ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring clipper,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring ip22,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS}))
+  ifneq (,$(findstring miata,${MAKECMDGOALS})$(findstring clipper,${MAKECMDGOALS})$(findstring alcor,${MAKECMDGOALS})$(findstring alpha,${MAKECMDGOALS})$(findstring ds5900,${MAKECMDGOALS})$(findstring kn05,${MAKECMDGOALS})$(findstring pmax,${MAKECMDGOALS})$(findstring maxine,${MAKECMDGOALS})$(findstring 3min,${MAKECMDGOALS})$(findstring 3max,${MAKECMDGOALS})$(findstring 3maxplus,${MAKECMDGOALS})$(findstring mipsmate,${MAKECMDGOALS})$(findstring mipsfair,${MAKECMDGOALS})$(findstring isis,${MAKECMDGOALS})$(findstring news5000,${MAKECMDGOALS})$(findstring ip22,${MAKECMDGOALS})$(findstring mips,${MAKECMDGOALS}))
     VIDEO_USEFUL = true
   endif
   ifneq (,$(findstring all,${MAKECMDGOALS}))
@@ -2248,7 +2248,7 @@ CDC1700_OPT = -I ${CDC1700D}
 # NETWORK_OPT (PCAP/VDE/NAT/UDP), VIDEO_CCDEFS/LDFLAGS, plus AIO_CCDEFS (async disk/console I/O) for UNIX/VMS guests.
 ALPHAD = ${SIMHD}/alpha
 ALPHA_CORE = ${ALPHAD}/alpha_cpu.c ${ALPHAD}/alpha_fpi.c ${ALPHAD}/alpha_fpv.c \
-    ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c
+    ${ALPHAD}/alpha_mmu.c ${ALPHAD}/alpha_sys.c ${ALPHAD}/alpha_jit.c
 ALPHA_EV5 = ${ALPHAD}/alpha_ev5_cons.c ${ALPHAD}/alpha_ev5_pal.c \
     ${ALPHAD}/alpha_ev5_tlb.c
 ALPHA_DEV = ${ALPHAD}/alpha_tulip.c ${ALPHAD}/alpha_periph.c \
@@ -2257,14 +2257,24 @@ ALPHA_DEV = ${ALPHAD}/alpha_tulip.c ${ALPHAD}/alpha_periph.c \
 MIATAD = ${ALPHAD}/miata
 MIATA = ${MIATAD}/miata_syslist.c ${MIATAD}/miata_io.c \
     ${ALPHA_CORE} ${ALPHA_EV5} ${ALPHA_DEV}
-MIATA_OPT = -I ${MIATAD} -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
+MIATA_OPT = -I ${MIATAD} -I ${ALPHAD} -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS} $(if $(ALPHA_JIT_ENABLE),-DALPHA_JIT_ENABLE=$(ALPHA_JIT_ENABLE),)
 
 ALPHA_EV6 = ${ALPHAD}/alpha_ev6_cons.c ${ALPHAD}/alpha_ev6_pal.c \
     ${ALPHAD}/alpha_ev6_tlb.c
 CLIPPERD = ${ALPHAD}/clipper
 CLIPPER = ${CLIPPERD}/clipper_syslist.c ${CLIPPERD}/clipper_io.c \
     ${ALPHA_CORE} ${ALPHA_EV6} ${ALPHA_DEV}
-CLIPPER_OPT = -I ${CLIPPERD} -I ${ALPHAD} -DALPHA_EV6 -DALPHA_CLIPPER -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS}
+CLIPPER_OPT = -I ${CLIPPERD} -I ${ALPHAD} -DALPHA_EV6 -DALPHA_CLIPPER -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS} $(if $(ALPHA_JIT_ENABLE),-DALPHA_JIT_ENABLE=$(ALPHA_JIT_ENABLE),)
+
+ALCORD = ${ALPHAD}/alcor
+ALCOR = ${ALCORD}/alcor_syslist.c ${ALCORD}/alcor_io.c \
+    ${ALPHA_CORE} ${ALPHA_EV5} ${ALPHA_DEV}
+ALCOR_OPT = -I ${ALCORD} -I ${ALPHAD} -DALPHA_ALCOR -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS} $(if $(ALPHA_JIT_ENABLE),-DALPHA_JIT_ENABLE=$(ALPHA_JIT_ENABLE),)
+
+DEC3000D = ${ALPHAD}/dec3000
+DEC3000 = ${DEC3000D}/dec3000_syslist.c ${DEC3000D}/dec3000_io.c \
+    ${ALPHA_CORE} ${ALPHA_EV5} ${ALPHA_DEV}
+DEC3000_OPT = -I ${DEC3000D} -I ${ALPHAD} -DALPHA_DEC3000 -DUSE_ADDR64 -DUSE_INT64 ${NETWORK_OPT} ${VIDEO_CCDEFS} ${VIDEO_LDFLAGS} ${AIO_CCDEFS} $(if $(ALPHA_JIT_ENABLE),-DALPHA_JIT_ENABLE=$(ALPHA_JIT_ENABLE),)
 
 MIPSD = ${SIMHD}/MIPS
 MIPS_CPU_CORE = ${MIPSD}/mips_cpu.c ${MIPSD}/mips_mmu.c ${MIPSD}/mips_fpu.c ${MIPSD}/mips_jit.c \
@@ -2985,6 +2995,24 @@ ${BIN}clipper${EXE} : ${CLIPPER} ${SIM}
 	$@ RegisterSanityCheck ${SANITY_CHECK_ARG} </dev/null
 ifneq (,$(call find_test,${CLIPPERD},clipper))
 	$@ $(call find_test,${CLIPPERD},clipper) ${TEST_ARG}
+endif
+
+alcor : ${BIN}alcor${EXE}
+
+${BIN}alcor${EXE} : ${ALCOR} ${SIM}
+	${CC} ${ALCOR} ${SIM} ${ALCOR_OPT} -o $@ ${LDFLAGS}
+	$@ RegisterSanityCheck ${SANITY_CHECK_ARG} </dev/null
+ifneq (,$(call find_test,${ALCORD},alcor))
+	$@ $(call find_test,${ALCORD},alcor) ${TEST_ARG}
+endif
+
+dec3000 : ${BIN}dec3000${EXE}
+
+${BIN}dec3000${EXE} : ${DEC3000} ${SIM}
+	${CC} ${DEC3000} ${SIM} ${DEC3000_OPT} -o $@ ${LDFLAGS}
+	$@ RegisterSanityCheck ${SANITY_CHECK_ARG} </dev/null
+ifneq (,$(call find_test,${DEC3000D},dec3000))
+	$@ $(call find_test,${DEC3000D},dec3000) ${TEST_ARG}
 endif
 
 ds5900 kn05 : ${BIN}ds5900${EXE}

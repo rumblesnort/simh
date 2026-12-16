@@ -17,7 +17,7 @@ When rebasing or merging a new upstream Open SIMH release, re-apply or verify ea
 
 ## 3. Build System & Packaging (4 files)
 - **`makefile`**:
-  - Added `miata` (`alpha`), `clipper` (`alpha/clipper`), MIPS targets (`ds5900`, `3maxplus`, `3min`, `maxine`, `3max`, `pmax`, `mipsmate`, `mipsfair`, `isis` including `PDP11/pdp11_tq.c` & `MIPS/kn5800/kn5800_xna.c`, `news5000`, `ip22`, `mips`) including `${MIPSD}/mips_jit.c` and `MIPS_JIT_ENABLE`, and SPARC `sun4u` targets (`ultra1`, `ultra1e`, `ultra2`, `ultra5`, `blade100`, `blade150`, `sparc`) plus `NETWORK_USEFUL` / `VIDEO_USEFUL` wiring.
+  - Added `miata` (`alpha`, including `${ALPHAD}/alpha_jit.c` and `ALPHA_JIT_ENABLE`), `clipper` (`alpha/clipper`, including `${ALPHAD}/alpha_jit.c` and `ALPHA_JIT_ENABLE`), `alcor` (`alpha/alcor`, including `${ALPHAD}/alpha_jit.c` and `ALPHA_JIT_ENABLE`), MIPS targets (`ds5900`, `3maxplus`, `3min`, `maxine`, `3max`, `pmax`, `mipsmate`, `mipsfair`, `isis` including `PDP11/pdp11_tq.c` & `MIPS/kn5800/kn5800_xna.c`, `news5000`, `ip22`, `mips`) including `${MIPSD}/mips_jit.c` and `MIPS_JIT_ENABLE`, and SPARC `sun4u` targets (`ultra1`, `ultra1e`, `ultra2`, `ultra5`, `blade100`, `blade150`, `sparc`) including `${SPARCD}/sparc_jit.c` and `SPARC_JIT_ENABLE` plus `NETWORK_USEFUL` / `VIDEO_USEFUL` wiring.
   - `KN210_OPT = ${DS5900_OPT} -I ${KN210D} -I ${PDP11D} -DVM_VAX`.
 - **`cmake/simh-simulators.cmake`**, **`cmake/simh-packaging.cmake`**, **`cmake/simgen/packaging.py`**:
   - Updated `alpha` -> `miata` (`alpha/miata`) target registration.
@@ -35,3 +35,5 @@ Only the 9 files listed above should appear.
 ### `makefile` (SGI IP22 / IP24 target)
 - Added `ip22` to `NETWORK_USEFUL` and `VIDEO_USEFUL` match lines.
 - Added `IP22D`, `MIPS_IP22_CORE`, `IP22` (including `ip22_newport.c`), `ip22 : ${BIN}ip22${EXE}` (`-DMIPS_MACH_IP22 -DMIPS_BIG_ENDIAN`), and added `ip22` to the `mips :` aggregate target.
+
+- `makefile`: Added `DEC3000D`, `DEC3000`, `DEC3000_OPT`, and `dec3000` build target for DEC 3000 (`BIN/dec3000`).

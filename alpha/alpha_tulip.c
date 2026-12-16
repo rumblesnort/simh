@@ -150,6 +150,8 @@ static const uint32 tu_pci_slot_map[TU_MAX_NICS][3] = {
     /* OS QUIRK (NetBSD/OpenBSD dec_6600): place TU0 at PCI0 slot 3 (cfg3c = 8 -> DRIR bit 8)
        instead of slot 1 (cfg3c = 0), since BSD treats PCI IRQ 0 as "no IRQ". */
     { 0u,  3u,  8u },                                   /* TU0: PCI0 slot 3 (Clipper DRIR bit 8) */
+#elif defined(ALPHA_ALCOR)
+    { 0u,  6u, 13u },                                   /* TU0: PCI0 slot 6 (Alcor GRU bit 13) */
 #else
     { 0u,  3u,  8u },                                   /* TU0: PCI0 slot 3 (real Miata onboard 21143, IdSel 14, Pyxis IRQ bit 8) */
 #endif
@@ -273,6 +275,12 @@ if (idx == 0u) {
     nic->cfg[0x10] = 0x01u; nic->cfg[0x11] = 0x84u;     /* BAR0 = I/O 0x8400 */
     nic->cfg[0x15] = 0x10u; nic->cfg[0x17] = 0x09u;     /* BAR1 = MEM 0x09001000 */
     nic->cfg[0x3C] = 8u;                                /* Clipper DRIR bit 8 */
+    }
+#elif defined(ALPHA_ALCOR)
+if (idx == 0u) {
+    nic->cfg[0x10] = 0x01u; nic->cfg[0x11] = 0x84u;     /* BAR0 = I/O 0x8400 */
+    nic->cfg[0x15] = 0x10u; nic->cfg[0x17] = 0x09u;     /* BAR1 = MEM 0x09001000 */
+    nic->cfg[0x3C] = 13u;                               /* Alcor GRU bit 13 */
     }
 #endif
 }

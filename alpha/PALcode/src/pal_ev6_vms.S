@@ -2014,38 +2014,51 @@ vms_remqueq_body:
         lda     $1, 0($7)
         hw_ret  ($6)
 
-; /* Interlocked queues (INSQHI/TI/Q/L, REMQHI/TI/Q/L) */
+; /* Interlocked queues (INSQHI/TI/Q/L, REMQHI/TI/Q/L) - fault-atomic */
 vms_insqhil_handler:
         hw_mfpr $6, EV6_EXC_ADDR
         lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
         hw_ld/pl $4, 0($21)
         blbs    $4, 9f
         beq     $4, 1f
-        addq    $16, $4, $4
+        addq    $16, $4, $4             ; /* $4 = old_head */
+        ; /* Translate all write targets before modifying memory */
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
         lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP9($22) ; /* PA(entry) */
+        addq    $4, 4, $20
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(old_head+4) */
+        subl    $17, $4, $5
+        hw_st/pl $5, 0($21)
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP9($22)
         subl    $4, $17, $5
         hw_st/pl $5, 0($21)
         subl    $16, $17, $5
         hw_st/pl $5, 4($21)
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         subl    $17, $16, $5
-        hw_st/pl $5, 0($21)
-        addq    $4, 4, $20
-        bsr     $23, vms_pal_va_to_pa
-        subl    $17, $4, $5
         hw_st/pl $5, 0($21)
         lda     $0, 0($31)
         hw_ret  ($6)
-1:      lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
+1:      hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
+        lda     $20, 0($17)
+        bsr     $23, vms_pal_va_to_pa_w
         subl    $16, $17, $5
         hw_st/pl $5, 0($21)
         hw_st/pl $5, 4($21)
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         subl    $17, $16, $5
         hw_st/pl $5, 0($21)
         hw_st/pl $5, 4($21)
@@ -2057,35 +2070,48 @@ vms_insqhil_handler:
 vms_insqtil_handler:
         hw_mfpr $6, EV6_EXC_ADDR
         lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
         hw_ld/pl $4, 0($21)
         blbs    $4, 9f
         beq     $4, 1f
         hw_ld/pl $4, 4($21)
-        addq    $16, $4, $4
+        addq    $16, $4, $4             ; /* $4 = old_tail */
+        ; /* Translate all write targets before modifying memory */
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
         lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP9($22) ; /* PA(entry) */
+        lda     $20, 0($4)
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(old_tail) */
+        subl    $17, $4, $5
+        hw_st/pl $5, 0($21)
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP9($22)
         subl    $16, $17, $5
         hw_st/pl $5, 0($21)
         subl    $4, $17, $5
         hw_st/pl $5, 4($21)
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         subl    $17, $16, $5
         hw_st/pl $5, 4($21)
-        lda     $20, 0($4)
-        bsr     $23, vms_pal_va_to_pa
-        subl    $17, $4, $5
-        hw_st/pl $5, 0($21)
         lda     $0, 0($31)
         hw_ret  ($6)
-1:      lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
+1:      hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
+        lda     $20, 0($17)
+        bsr     $23, vms_pal_va_to_pa_w
         subl    $16, $17, $5
         hw_st/pl $5, 0($21)
         hw_st/pl $5, 4($21)
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         subl    $17, $16, $5
         hw_st/pl $5, 0($21)
         hw_st/pl $5, 4($21)
@@ -2097,34 +2123,47 @@ vms_insqtil_handler:
 vms_insqhiq_handler:
         hw_mfpr $6, EV6_EXC_ADDR
         lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
         hw_ld/pq $4, 0($21)
         blbs    $4, 9f
         beq     $4, 1f
-        addq    $16, $4, $4
+        addq    $16, $4, $4             ; /* $4 = old_head */
+        ; /* Translate all write targets before modifying memory */
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
         lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP9($22) ; /* PA(entry) */
+        addq    $4, 8, $20
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(old_head+8) */
+        subq    $17, $4, $5
+        hw_st/pq $5, 0($21)
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP9($22)
         subq    $4, $17, $5
         hw_st/pq $5, 0($21)
         subq    $16, $17, $5
         hw_st/pq $5, 8($21)
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         subq    $17, $16, $5
-        hw_st/pq $5, 0($21)
-        addq    $4, 8, $20
-        bsr     $23, vms_pal_va_to_pa
-        subq    $17, $4, $5
         hw_st/pq $5, 0($21)
         lda     $0, 0($31)
         hw_ret  ($6)
-1:      lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
+1:      hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
+        lda     $20, 0($17)
+        bsr     $23, vms_pal_va_to_pa_w
         subq    $16, $17, $5
         hw_st/pq $5, 0($21)
         hw_st/pq $5, 8($21)
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         subq    $17, $16, $5
         hw_st/pq $5, 0($21)
         hw_st/pq $5, 8($21)
@@ -2136,35 +2175,48 @@ vms_insqhiq_handler:
 vms_insqtiq_handler:
         hw_mfpr $6, EV6_EXC_ADDR
         lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
         hw_ld/pq $4, 0($21)
         blbs    $4, 9f
         beq     $4, 1f
         hw_ld/pq $4, 8($21)
-        addq    $16, $4, $4
+        addq    $16, $4, $4             ; /* $4 = old_tail */
+        ; /* Translate all write targets before modifying memory */
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
         lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP9($22) ; /* PA(entry) */
+        lda     $20, 0($4)
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(old_tail) */
+        subq    $17, $4, $5
+        hw_st/pq $5, 0($21)
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP9($22)
         subq    $16, $17, $5
         hw_st/pq $5, 0($21)
         subq    $4, $17, $5
         hw_st/pq $5, 8($21)
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         subq    $17, $16, $5
         hw_st/pq $5, 8($21)
-        lda     $20, 0($4)
-        bsr     $23, vms_pal_va_to_pa
-        subq    $17, $4, $5
-        hw_st/pq $5, 0($21)
         lda     $0, 0($31)
         hw_ret  ($6)
-1:      lda     $20, 0($17)
-        bsr     $23, vms_pal_va_to_pa
+1:      hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
+        lda     $20, 0($17)
+        bsr     $23, vms_pal_va_to_pa_w
         subq    $16, $17, $5
         hw_st/pq $5, 0($21)
         hw_st/pq $5, 8($21)
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         subq    $17, $16, $5
         hw_st/pq $5, 0($21)
         hw_st/pq $5, 8($21)
@@ -2176,10 +2228,13 @@ vms_insqtiq_handler:
 vms_remqhil_handler:
         hw_mfpr $6, EV6_EXC_ADDR
         lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
         hw_ld/pl $4, 0($21)
         blbs    $4, 9f
         beq     $4, 8f
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
         addq    $16, $4, $4             ; /* $4 = removed entry a */
         lda     $20, 0($4)
         bsr     $23, vms_pal_va_to_pa
@@ -2187,19 +2242,21 @@ vms_remqhil_handler:
         addq    $4, $5, $5              ; /* $5 = next entry b */
         cmpeq   $5, $16, $7
         bne     $7, 2f
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
-        subl    $5, $16, $7
-        hw_st/pl $7, 0($21)
         addq    $5, 4, $20
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(b+4) */
         subl    $16, $5, $7
+        hw_st/pl $7, 0($21)
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
+        subl    $5, $16, $7
         hw_st/pl $7, 0($21)
         lda     $1, 0($4)
         lda     $0, 1($31)
         hw_ret  ($6)
-2:      lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+2:      hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         hw_st/pl $31, 0($21)
         hw_st/pl $31, 4($21)
         lda     $1, 0($4)
@@ -2213,26 +2270,30 @@ vms_remqhil_handler:
 vms_remqtil_handler:
         hw_mfpr $6, EV6_EXC_ADDR
         lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
         hw_ld/pl $4, 0($21)
         blbs    $4, 9f
         beq     $4, 8f
         hw_ld/pl $5, 4($21)
         cmpeq   $4, $5, $7
         bne     $7, vms_remqhil_handler
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
         addq    $16, $5, $4             ; /* $4 = removed tail c */
         addq    $4, 4, $20
         bsr     $23, vms_pal_va_to_pa
         hw_ld/pl $5, 0($21)
         addq    $4, $5, $5              ; /* $5 = prev b */
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
-        subl    $5, $16, $7
-        hw_st/pl $7, 4($21)
         lda     $20, 0($5)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(b) */
         subl    $16, $5, $7
         hw_st/pl $7, 0($21)
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
+        subl    $5, $16, $7
+        hw_st/pl $7, 4($21)
         lda     $1, 0($4)
         lda     $0, 1($31)
         hw_ret  ($6)
@@ -2244,10 +2305,13 @@ vms_remqtil_handler:
 vms_remqhiq_handler:
         hw_mfpr $6, EV6_EXC_ADDR
         lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
         hw_ld/pq $4, 0($21)
         blbs    $4, 9f
         beq     $4, 8f
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
         addq    $16, $4, $4             ; /* $4 = removed entry a */
         lda     $20, 0($4)
         bsr     $23, vms_pal_va_to_pa
@@ -2255,19 +2319,21 @@ vms_remqhiq_handler:
         addq    $4, $5, $5              ; /* $5 = next b */
         cmpeq   $5, $16, $7
         bne     $7, 2f
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
-        subq    $5, $16, $7
-        hw_st/pq $7, 0($21)
         addq    $5, 8, $20
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(b+8) */
         subq    $16, $5, $7
+        hw_st/pq $7, 0($21)
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
+        subq    $5, $16, $7
         hw_st/pq $7, 0($21)
         lda     $1, 0($4)
         lda     $0, 1($31)
         hw_ret  ($6)
-2:      lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+2:      hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
         hw_st/pq $31, 0($21)
         hw_st/pq $31, 8($21)
         lda     $1, 0($4)
@@ -2281,26 +2347,30 @@ vms_remqhiq_handler:
 vms_remqtiq_handler:
         hw_mfpr $6, EV6_EXC_ADDR
         lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w
         hw_ld/pq $4, 0($21)
         blbs    $4, 9f
         beq     $4, 8f
         hw_ld/pq $5, 8($21)
         cmpeq   $4, $5, $7
         bne     $7, vms_remqhiq_handler
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_st/pq $21, VMS_SCR_TMP8($22) ; /* PA(header) */
         addq    $16, $5, $4             ; /* $4 = removed tail c */
         addq    $4, 8, $20
         bsr     $23, vms_pal_va_to_pa
         hw_ld/pq $5, 0($21)
         addq    $4, $5, $5              ; /* $5 = prev b */
-        lda     $20, 0($16)
-        bsr     $23, vms_pal_va_to_pa
-        subq    $5, $16, $7
-        hw_st/pq $7, 8($21)
         lda     $20, 0($5)
-        bsr     $23, vms_pal_va_to_pa
+        bsr     $23, vms_pal_va_to_pa_w ; /* $21 = PA(b) */
         subq    $16, $5, $7
         hw_st/pq $7, 0($21)
+        hw_mfpr $22, EV6_PAL_BASE
+        lda     $22, VMS_SCR_OFF($22)
+        hw_ld/pq $21, VMS_SCR_TMP8($22)
+        subq    $5, $16, $7
+        hw_st/pq $7, 8($21)
         lda     $1, 0($4)
         lda     $0, 1($31)
         hw_ret  ($6)

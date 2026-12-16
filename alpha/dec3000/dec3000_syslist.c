@@ -1,0 +1,24 @@
+/* dec3000_syslist.c: DEC 3000 (KN15AA) device list
+
+   Copyright (c) 2026, Richard Fogle
+   SPDX-License-Identifier: BSD-3-Clause
+*/
+
+#include "alpha_defs.h"
+
+char sim_name[] = "DEC3000";
+
+extern DEVICE cpu_dev;
+extern DEVICE dec3000_dev;
+extern DEVICE rtc_dev;
+extern DEVICE tti_dev;
+extern DEVICE dka_dev;
+
+DEVICE *sim_devices[] = {
+    &cpu_dev,
+    &dec3000_dev,
+    &rtc_dev,
+    &tti_dev,
+    &dka_dev,
+    NULL
+    };

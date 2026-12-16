@@ -175,6 +175,9 @@ uint32 pcc_enb = 0;
 #ifdef ALPHA_EV6
 uint32 arch_mask = AMASK_BWX | AMASK_FIX | AMASK_CIX | AMASK_MVI | AMASK_PRC;
 uint32 impl_ver = IMPLV_EV6;                            /* impl version */
+#elif defined(ALPHA_DEC3000)
+uint32 arch_mask = 0u;                                  /* EV4: no BWX/FIX/CIX/MVI */
+uint32 impl_ver = IMPLV_EV4;                            /* impl version */
 #else
 uint32 arch_mask = AMASK_BWX | AMASK_PRC;               /* arch mask */
 uint32 impl_ver = IMPLV_EV5;                            /* impl version */
@@ -395,6 +398,22 @@ const ALPHA_CPUTAB alpha_cpu_tab[ALPHA_MOD_MAX] = {
     { "DP264", "AlphaPC 264DP / DEC Alpha 21264 (EV6) 500 MHz",
       34u, 0x0401u, 8u,  2002u, 500u,  2000u, AMASK_BWX|AMASK_FIX|AMASK_MVI|AMASK_PRC,           IMPLV_EV6, TRUE }
     };
+#elif defined(ALPHA_DEC3000)
+uint32 cpu_model = MOD_DEC3000_500;
+const ALPHA_CPUTAB alpha_cpu_tab[ALPHA_MOD_MAX] = {
+    { "3000_500", "DEC 3000 Model 500 (Flamingo) / DEC Alpha 21064 (EV4) 150 MHz",
+      4u, 0x0400u, 2u, 500u, 150u, 6667u, 0u, IMPLV_EV4, FALSE },
+    { "3000_400", "DEC 3000 Model 400 (Sandpiper) / DEC Alpha 21064 (EV4) 133 MHz",
+      4u, 0x0400u, 2u, 400u, 133u, 7500u, 0u, IMPLV_EV4, FALSE },
+    { "3000_600", "DEC 3000 Model 600 (Sandpiper+) / DEC Alpha 21064A (EV45) 175 MHz",
+      4u, 0x0400u, 6u, 600u, 175u, 5714u, 0u, IMPLV_EV4, FALSE },
+    { "3000_700", "DEC 3000 Model 700 (Sandpiper45) / DEC Alpha 21064A (EV45) 225 MHz",
+      4u, 0x0400u, 6u, 700u, 225u, 4444u, 0u, IMPLV_EV4, FALSE },
+    { "3000_800", "DEC 3000 Model 800 (Flamingo+) / DEC Alpha 21064 (EV4) 200 MHz",
+      4u, 0x0400u, 2u, 800u, 200u, 5000u, 0u, IMPLV_EV4, FALSE },
+    { "3000_900", "DEC 3000 Model 900 (Flamingo45) / DEC Alpha 21064A (EV45) 275 MHz",
+      4u, 0x0400u, 6u, 900u, 275u, 3636u, 0u, IMPLV_EV4, FALSE }
+    };
 #else
 uint32 cpu_model = MOD_MIATA_433AU;
 const ALPHA_CPUTAB alpha_cpu_tab[ALPHA_MOD_MAX] = {
@@ -423,6 +442,13 @@ MTAB cpu_mod[] = {
     { MTAB_XTD|MTAB_VDV, MOD_CLIPPER_DS20E, NULL, "DS20E", &cpu_set_model, NULL, NULL, "AlphaServer DS20E (EV67 667 MHz)" },
     { MTAB_XTD|MTAB_VDV, MOD_CLIPPER_DS10,  NULL, "DS10",  &cpu_set_model, NULL, NULL, "AlphaServer DS10 (EV6 466 MHz)" },
     { MTAB_XTD|MTAB_VDV, MOD_CLIPPER_DP264, NULL, "DP264", &cpu_set_model, NULL, NULL, "AlphaPC 264DP (EV6 500 MHz)" },
+#elif defined(ALPHA_DEC3000)
+    { MTAB_XTD|MTAB_VDV, MOD_DEC3000_500, NULL, "3000_500", &cpu_set_model, NULL, NULL, "DEC 3000/500 (EV4 150 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_DEC3000_400, NULL, "3000_400", &cpu_set_model, NULL, NULL, "DEC 3000/400 (EV4 133 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_DEC3000_600, NULL, "3000_600", &cpu_set_model, NULL, NULL, "DEC 3000/600 (EV45 175 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_DEC3000_700, NULL, "3000_700", &cpu_set_model, NULL, NULL, "DEC 3000/700 (EV45 225 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_DEC3000_800, NULL, "3000_800", &cpu_set_model, NULL, NULL, "DEC 3000/800 (EV4 200 MHz)" },
+    { MTAB_XTD|MTAB_VDV, MOD_DEC3000_900, NULL, "3000_900", &cpu_set_model, NULL, NULL, "DEC 3000/900 (EV45 275 MHz)" },
 #else
     { MTAB_XTD|MTAB_VDV, MOD_MIATA_433A,  NULL, "433A",  &cpu_set_model, NULL, NULL, "Digital PWS 433a (EV56 433 MHz)" },
     { MTAB_XTD|MTAB_VDV, MOD_MIATA_433AU, NULL, "433AU", &cpu_set_model, NULL, NULL, "Digital PWS 433au (EV56 433 MHz)" },

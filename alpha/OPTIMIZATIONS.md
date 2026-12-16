@@ -12,7 +12,7 @@ This document catalogs every CPU, MMU, TLB, I/O, DMA, storage, framebuffer, and 
 | `ALPHA_HAS_INT128` | `__SIZEOF_INT128__` available | `1` | `1` | `1` | `0` |
 | `ALPHA_HAS_BIT_BUILTINS` | GCC/Clang `__builtin_popcountll`/`clzll`/`ctzll` | `1` | `1` | `1` | `0` |
 | `ALPHA_HAS_NEON` | ARM64 NEON (`<arm_neon.h>`) | `1` | `1` | `0` | `0` |
-| `ALPHA_HAS_ARM64_JIT` | `ALPHA_JIT_ENABLE && ALPHA_HOST_ARM64 && (APPLE \|\| LINUX)` | `0` (default) / `1` | `0` (default) / `1` | `0` (forced) | `0` (forced) |
+| `ALPHA_HAS_ARM64_JIT` | `ALPHA_JIT_ENABLE && ALPHA_HOST_ARM64 && (APPLE \|\| LINUX)` | `1` (default) / `0` | `1` (default) / `0` | `0` (forced) | `0` (forced) |
 
 ---
 
@@ -46,4 +46,4 @@ This document catalogs every CPU, MMU, TLB, I/O, DMA, storage, framebuffer, and 
 | **Bit Builtins (`CTPOP`, `CTLZ`, `CTTZ`, `ieee_norm`)** | `alpha/alpha_cpu.c`, `alpha/alpha_fpi.c` | `ALPHA_HAS_BIT_BUILTINS` | `__builtin_popcountll`/`clzll`/`ctzll` (`CNT`/`CLZ`) | Same | `__builtin_popcountll`/`clzll`/`ctzll` | Scalar bit loops / 5-step mask |
 | **Nibble-LUT `byte_zap()`** | `alpha/alpha_cpu.c` (`byte_zap`) | Unconditional (Portable C) | 2-lookup 16-entry LUT | Same | Same | Same |
 | **`CMPBGE` & EV6 MVI SIMD** | `alpha/alpha_cpu.c` (`alpha_cmpbge`, `PERR`, `MINSB8`/`MAXSB8`/`MINUB8`/`MAXUB8`/`MINSW4`/`MAXSW4`) | `ALPHA_HAS_NEON` / `ALPHA_HOST_X86_64 \|\| ALPHA_HOST_LITTLE_ENDIAN` | ARM64 NEON (`vcge_u8`, `vabd_u8`+`vaddlv_u8`, `vmin`/`vmax`) | Same | Branchless 64-bit SWAR `CMPBGE`; scalar MVI | Scalar loops |
-| **Optional ARM64 Basic-Block JIT** | `alpha/alpha_jit.h`, `alpha/alpha_jit.c`, `alpha/alpha_cpu.c` | `ALPHA_HAS_ARM64_JIT` | `MAP_JIT` + `pthread_jit_write_protect_np` + `sys_icache_invalidate` (opt-in) | `mprotect` W^X + `__builtin___clear_cache` (opt-in) | Compiled out (`typedef int alpha_jit_unused_tu_t;`) | Compiled out |
+| **ARM64 Basic-Block JIT** | `alpha/alpha_jit.h`, `alpha/alpha_jit.c`, `alpha/alpha_cpu.c` | `ALPHA_HAS_ARM64_JIT` | `MAP_JIT` + `pthread_jit_write_protect_np` + `sys_icache_invalidate` (default on; `ALPHA_JIT_ENABLE=0` to disable; includes `OP_ISHFT` byte/word ops + literal `ZAP`/`ZAPNOT`) | `mprotect` W^X + `__builtin___clear_cache` (default on) | Compiled out (`typedef int alpha_jit_unused_tu_t;`) | Compiled out |

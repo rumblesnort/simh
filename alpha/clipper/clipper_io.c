@@ -1562,7 +1562,14 @@ t_stat ReadIO (t_uint64 pa, t_uint64 *val, uint32 lnt)
 {
 *val = 0;
 if (pa >= TSUNAMI_PCI0_MEM_BASE && pa < TSUNAMI_PCI0_MEM_END) {
-    *val = pci_mem_rd ((uint32) (pa - TSUNAMI_PCI0_MEM_BASE), lnt);
+    uint32 off = (uint32) (pa - TSUNAMI_PCI0_MEM_BASE);
+    if (lnt == L_QUAD) {
+        t_uint64 lo = (t_uint64) pci_mem_rd (off, L_LONG);
+        t_uint64 hi = (t_uint64) pci_mem_rd (off + 4u, L_LONG);
+        *val = lo | (hi << 32);
+        }
+    else
+        *val = pci_mem_rd (off, lnt);
     return TRUE;
     }
 if (pa >= TSUNAMI_PCHIP0_BASE && pa < TSUNAMI_PCHIP0_END) {
@@ -1650,7 +1657,13 @@ return TRUE;
 t_stat WriteIO (t_uint64 pa, t_uint64 val, uint32 lnt)
 {
 if (pa >= TSUNAMI_PCI0_MEM_BASE && pa < TSUNAMI_PCI0_MEM_END) {
-    pci_mem_wr ((uint32) (pa - TSUNAMI_PCI0_MEM_BASE), (uint32) val, lnt);
+    uint32 off = (uint32) (pa - TSUNAMI_PCI0_MEM_BASE);
+    if (lnt == L_QUAD) {
+        pci_mem_wr (off, (uint32) val, L_LONG);
+        pci_mem_wr (off + 4u, (uint32) (val >> 32), L_LONG);
+        }
+    else
+        pci_mem_wr (off, (uint32) val, lnt);
     return TRUE;
     }
 if (pa >= TSUNAMI_PCHIP0_BASE && pa < TSUNAMI_PCHIP0_END) {

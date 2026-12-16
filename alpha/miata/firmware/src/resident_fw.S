@@ -57,6 +57,7 @@
     .org SRM_RESIDENT_PA
     .include "../../../PALcode/src/pal_console.S"
     .include "../../../PALcode/src/pal_osf1.S"
+    .include "../../../PALcode/include/pal_board_miata.inc"
     .include "../../../PALcode/src/pal_vms.S"
     .include "entry_resident.S"
     .include "../../../PALcode/src/srm_console.S"
