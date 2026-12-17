@@ -114,6 +114,14 @@
 /* IMC Virtual DMA (VDMA) registers ([SGI-MC], Linux sgimc.h) */
 #define IMC_DMA_CAUSE           0x0164u
 #define IMC_DMA_CTL             0x016Cu
+#define IMC_DMA_TLB_HI0         0x0184u
+#define IMC_DMA_TLB_LO0         0x018Cu
+#define IMC_DMA_TLB_HI1         0x0194u
+#define IMC_DMA_TLB_LO1         0x019Cu
+#define IMC_DMA_TLB_HI2         0x01A4u
+#define IMC_DMA_TLB_LO2         0x01ACu
+#define IMC_DMA_TLB_HI3         0x01B4u
+#define IMC_DMA_TLB_LO3         0x01BCu
 #define IMC_DMA_MEMADR          0x2004u
 #define IMC_DMA_MEMADR_D        0x200Cu
 #define IMC_DMA_SIZE            0x2014u
@@ -151,6 +159,7 @@
 
 /* INT2/INT3 LOCAL1 bits */
 #define INT2_L1_HPC3            (1u << 4)
+#define INT2_L1_GIO2            (1u << 7) /* GIO slot 2 / Newport vertical retrace */
 
 /* INT2/INT3 MAP bits */
 #define INT2_MAP_KBDMS          (1u << 4)

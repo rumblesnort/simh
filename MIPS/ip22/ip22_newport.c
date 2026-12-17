@@ -55,6 +55,7 @@
 #define REX3_DM0_ADDR_MASK  0x0000001Cu
 #define REX3_DM0_BLOCK      (1u << 2)
 #define REX3_DM0_HOSTDATA   (1u << 6)
+#define REX3_DM0_XYCONTINUE (1u << 11)
 #define REX3_DM0_L32        (1u << 15)
 #define REX3_DM0_ZOPQ       (1u << 16)
 
@@ -81,9 +82,14 @@
 #define VC2_IREG_CONTROL     0x10u
 #define VC2_IREG_CONFIG      0x1Fu
 
+#define VC2_CTRL_EVIRQ       0x0001u
 #define VC2_CTRL_ECURS       0x0010u
 #define VC2_CTRL_ECDISP      0x0080u
 #define VC2_CTRL_ECG64       0x0200u
+
+/* REX3 status/ustatus bits [SGI-NEWPORT] [LINUX-SGI] */
+#define NPORT_STAT_VRINT     0x00000020u
+#define NPORT_STAT_VIDINT    0x00000040u
 
 /* DCB slave addresses */
 #define DCB_VC2             0u
@@ -96,9 +102,10 @@
 #define DCB_BT445           7u
 
 typedef struct {
-    uint32 *vram;               /* 1280 * 1024 * 4 bytes (0x00RRGGBB or 8-bit CI) */
-    uint8  *cid;                /* 1280 * 1024 * 1 byte (5-bit DID/CID per pixel) */
-    uint8  *pup;                /* 1280 * 1024 * 1 byte (2-bit popup planes) */
+    uint32 *vram;               /* 1280 * 1024 * 4 bytes (0x80RRGGBB, 0x40B1B0_12bit, or CI) */
+    uint8  *olay;               /* 1280 * 1024 * 1 byte (8-bit overlay planes) */
+    uint8  *cid;                /* 1280 * 1024 * 1 byte (DID/CID planes) */
+    uint8  *pup;                /* 1280 * 1024 * 1 byte (2+2-bit popup planes) */
     uint32 cmap[8192];
     uint8  vc2_ram[32768];
     uint16 vc2_regs[64];
@@ -127,6 +134,8 @@ typedef struct {
     uint32 alpharef;
     uint32 smask0x;
     uint32 smask0y;
+    uint32 smask_x[4];
+    uint32 smask_y[4];
     uint32 xstart;
     uint32 xstart_raw;
     uint32 ystart;
@@ -145,6 +154,8 @@ typedef struct {
     uint32 dcbdata0;
     uint32 dcbdata1;
     uint32 hostrw1;
+    t_bool hostrw1_armed;
+    t_bool rgb_from_colori;
 
     uint32 topscan;
     uint32 xywin;
@@ -170,6 +181,15 @@ typedef struct {
     t_bool window_en;
     t_bool capture_en;
     t_bool vid_open;
+    t_bool mouse_b1;
+    t_bool mouse_b2;
+    t_bool mouse_b3;
+    t_bool raw_b1;
+    t_bool emul_b2;
+    t_bool mod_cmd_l;
+    t_bool mod_cmd_r;
+    t_bool mod_alt_l;
+    t_bool mod_alt_r;
     t_bool dirty[NG1_H];
 #ifdef USE_SIM_VIDEO
     uint32 scan_buf[NG1_W * NG1_H];
@@ -240,6 +260,8 @@ static void ng1_ensure_vram(void)
 {
     if (ng1.vram == NULL)
         ng1.vram = (uint32 *)calloc(NG1_W * NG1_H, sizeof(uint32));
+    if (ng1.olay == NULL)
+        ng1.olay = (uint8 *)calloc(NG1_W * NG1_H, sizeof(uint8));
     if (ng1.cid == NULL)
         ng1.cid = (uint8 *)calloc(NG1_W * NG1_H, sizeof(uint8));
     if (ng1.pup == NULL)
@@ -300,23 +322,63 @@ static uint32 ng1_depth_mask(void)
     }
 }
 
+static uint32 ng1_rgb24_to_12(uint32 rgb)
+{
+    uint32 r4 = (rgb >> 20) & 0x0Fu;
+    uint32 g4 = (rgb >> 12) & 0x0Fu;
+    uint32 b4 = (rgb >> 4) & 0x0Fu;
+    return (r4 << 8) | (g4 << 4) | b4;
+}
+
 static uint32 ng1_apply_vram(uint32 dst, uint32 src, t_bool preserve_src_tag)
 {
-    t_bool rgb_mode;
+    t_bool rgb_mode, is_rgb12;
     uint32 dmask, eff_mask, lo, d, s, r, out, tag;
 
-    if (ng1.drawmode1 & REX3_DM1_FASTCLEAR)
-        return src;
-
     rgb_mode = ((ng1.drawmode1 & REX3_DM1_RGBMODE) != 0u);
+    is_rgb12 = rgb_mode && ((ng1.drawmode1 & REX3_DM1_DD_MASK) == REX3_DM1_DD12);
+
+    if (is_rgb12) {
+        uint32 s12 = (src & 0x40000000u) ? (src & 0xFFFu) : ng1_rgb24_to_12(src);
+        uint32 s24 = (src & 0x40000000u) ? (src & 0x00FFFFFFu) : ((s12 << 12) | s12);
+        uint32 d24;
+        if (dst & 0x40000000u) {
+            d24 = dst & 0x00FFFFFFu;
+        } else if (dst & 0x80000000u) {
+            uint32 d12 = ng1_rgb24_to_12(dst);
+            d24 = (d12 << 12) | d12;
+        } else {
+            d24 = 0u;
+        }
+        eff_mask = ng1.wrmask & 0x00FFFFFFu;
+        if (eff_mask == 0u)
+            return dst;
+        if (ng1.drawmode1 & REX3_DM1_FASTCLEAR) {
+            out = (d24 & ~eff_mask) | (s24 & eff_mask);
+            return 0x40000000u | out;
+        }
+        lo = (ng1.drawmode1 >> REX3_DM1_LO_SHIFT) & 0x0Fu;
+        r = ng1_logicop(lo, s24, d24);
+        out = (d24 & ~eff_mask) | (r & eff_mask);
+        return 0x40000000u | out;
+    }
+
+    if (ng1.drawmode1 & REX3_DM1_FASTCLEAR) {
+        eff_mask = ng1.wrmask & 0x00FFFFFFu;
+        if (eff_mask == 0x00FFFFFFu)
+            return src;
+    }
+
     dmask = ng1_depth_mask();
     eff_mask = ng1.wrmask & dmask;
     if (eff_mask == 0u)
         return dst;
 
     lo = (ng1.drawmode1 >> REX3_DM1_LO_SHIFT) & 0x0Fu;
+    if ((ng1.drawmode1 & REX3_DM1_FASTCLEAR) != 0u)
+        lo = 3u;
     if (lo == 3u && eff_mask == dmask) {
-        if (preserve_src_tag && !rgb_mode && dmask == 0x00FFFFFFu)
+        if (preserve_src_tag && dmask == 0x00FFFFFFu)
             return src;
         return (rgb_mode ? 0x80000000u : 0u) | (src & dmask);
     }
@@ -325,13 +387,25 @@ static uint32 ng1_apply_vram(uint32 dst, uint32 src, t_bool preserve_src_tag)
     s = src & dmask;
     r = ng1_logicop(lo, s, d);
     out = (d & ~eff_mask) | (r & eff_mask);
-    tag = rgb_mode ? 0x80000000u : ((eff_mask != dmask && (dst & 0x80000000u)) ? 0x80000000u : 0u);
+    if (preserve_src_tag && dmask == 0x00FFFFFFu) {
+        uint32 stag = src & 0xC0000000u;
+        uint32 dtag = dst & 0xC0000000u;
+        if (lo == 3u && stag == 0u && (eff_mask & 0x000000FFu) == 0x000000FFu)
+            tag = 0u;
+        else if (lo == 3u && stag == 0x40000000u && (eff_mask & 0x00FFFFFFu) != 0u)
+            tag = 0x40000000u;
+        else if (lo == 3u && (eff_mask == 0x00FFFFFFu || dtag == 0u))
+            tag = stag;
+        else
+            tag = dtag ? dtag : stag;
+    } else {
+        tag = rgb_mode ? 0x80000000u : ((eff_mask != dmask && (dst & 0xC0000000u)) ? (dst & 0xC0000000u) : 0u);
+    }
     return tag | (out & dmask);
 }
 
-static uint8 ng1_apply_byte(uint8 dst, uint8 src, uint8 mask_limit)
+static uint8 ng1_apply_mask_byte(uint8 dst, uint8 src, uint8 eff)
 {
-    uint8 eff = (uint8)(ng1.wrmask & mask_limit);
     uint32 lo;
     uint8 r;
 
@@ -344,29 +418,92 @@ static uint8 ng1_apply_byte(uint8 dst, uint8 src, uint8 mask_limit)
     return (uint8)((dst & ~eff) | (r & eff));
 }
 
+static uint8 ng1_apply_byte(uint8 dst, uint8 src, uint8 mask_limit)
+{
+    return ng1_apply_mask_byte(dst, src, (uint8)(ng1.wrmask & mask_limit));
+}
+
+static uint8 ng1_pup_phys(uint32 v)
+{
+    uint8 b = (uint8)(v & 0xFFu);
+    if ((b & 0xCCu) == 0u && (b & 0x03u) != 0u) {
+        uint8 p = b & 0x03u;
+        return (uint8)((p << 6) | (p << 2));
+    }
+    return b;
+}
+
+static uint8 ng1_cid_phys(uint32 v)
+{
+    uint8 b = (uint8)(v & 0xFFu);
+    if ((b & 0xF0u) == 0u && (b & 0x0Cu) != 0u)
+        return (uint8)(((b & 0x0Cu) << 2) | (b & 0x03u));
+    return b;
+}
+
+static uint8 ng1_olay_mask(void)
+{
+    uint8 m = (uint8)((ng1.wrmask >> 8) & 0xFFu);
+    if (m == 0u)
+        m = (uint8)((ng1.wrmask >> 16) & 0xFFu);
+    if (m == 0u)
+        m = (uint8)(ng1.wrmask & 0xFFu);
+    return m;
+}
+
+static uint8 ng1_olay_src(uint32 v)
+{
+    if ((ng1.wrmask & 0x0000FF00u) != 0u && (v & 0x0000FF00u) != 0u && (v & 0x000000FFu) == 0u)
+        return (uint8)((v >> 8) & 0xFFu);
+    if ((ng1.wrmask & 0x00FF0000u) != 0u && (v & 0x00FF0000u) != 0u && (v & 0x0000FFFFu) == 0u)
+        return (uint8)((v >> 16) & 0xFFu);
+    return (uint8)(v & 0xFFu);
+}
+
 static uint32 ng1_cur_color(void)
 {
+    uint32 planes = ng1.drawmode1 & REX3_DM1_PLANES_MASK;
+    if (planes >= 4u) {
+        if (ng1.drawmode1 & REX3_DM1_FASTCLEAR)
+            return ng1.colorvram;
+        return ng1.colori;
+    }
     if (ng1.drawmode1 & REX3_DM1_FASTCLEAR) {
         if (ng1.drawmode1 & REX3_DM1_RGBMODE)
             return ng1_bbggrr_to_rgb(ng1.colorvram);
         return ng1.colorvram & 0x1FFFu;
     }
     if (ng1.drawmode1 & REX3_DM1_RGBMODE) {
-        uint32 r = (ng1.colorred >> 11) & 0xFFu;
-        uint32 g = (ng1.colorgrn >> 11) & 0xFFu;
-        uint32 b = (ng1.colorblue >> 11) & 0xFFu;
-        return 0x80000000u | (r << 16) | (g << 8) | b;
+        if (ng1.rgb_from_colori)
+            return ng1_bbggrr_to_rgb(ng1.colori);
+        {
+            uint32 r = (ng1.colorred >> 11) & 0xFFu;
+            uint32 g = (ng1.colorgrn >> 11) & 0xFFu;
+            uint32 b = (ng1.colorblue >> 11) & 0xFFu;
+            return 0x80000000u | (r << 16) | (g << 8) | b;
+        }
     }
     return ng1.colori & 0x1FFFu;
 }
 
-static uint32 ng1_resolve_pixel(uint32 pix, uint8 cid, uint8 pup)
+static uint8 ng1_decode_cid(uint8 raw)
 {
+    /* REX3 CID planes use wrmask 0x33: bits [5:4] hold CID[3:2], bits [1:0] hold CID[1:0] */
+    if ((raw & ~0x33u) == 0u && (raw & 0x30u) != 0u)
+        return (uint8)(((raw >> 2) & 0x0Cu) | (raw & 0x03u));
+    return raw & 0x1Fu;
+}
+
+static uint32 ng1_resolve_pixel(uint32 pix, uint8 olay, uint8 cid_raw, uint8 pup)
+{
+    uint8 cid = ng1_decode_cid(cid_raw);
+    uint32 mode = ng1.xmap_modes[cid & 0x1Fu];
     uint32 idx;
+
     if (pup != 0u) {
-        uint8 pval = (pup & 0x03u) ? (pup & 0x03u) : ((pup >> 2) & 0x03u);
+        uint8 pval = (pup & 0x0Cu) ? ((pup >> 2) & 0x03u) : ((pup >> 6) & 0x03u);
         if (pval == 0u)
-            pval = (pup >> 6) & 0x03u;
+            pval = pup & 0x03u;
         if (pval != 0u) {
             uint32 pidx = (((uint32)ng1.xmap_pup_cmap_msb << 5) | (uint32)pval) & 0x1FFFu;
             uint32 prgb = ng1.cmap[pidx];
@@ -375,11 +512,25 @@ static uint32 ng1_resolve_pixel(uint32 pix, uint8 cid, uint8 pup)
             return prgb;
         }
     }
+    /* Overlay planes enabled on this CID (mode bit 10 = 0x0400) and non-transparent (olay != 0) */
+    if ((mode & 0x0400u) != 0u && olay != 0u) {
+        uint32 obank = (mode >> 3) & 0x1Fu;
+        uint32 oidx = ((obank << 8) | (uint32)olay) & 0x1FFFu;
+        if (ng1.cmap[oidx] != 0u)
+            return ng1.cmap[oidx];
+    }
+    if (pix & 0x40000000u) {
+        t_bool buf1 = ((mode & 0x0900u) == 0x0900u) && ((mode & 0x01u) != 0u);
+        uint32 rgb12 = buf1 ? ((pix >> 12) & 0xFFFu) : (pix & 0xFFFu);
+        uint32 r = ((rgb12 >> 8) & 0x0Fu) * 0x11u;
+        uint32 g = ((rgb12 >> 4) & 0x0Fu) * 0x11u;
+        uint32 b = (rgb12 & 0x0Fu) * 0x11u;
+        return (r << 16) | (g << 8) | b;
+    }
     if (pix & 0x80000000u)
         return pix & 0x00FFFFFFu;
     idx = pix & 0x1FFFu;
     {
-        uint32 mode = ng1.xmap_modes[cid & 0x1Fu];
         /* XMAP9 mode bits [7:3] select the 256-entry CMAP bank (0..31) */
         uint32 bank = (mode >> 3) & 0x1Fu;
         if (bank != 0u) {
@@ -405,20 +556,51 @@ static uint32 ng1_cursor_rgb(uint8 cval)
 
 static t_bool ng1_clipped(int32 x, int32 y)
 {
-    if ((ng1.clipmode & 0x01u) == 0u)
+    uint32 sm_en, i;
+    t_bool any_inc = FALSE;
+    t_bool in_inc = FALSE;
+
+    if ((ng1.clipmode & 0x1Fu) == 0u)
         return FALSE;
-    if (ng1.smask0x != 0u) {
-        int32 xmin = (int32)(int16)((ng1.smask0x >> 16) & 0xFFFFu);
-        int32 xmax = (int32)(int16)(ng1.smask0x & 0xFFFFu);
-        if (x < xmin || x > xmax)
+
+    if (ng1.clipmode & 0x01u) {
+        int32 raw_xmin = (int32)(int16)((ng1.smask0x >> 16) & 0xFFFFu);
+        int32 raw_xmax = (int32)(int16)(ng1.smask0x & 0xFFFFu);
+        int32 raw_ymin = (int32)(int16)((ng1.smask0y >> 16) & 0xFFFFu);
+        int32 raw_ymax = (int32)(int16)(ng1.smask0y & 0xFFFFu);
+        int32 xmin = (raw_xmin >= 0x1000) ? (raw_xmin - 0x1008) : raw_xmin;
+        int32 xmax = (raw_xmax >= 0x1000) ? (raw_xmax - 0x1008) : raw_xmax;
+        int32 ymin = (raw_ymin >= 0x1000) ? (raw_ymin - 0x1000) : raw_ymin;
+        int32 ymax = (raw_ymax >= 0x1000) ? (raw_ymax - 0x1000) : raw_ymax;
+        if (ng1.smask0x != 0u && (x < xmin || x > xmax))
+            return TRUE;
+        if (ng1.smask0y != 0u && (y < ymin || y > ymax))
             return TRUE;
     }
-    if (ng1.smask0y != 0u) {
-        int32 ymin = (int32)(int16)((ng1.smask0y >> 16) & 0xFFFFu);
-        int32 ymax = (int32)(int16)(ng1.smask0y & 0xFFFFu);
-        if (y < ymin || y > ymax)
-            return TRUE;
+
+    sm_en = (ng1.clipmode >> 1) & 0x0Fu;
+    for (i = 0u; i < 4u; i++) {
+        int32 xmin, xmax, ymin, ymax;
+        t_bool inside;
+        if ((sm_en & (1u << i)) == 0u)
+            continue;
+        xmin = (int32)(int16)((ng1.smask_x[i] >> 16) & 0xFFFFu) - 0x1008;
+        xmax = (int32)(int16)(ng1.smask_x[i] & 0xFFFFu) - 0x1008;
+        ymin = (int32)(int16)((ng1.smask_y[i] >> 16) & 0xFFFFu) - 0x1000;
+        ymax = (int32)(int16)(ng1.smask_y[i] & 0xFFFFu) - 0x1000;
+        inside = (x >= xmin && x <= xmax && y >= ymin && y <= ymax);
+        if (ng1.clipmode & (0x0200u << i)) {
+            any_inc = TRUE;
+            if (inside)
+                in_inc = TRUE;
+        } else {
+            if (inside)
+                return TRUE;
+        }
     }
+
+    if (any_inc && !in_inc)
+        return TRUE;
     return FALSE;
 }
 
@@ -434,10 +616,13 @@ static void ng1_plot(int32 x, int32 y, uint32 pix)
     idx = (uint32)y * NG1_W + (uint32)x;
     if (planes == 6u) {
         if (ng1.cid != NULL)
-            ng1.cid[idx] = ng1_apply_byte(ng1.cid[idx], (uint8)(pix & 0xFFu), 0xFFu);
+            ng1.cid[idx] = ng1_apply_byte(ng1.cid[idx], ng1_cid_phys(pix), 0xFFu);
     } else if (planes == 5u) {
         if (ng1.pup != NULL)
-            ng1.pup[idx] = ng1_apply_byte(ng1.pup[idx], (uint8)(pix & 0xFFu), 0xFFu);
+            ng1.pup[idx] = ng1_apply_byte(ng1.pup[idx], ng1_pup_phys(pix), 0xFFu);
+    } else if (planes == 4u) {
+        if (ng1.olay != NULL)
+            ng1.olay[idx] = ng1_apply_mask_byte(ng1.olay[idx], ng1_olay_src(pix), ng1_olay_mask());
     } else if (planes == 1u || planes == 2u) {
         ng1.vram[idx] = ng1_apply_vram(ng1.vram[idx], pix, FALSE);
     }
@@ -449,6 +634,7 @@ static void ng1_exec_go(void)
 {
     uint32 op = ng1.drawmode0 & REX3_DM0_OP_MASK;
     uint32 planes = ng1.drawmode1 & REX3_DM1_PLANES_MASK;
+    t_bool has_clip = ((ng1.clipmode & 0x1Fu) != 0u);
     int32 x0 = (int32)(int16)(ng1.xstart & 0xFFFFu);
     int32 y0 = (int32)(int16)(ng1.ystart & 0xFFFFu);
     int32 x1 = (int32)(int16)(ng1.xend & 0xFFFFu);
@@ -456,10 +642,10 @@ static void ng1_exec_go(void)
     int32 x, y;
 
     ng1.draw_ops++;
-    if (planes != 1u && planes != 2u && planes != 5u && planes != 6u)
+    if (planes != 1u && planes != 2u && planes != 4u && planes != 5u && planes != 6u)
         return;
     ng1_ensure_vram();
-    if (ng1.vram == NULL || ng1.cid == NULL || ng1.pup == NULL)
+    if (ng1.vram == NULL || ng1.olay == NULL || ng1.cid == NULL || ng1.pup == NULL)
         return;
 
     if (op == REX3_DM0_DRAW) {
@@ -509,36 +695,61 @@ static void ng1_exec_go(void)
             if (lx1 >= (int32)NG1_W) lx1 = (int32)NG1_W - 1;
             if (ly1 >= (int32)NG1_H) ly1 = (int32)NG1_H - 1;
             if (planes == 6u) {
-                uint8 cid_val = (uint8)(rgb & 0x1Fu);
+                uint8 cid_val = ng1_cid_phys(rgb);
                 for (y = ly0; y <= ly1; y++) {
                     uint8 *crow = &ng1.cid[(uint32)y * NG1_W];
-                    for (x = lx0; x <= lx1; x++)
+                    for (x = lx0; x <= lx1; x++) {
+                        if (has_clip && ng1_clipped(x, y)) continue;
                         crow[x] = ng1_apply_byte(crow[x], cid_val, 0xFFu);
+                    }
                     ng1.dirty[y] = TRUE;
                 }
             } else if (planes == 5u) {
-                uint8 pup_val = (uint8)(rgb & 0xFFu);
+                uint8 pup_val = ng1_pup_phys(rgb);
                 for (y = ly0; y <= ly1; y++) {
                     uint8 *prow = &ng1.pup[(uint32)y * NG1_W];
-                    for (x = lx0; x <= lx1; x++)
+                    for (x = lx0; x <= lx1; x++) {
+                        if (has_clip && ng1_clipped(x, y)) continue;
                         prow[x] = ng1_apply_byte(prow[x], pup_val, 0xFFu);
+                    }
+                    ng1.dirty[y] = TRUE;
+                }
+            } else if (planes == 4u) {
+                uint8 ov = ng1_olay_src(rgb);
+                uint8 om = ng1_olay_mask();
+                for (y = ly0; y <= ly1; y++) {
+                    uint8 *orow = &ng1.olay[(uint32)y * NG1_W];
+                    for (x = lx0; x <= lx1; x++) {
+                        if (has_clip && ng1_clipped(x, y)) continue;
+                        orow[x] = ng1_apply_mask_byte(orow[x], ov, om);
+                    }
                     ng1.dirty[y] = TRUE;
                 }
             } else {
+                t_bool is_rgb12 = ((ng1.drawmode1 & REX3_DM1_RGBMODE) != 0u) &&
+                                  ((ng1.drawmode1 & REX3_DM1_DD_MASK) == REX3_DM1_DD12);
                 uint32 dmask = ng1_depth_mask();
                 uint32 lo = (ng1.drawmode1 >> REX3_DM1_LO_SHIFT) & 0x0Fu;
-                t_bool fast_src = ((ng1.drawmode1 & REX3_DM1_FASTCLEAR) != 0u) ||
-                                  (lo == 3u && (ng1.wrmask & dmask) == dmask);
+                t_bool fast_src = !is_rgb12 &&
+                                  ((((ng1.drawmode1 & REX3_DM1_FASTCLEAR) != 0u) && (ng1.wrmask & 0x00FFFFFFu) == 0x00FFFFFFu) ||
+                                   (lo == 3u && (ng1.wrmask & dmask) == dmask));
                 uint32 fast_pix = ((ng1.drawmode1 & REX3_DM1_FASTCLEAR) != 0u)
                     ? rgb : (((ng1.drawmode1 & REX3_DM1_RGBMODE) ? 0x80000000u : 0u) | (rgb & dmask));
                 for (y = ly0; y <= ly1; y++) {
                     uint32 *row = &ng1.vram[(uint32)y * NG1_W];
-                    if (fast_src) {
+                    if (fast_src && !has_clip) {
                         for (x = lx0; x <= lx1; x++)
                             row[x] = fast_pix;
+                    } else if (fast_src) {
+                        for (x = lx0; x <= lx1; x++) {
+                            if (ng1_clipped(x, y)) continue;
+                            row[x] = fast_pix;
+                        }
                     } else {
-                        for (x = lx0; x <= lx1; x++)
+                        for (x = lx0; x <= lx1; x++) {
+                            if (has_clip && ng1_clipped(x, y)) continue;
                             row[x] = ng1_apply_vram(row[x], rgb, FALSE);
+                        }
                     }
                     ng1.dirty[y] = TRUE;
                     if (lx1 >= lx0)
@@ -554,21 +765,36 @@ static void ng1_exec_go(void)
                 if (lx0 < 0) lx0 = 0;
                 if (lx1 >= (int32)NG1_W) lx1 = (int32)NG1_W - 1;
                 if (planes == 6u) {
-                    uint8 cid_val = (uint8)(rgb & 0x1Fu);
+                    uint8 cid_val = ng1_cid_phys(rgb);
                     uint8 *crow = &ng1.cid[(uint32)y0 * NG1_W];
-                    for (x = lx0; x <= lx1; x++)
+                    for (x = lx0; x <= lx1; x++) {
+                        if (has_clip && ng1_clipped(x, y0)) continue;
                         crow[x] = ng1_apply_byte(crow[x], cid_val, 0xFFu);
+                    }
                     ng1.dirty[y0] = TRUE;
                 } else if (planes == 5u) {
-                    uint8 pup_val = (uint8)(rgb & 0xFFu);
+                    uint8 pup_val = ng1_pup_phys(rgb);
                     uint8 *prow = &ng1.pup[(uint32)y0 * NG1_W];
-                    for (x = lx0; x <= lx1; x++)
+                    for (x = lx0; x <= lx1; x++) {
+                        if (has_clip && ng1_clipped(x, y0)) continue;
                         prow[x] = ng1_apply_byte(prow[x], pup_val, 0xFFu);
+                    }
+                    ng1.dirty[y0] = TRUE;
+                } else if (planes == 4u) {
+                    uint8 ov = ng1_olay_src(rgb);
+                    uint8 om = ng1_olay_mask();
+                    uint8 *orow = &ng1.olay[(uint32)y0 * NG1_W];
+                    for (x = lx0; x <= lx1; x++) {
+                        if (has_clip && ng1_clipped(x, y0)) continue;
+                        orow[x] = ng1_apply_mask_byte(orow[x], ov, om);
+                    }
                     ng1.dirty[y0] = TRUE;
                 } else {
                     uint32 *row = &ng1.vram[(uint32)y0 * NG1_W];
-                    for (x = lx0; x <= lx1; x++)
+                    for (x = lx0; x <= lx1; x++) {
+                        if (has_clip && ng1_clipped(x, y0)) continue;
                         row[x] = ng1_apply_vram(row[x], rgb, FALSE);
+                    }
                     ng1.dirty[y0] = TRUE;
                     if (lx1 >= lx0)
                         ng1.pixels_written += (uint32)(lx1 - lx0 + 1);
@@ -593,6 +819,10 @@ static void ng1_exec_go(void)
                 e2 = 2 * err;
                 if (e2 > -dy) { err -= dy; x += sx; }
                 if (e2 < dx)  { err += dx; y += sy; }
+            }
+            if (ng1.drawmode0 & REX3_DM0_XYCONTINUE) {
+                ng1.xstart = (uint32)x1;
+                ng1.ystart = (uint32)y1;
             }
         }
     } else if (op == REX3_DM0_READ) {
@@ -625,6 +855,8 @@ static void ng1_exec_go(void)
                 int32 sx_dst = x + dx;
                 if (x < 0 || x >= (int32)NG1_W || sx_dst < 0 || sx_dst >= (int32)NG1_W)
                     continue;
+                if (has_clip && ng1_clipped(sx_dst, sy_dst))
+                    continue;
                 if (planes == 6u) {
                     uint32 dst_idx = (uint32)sy_dst * NG1_W + (uint32)sx_dst;
                     ng1.cid[dst_idx] = ng1_apply_byte(ng1.cid[dst_idx],
@@ -633,6 +865,10 @@ static void ng1_exec_go(void)
                     uint32 dst_idx = (uint32)sy_dst * NG1_W + (uint32)sx_dst;
                     ng1.pup[dst_idx] = ng1_apply_byte(ng1.pup[dst_idx],
                         ng1.pup[(uint32)y * NG1_W + (uint32)x], 0xFFu);
+                } else if (planes == 4u) {
+                    uint32 dst_idx = (uint32)sy_dst * NG1_W + (uint32)sx_dst;
+                    ng1.olay[dst_idx] = ng1_apply_mask_byte(ng1.olay[dst_idx],
+                        ng1.olay[(uint32)y * NG1_W + (uint32)x], ng1_olay_mask());
                 } else {
                     uint32 dst_idx = (uint32)sy_dst * NG1_W + (uint32)sx_dst;
                     ng1.vram[dst_idx] = ng1_apply_vram(ng1.vram[dst_idx],
@@ -645,10 +881,13 @@ static void ng1_exec_go(void)
     }
 }
 
-static void ng1_host_write(uint32 val)
+static void ng1_host_write(uint32 val, uint32 width)
 {
     uint32 fg = ng1_cur_color();
-    uint32 bg = ng1.colorback & 0x00FFFFFFu;
+    uint32 bg = (ng1.drawmode1 & REX3_DM1_RGBMODE)
+        ? ng1_bbggrr_to_rgb(ng1.colorback)
+        : (ng1.colorback & 0x1FFFu);
+    t_bool zopq = ((ng1.drawmode0 & REX3_DM0_ZOPQ) != 0u);
     int32 i;
 
     if (!ng1.pio_active)
@@ -664,7 +903,8 @@ static void ng1_host_write(uint32 val)
                     ng1.pio_active = FALSE;
             }
         } else {
-            for (i = 24; i >= 0 && ng1.pio_active; i -= 8) {
+            uint32 eff_w = (width == 1u || width == 2u) ? width : 4u;
+            for (i = (int32)((eff_w - 1u) * 8u); i >= 0 && ng1.pio_active; i -= 8) {
                 uint8 idx = (uint8)((val >> i) & 0xFFu);
                 ng1_plot(ng1.pio_x, ng1.pio_y, (uint32)idx);
                 if (++ng1.pio_x > ng1.pio_x1) {
@@ -679,7 +919,10 @@ static void ng1_host_write(uint32 val)
         /* 1-bit monochrome bitmap/font expansion */
         for (i = 31; i >= 0 && ng1.pio_active; i--) {
             uint32 bit = (val >> i) & 1u;
-            ng1_plot(ng1.pio_x, ng1.pio_y, bit ? fg : bg);
+            if (bit)
+                ng1_plot(ng1.pio_x, ng1.pio_y, fg);
+            else if (zopq)
+                ng1_plot(ng1.pio_x, ng1.pio_y, bg);
             if (++ng1.pio_x > ng1.pio_x1) {
                 ng1.pio_x = ng1.pio_x0;
                 if (++ng1.pio_y > ng1.pio_y1)
@@ -759,6 +1002,11 @@ static void ng1_dcb_write(uint32 val, uint32 access_width)
             }
             if ((ng1.vc2_reg_idx & 0x3Fu) == 0x1Fu)
                 ng1.vc2_regs[0x1Fu] = (ng1.vc2_regs[0x1Fu] & ~0x00E0u) | 0x0020u;
+            if ((ng1.vc2_reg_idx & 0x3Fu) == VC2_IREG_CONTROL &&
+                (ng1.vc2_regs[VC2_IREG_CONTROL] & VC2_CTRL_EVIRQ) == 0u) {
+                ng1.status &= ~NPORT_STAT_VRINT;
+                ip22_int_clr_local1(INT2_L1_GIO2);
+            }
         } else if (crs == 1) {
             uint8 r = ng1.vc2_reg_idx & 0x3Fu;
             uint16 wv = (access_width == 4u && width == 2u && (val & 0xFFFF0000u) != 0u)
@@ -766,6 +1014,10 @@ static void ng1_dcb_write(uint32 val, uint32 access_width)
             if (r == 0x1Fu)
                 wv = (wv & ~0x00E0u) | 0x0020u;
             ng1.vc2_regs[r] = wv;
+            if (r == VC2_IREG_CONTROL && (wv & VC2_CTRL_EVIRQ) == 0u) {
+                ng1.status &= ~NPORT_STAT_VRINT;
+                ip22_int_clr_local1(INT2_L1_GIO2);
+            }
         } else if (crs == 3) {
             uint16 raddr = ng1.vc2_regs[VC2_IREG_RADDR];
             uint16 wv = (access_width == 4u && width == 2u && (val & 0xFFFF0000u) != 0u)
@@ -863,12 +1115,28 @@ uint32 ip22_ng1_read(uint32 off, uint32 width)
     case 0x1348u: v = ng1_dcb_read(); break;
     case 0x0244u:
     case 0x134Cu: v = ng1.dcbdata1; break;
+    case 0x1300u: v = ng1.smask_x[0]; break;
+    case 0x1304u: v = ng1.smask_y[0]; break;
+    case 0x1308u: v = ng1.smask_x[1]; break;
+    case 0x130Cu: v = ng1.smask_y[1]; break;
+    case 0x1310u: v = ng1.smask_x[2]; break;
+    case 0x1314u: v = ng1.smask_y[2]; break;
+    case 0x1318u: v = ng1.smask_x[3]; break;
+    case 0x131Cu: v = ng1.smask_y[3]; break;
     case 0x1320u: v = ng1.topscan; break;
     case 0x1324u: v = ng1.xywin; break;
     case 0x1328u: v = ng1.clipmode; break;
     case 0x1330u: v = ng1.config; break;
-    case 0x1338u: v = ng1.status; break;
-    case 0x133Cu: v = ng1.ustat; break;
+    case 0x1338u:
+        v = ng1.status;
+        if ((ng1.status & (NPORT_STAT_VRINT | NPORT_STAT_VIDINT)) != 0u) {
+            ng1.status &= ~(NPORT_STAT_VRINT | NPORT_STAT_VIDINT);
+            ip22_int_clr_local1(INT2_L1_GIO2);
+        }
+        break;
+    case 0x133Cu:
+        v = ng1.status;
+        break;
     default:
         v = 0;
         break;
@@ -886,7 +1154,7 @@ uint32 ip22_ng1_read(uint32 off, uint32 width)
             v = (off & 2u) ? (v & 0xFFFFu) : ((v >> 16) & 0xFFFFu);
     }
 
-    if (ng1.dbg_cnt < 400u) {
+    if ((ng1_dev.dctrl & 0x01u) != 0u && ng1.dbg_cnt < 400u) {
         ng1.dbg_cnt++;
         sim_debug(0x01, &ng1_dev, "NG1 R off=0x%04X w=%u -> 0x%08X\n", reg, width, v);
     }
@@ -899,10 +1167,17 @@ void ip22_ng1_write(uint32 off, uint32 width, uint32 val)
     uint32 reg = off & 0x17FCu;
     (void)width;
 
-    if (ng1.dbg_cnt < 2000u) {
-        ng1.dbg_cnt++;
-        sim_debug(0x01, &ng1_dev, "NG1 W off=0x%04X%s val=0x%08X\n",
-                  reg, is_go ? " (GO)" : "", val);
+    if ((ng1_dev.dctrl & 0x01u) != 0u &&
+        reg != 0x0230u && reg != 0x0234u && reg != 0x000Cu) {
+        if (reg == 0x0028u || reg == 0x002Cu ||
+            (reg >= 0x1300u && reg <= 0x1328u)) {
+            sim_debug(0x01, &ng1_dev, "NG1 W CLIP off=0x%04X%s val=0x%08X\n",
+                      reg, is_go ? " (GO)" : "", val);
+        } else if (ng1.dbg_cnt < 50000u) {
+            ng1.dbg_cnt++;
+            sim_debug(0x01, &ng1_dev, "NG1 W off=0x%04X%s val=0x%08X\n",
+                      reg, is_go ? " (GO)" : "", val);
+        }
     }
 
     switch (reg) {
@@ -935,17 +1210,20 @@ void ip22_ng1_write(uint32 off, uint32 width, uint32 val)
         ng1.yend   = (uint32)ng1_sy(val);
         ng1.pio_active = FALSE;
         break;
-    case 0x0200u: ng1.colorred = val; break;
+    case 0x0200u: ng1.colorred = val; ng1.rgb_from_colori = FALSE; break;
     case 0x0204u: ng1.coloralpha = val; break;
-    case 0x0208u: ng1.colorgrn = val; break;
-    case 0x020Cu: ng1.colorblue = val; break;
+    case 0x0208u: ng1.colorgrn = val; ng1.rgb_from_colori = FALSE; break;
+    case 0x020Cu: ng1.colorblue = val; ng1.rgb_from_colori = FALSE; break;
     case 0x0220u: ng1.wrmask = val; break;
-    case 0x0224u: ng1.colori = val; break;
+    case 0x0224u: ng1.colori = val; ng1.rgb_from_colori = TRUE; break;
     case 0x0228u: ng1.colorx = val; break;
     case 0x0234u: /* hostrw1: latch low 32 bits; only emit if go */
         ng1.hostrw1 = val;
-        if (!is_go)
+        if (!is_go) {
+            ng1.hostrw1_armed = TRUE;
             return;
+        }
+        ng1.hostrw1_armed = FALSE;
         /* fall through */
     case 0x0230u: /* hostrw0: emit high 32 bits, then latched hostrw1 when RWDBL */
         if (!ng1.pio_active && (ng1.drawmode0 & REX3_DM0_HOSTDATA)) {
@@ -963,10 +1241,12 @@ void ip22_ng1_write(uint32 off, uint32 width, uint32 val)
         }
         {
             int32 start_y = ng1.pio_y;
-            ng1_host_write(val);
-            if (reg == 0x0230u && (ng1.drawmode1 & REX3_DM1_RWDBL) &&
-                ng1.pio_active && ng1.pio_y == start_y) {
-                ng1_host_write(ng1.hostrw1);
+            t_bool emit_rw1 = (reg == 0x0230u && width >= 4u &&
+                               (ng1.drawmode1 & REX3_DM1_RWDBL) && ng1.hostrw1_armed);
+            ng1.hostrw1_armed = FALSE;
+            ng1_host_write(val, width);
+            if (emit_rw1 && ng1.pio_active && ng1.pio_y == start_y) {
+                ng1_host_write(ng1.hostrw1, 4u);
             }
         }
         return;
@@ -983,11 +1263,23 @@ void ip22_ng1_write(uint32 off, uint32 width, uint32 val)
     case 0x134Cu:
         ng1.dcbdata1 = val;
         break;
+    case 0x1300u: ng1.smask_x[0] = val; break;
+    case 0x1304u: ng1.smask_y[0] = val; break;
+    case 0x1308u: ng1.smask_x[1] = val; break;
+    case 0x130Cu: ng1.smask_y[1] = val; break;
+    case 0x1310u: ng1.smask_x[2] = val; break;
+    case 0x1314u: ng1.smask_y[2] = val; break;
+    case 0x1318u: ng1.smask_x[3] = val; break;
+    case 0x131Cu: ng1.smask_y[3] = val; break;
     case 0x1320u: ng1.topscan = val; break;
     case 0x1324u: ng1.xywin = val; break;
     case 0x1328u: ng1.clipmode = val; break;
     case 0x1330u: ng1.config = val; break;
-    case 0x1338u: ng1.status &= ~(val & 0x03u); break;
+    case 0x1338u:
+        ng1.status &= ~(val & (NPORT_STAT_VRINT | NPORT_STAT_VIDINT));
+        if ((ng1.status & (NPORT_STAT_VRINT | NPORT_STAT_VIDINT)) == 0u)
+            ip22_int_clr_local1(INT2_L1_GIO2);
+        break;
     default: break;
     }
 
@@ -997,7 +1289,11 @@ void ip22_ng1_write(uint32 off, uint32 width, uint32 val)
 
 static t_stat ng1_svc(UNIT *uptr)
 {
-    ng1.status ^= 0x01u; /* Toggle vertical retrace */
+    if (!(ng1_dev.flags & DEV_DIS) &&
+        (ng1.vc2_regs[VC2_IREG_CONTROL] & VC2_CTRL_EVIRQ) != 0u) {
+        ng1.status |= NPORT_STAT_VRINT;
+        ip22_int_set_local1(INT2_L1_GIO2);
+    }
     sim_activate_after(uptr, uptr->wait);
 
 #ifdef USE_SIM_VIDEO
@@ -1018,38 +1314,59 @@ static t_stat ng1_svc(UNIT *uptr)
         SIM_KEY_EVENT kev;
         SIM_MOUSE_EVENT mev;
 
-        while (vid_poll_kb(&kev) == SCPE_OK)
+        while (vid_poll_kb(&kev) == SCPE_OK) {
+            if (kev.state == SIM_KEYPRESS_DOWN || kev.state == SIM_KEYPRESS_UP) {
+                t_bool dn = (kev.state == SIM_KEYPRESS_DOWN);
+                if (kev.key == SIM_KEY_WIN_L)      ng1.mod_cmd_l = dn;
+                else if (kev.key == SIM_KEY_WIN_R) ng1.mod_cmd_r = dn;
+                else if (kev.key == SIM_KEY_ALT_L) ng1.mod_alt_l = dn;
+                else if (kev.key == SIM_KEY_ALT_R) ng1.mod_alt_r = dn;
+            }
             ip22_kbc_key_event(kev.key, kev.state);
+        }
         {
             int32 acc_dx = 0, acc_dy = 0;
-            t_bool last_b1 = FALSE, last_b2 = FALSE, last_b3 = FALSE, have_btn = FALSE;
             while (vid_poll_mouse(&mev) == SCPE_OK) {
-                if (have_btn && (mev.b1_state != last_b1 || mev.b2_state != last_b2 || mev.b3_state != last_b3)) {
+                t_bool eff_b1, eff_b2, eff_b3;
+                if (mev.b1_state && !ng1.raw_b1 && !mev.b2_state &&
+                    (ng1.mod_cmd_l || ng1.mod_cmd_r || ng1.mod_alt_l || ng1.mod_alt_r)) {
+                    ng1.emul_b2 = TRUE;
+                    if (ng1.mod_alt_l)
+                        ip22_kbc_key_event(SIM_KEY_ALT_L, SIM_KEYPRESS_UP);
+                    if (ng1.mod_alt_r)
+                        ip22_kbc_key_event(SIM_KEY_ALT_R, SIM_KEYPRESS_UP);
+                } else if (!mev.b1_state) {
+                    ng1.emul_b2 = FALSE;
+                }
+                ng1.raw_b1 = mev.b1_state;
+                eff_b1 = ng1.emul_b2 ? FALSE : mev.b1_state;
+                eff_b2 = ng1.emul_b2 ? TRUE  : mev.b2_state;
+                eff_b3 = mev.b3_state;
+
+                if (eff_b1 != ng1.mouse_b1 ||
+                    eff_b2 != ng1.mouse_b2 ||
+                    eff_b3 != ng1.mouse_b3) {
                     if (acc_dx != 0 || acc_dy != 0) {
-                        ip22_kbc_mouse_event(acc_dx, acc_dy, last_b1, last_b2, last_b3);
+                        ip22_kbc_mouse_event(acc_dx, acc_dy, ng1.mouse_b1, ng1.mouse_b2, ng1.mouse_b3);
                         acc_dx = 0;
                         acc_dy = 0;
                     }
-                    last_b1 = mev.b1_state;
-                    last_b2 = mev.b2_state;
-                    last_b3 = mev.b3_state;
-                    ip22_kbc_mouse_event(mev.x_rel, mev.y_rel, last_b1, last_b2, last_b3);
+                    ng1.mouse_b1 = eff_b1;
+                    ng1.mouse_b2 = eff_b2;
+                    ng1.mouse_b3 = eff_b3;
+                    ip22_kbc_mouse_event(mev.x_rel, mev.y_rel, ng1.mouse_b1, ng1.mouse_b2, ng1.mouse_b3);
                 } else {
-                    last_b1 = mev.b1_state;
-                    last_b2 = mev.b2_state;
-                    last_b3 = mev.b3_state;
-                    have_btn = TRUE;
                     acc_dx += mev.x_rel;
                     acc_dy += mev.y_rel;
                     if (acc_dx >= 100 || acc_dx <= -100 || acc_dy >= 100 || acc_dy <= -100) {
-                        ip22_kbc_mouse_event(acc_dx, acc_dy, last_b1, last_b2, last_b3);
+                        ip22_kbc_mouse_event(acc_dx, acc_dy, ng1.mouse_b1, ng1.mouse_b2, ng1.mouse_b3);
                         acc_dx = 0;
                         acc_dy = 0;
                     }
                 }
             }
             if (acc_dx != 0 || acc_dy != 0)
-                ip22_kbc_mouse_event(acc_dx, acc_dy, last_b1, last_b2, last_b3);
+                ip22_kbc_mouse_event(acc_dx, acc_dy, ng1.mouse_b1, ng1.mouse_b2, ng1.mouse_b3);
         }
 
         static int32 prev_cy = -1, prev_ch = 0;
@@ -1082,11 +1399,13 @@ static t_stat ng1_svc(UNIT *uptr)
             if (ng1.dirty[y]) {
                 uint32 x;
                 const uint32 *src = &ng1.vram[y * NG1_W];
+                const uint8 *osrc = (ng1.olay != NULL) ? &ng1.olay[y * NG1_W] : NULL;
                 const uint8 *csrc = (ng1.cid != NULL) ? &ng1.cid[y * NG1_W] : NULL;
                 const uint8 *psrc = (ng1.pup != NULL) ? &ng1.pup[y * NG1_W] : NULL;
                 uint32 *dst = &ng1.scan_buf[y * NG1_W];
                 for (x = 0; x < NG1_W; x++) {
-                    uint32 rgb = ng1_resolve_pixel(src[x], csrc ? csrc[x] : 0u, psrc ? psrc[x] : 0u);
+                    uint32 rgb = ng1_resolve_pixel(src[x], osrc ? osrc[x] : 0u,
+                                                   csrc ? csrc[x] : 0u, psrc ? psrc[x] : 0u);
                     dst[x] = vid_map_rgb((uint8)(rgb >> 16), (uint8)(rgb >> 8), (uint8)rgb);
                 }
                 if (curs_en && (int32)y >= cy && (int32)y < cy + curs_sz) {
@@ -1194,6 +1513,7 @@ static t_stat ng1_set_snapshot(UNIT *uptr, int32 val, CONST char *cptr, void *de
         uint8 line[NG1_W * 3u];
         for (x = 0; x < NG1_W; x++) {
             uint32 rgb = ng1_resolve_pixel(ng1.vram[y * NG1_W + x],
+                                           ng1.olay ? ng1.olay[y * NG1_W + x] : 0u,
                                            ng1.cid ? ng1.cid[y * NG1_W + x] : 0u,
                                            ng1.pup ? ng1.pup[y * NG1_W + x] : 0u);
             if (rgb != 0u)
@@ -1219,21 +1539,30 @@ static t_stat ng1_set_snapshot(UNIT *uptr, int32 val, CONST char *cptr, void *de
     fclose(fp);
     sim_printf("NG1 SNAPSHOT: nz_pixels=%u cmap_nz=%u -> %s\n", nz, cmap_nz, cptr);
     {
-        uint32 i, cid_cnt[32], cid_sample[32];
+        uint32 i, cid_cnt[256], pup_cnt[256];
         memset(cid_cnt, 0, sizeof(cid_cnt));
-        memset(cid_sample, 0, sizeof(cid_sample));
+        memset(pup_cnt, 0, sizeof(pup_cnt));
         for (i = 0; i < NG1_W * NG1_H; i++) {
-            uint8 c = ng1.cid ? (ng1.cid[i] & 0x1Fu) : 0u;
-            cid_cnt[c]++;
-            if (cid_sample[c] == 0u && ng1.vram[i] != 0u)
-                cid_sample[c] = ng1.vram[i];
+            cid_cnt[ng1.cid ? ng1.cid[i] : 0u]++;
+            pup_cnt[ng1.pup ? ng1.pup[i] : 0u]++;
         }
         sim_debug(0x01, &ng1_dev, "SNAP_STATE clipmode=0x%08X smask0x=0x%08X smask0y=0x%08X xywin=0x%08X dm0=0x%08X dm1=0x%08X\n",
                   ng1.clipmode, ng1.smask0x, ng1.smask0y, ng1.xywin, ng1.drawmode0, ng1.drawmode1);
+        sim_debug(0x01, &ng1_dev, "SNAP_SMASK14 s1=(0x%08X,0x%08X) s2=(0x%08X,0x%08X) s3=(0x%08X,0x%08X) s4=(0x%08X,0x%08X)\n",
+                  ng1.smask_x[0], ng1.smask_y[0], ng1.smask_x[1], ng1.smask_y[1],
+                  ng1.smask_x[2], ng1.smask_y[2], ng1.smask_x[3], ng1.smask_y[3]);
+        sim_debug(0x01, &ng1_dev, "SNAP_PROBE toolchest(85,50)=(vram=0x%08X,olay=0x%02X,cid=0x%02X,pup=0x%02X) icon(317,535)=(vram=0x%08X,olay=0x%02X,cid=0x%02X,pup=0x%02X)\n",
+                  ng1.vram[50 * NG1_W + 85], ng1.olay[50 * NG1_W + 85], ng1.cid[50 * NG1_W + 85], ng1.pup[50 * NG1_W + 85],
+                  ng1.vram[535 * NG1_W + 317], ng1.olay[535 * NG1_W + 317], ng1.cid[535 * NG1_W + 317], ng1.pup[535 * NG1_W + 317]);
         for (i = 0; i < 32u; i++) {
-            if (ng1.xmap_modes[i] != 0u || cid_cnt[i] != 0u)
-                sim_debug(0x01, &ng1_dev, "SNAP_CID[%u] mode=0x%06X cnt=%u sample=0x%08X\n",
-                          i, ng1.xmap_modes[i], cid_cnt[i], cid_sample[i]);
+            if (ng1.xmap_modes[i] != 0u)
+                sim_debug(0x01, &ng1_dev, "SNAP_XMAP[%u] mode=0x%06X\n", i, ng1.xmap_modes[i]);
+        }
+        for (i = 0; i < 256u; i++) {
+            if (cid_cnt[i] != 0u)
+                sim_debug(0x01, &ng1_dev, "SNAP_CID_RAW[0x%02X] cnt=%u\n", i, cid_cnt[i]);
+            if (pup_cnt[i] != 0u)
+                sim_debug(0x01, &ng1_dev, "SNAP_PUP_RAW[0x%02X] cnt=%u\n", i, pup_cnt[i]);
         }
         for (i = 0; i < 32u; i++) {
             uint32 b, bnz = 0;
@@ -1242,7 +1571,8 @@ static t_stat ng1_set_snapshot(UNIT *uptr, int32 val, CONST char *cptr, void *de
                     bnz++;
             }
             if (bnz != 0u)
-                sim_debug(0x01, &ng1_dev, "SNAP_CMAP_BANK[%u] nz=%u\n", i, bnz);
+                sim_debug(0x01, &ng1_dev, "SNAP_CMAP_BANK[%u] nz=%u c1=0x%06X c14=0x%06X\n",
+                          i, bnz, ng1.cmap[(i << 8) | 1u], ng1.cmap[(i << 8) | 14u]);
         }
     }
     return SCPE_OK;
@@ -1255,6 +1585,8 @@ static t_stat ng1_reset(DEVICE *dptr)
     ng1_ensure_vram();
     if (ng1.vram != NULL)
         memset(ng1.vram, 0, NG1_W * NG1_H * sizeof(uint32));
+    if (ng1.olay != NULL)
+        memset(ng1.olay, 0, NG1_W * NG1_H * sizeof(uint8));
     if (ng1.cid != NULL)
         memset(ng1.cid, 0, NG1_W * NG1_H * sizeof(uint8));
     if (ng1.pup != NULL)
@@ -1265,8 +1597,11 @@ static t_stat ng1_reset(DEVICE *dptr)
     for (i = 0; i < 256u; i++)
         ng1.cmap[i] = (i << 16) | (i << 8) | i;
     memset(ng1.dirty, 1, sizeof(ng1.dirty));
+    memset(ng1.smask_x, 0, sizeof(ng1.smask_x));
+    memset(ng1.smask_y, 0, sizeof(ng1.smask_y));
     ng1.xywin = 0x10001000u;
     ng1.status = 0x00000001u; /* REX3 rev 1, FIFO empty, not busy */
+    ip22_int_clr_local1(INT2_L1_GIO2);
     ng1.vc2_regs[0x1Fu] = 0x0021u; /* VC2_IREG_CONFIG rev 1 */
     ng1.xmap_cfg = ng1.is_8bit ? 0x01u : 0x00u;
     ng1.wrmask = 0xFFFFFFFFu;
@@ -1275,6 +1610,17 @@ static t_stat ng1_reset(DEVICE *dptr)
     ng1.dbg_cnt = 0;
     ng1.pio_active = FALSE;
     ng1.hostrw1 = 0;
+    ng1.hostrw1_armed = FALSE;
+    ng1.rgb_from_colori = FALSE;
+    ng1.mouse_b1 = FALSE;
+    ng1.mouse_b2 = FALSE;
+    ng1.mouse_b3 = FALSE;
+    ng1.raw_b1 = FALSE;
+    ng1.emul_b2 = FALSE;
+    ng1.mod_cmd_l = FALSE;
+    ng1.mod_cmd_r = FALSE;
+    ng1.mod_alt_l = FALSE;
+    ng1.mod_alt_r = FALSE;
     if (!ng1.capture_en && !ng1.vid_open)
         ng1.capture_en = TRUE;
 #ifdef USE_SIM_VIDEO

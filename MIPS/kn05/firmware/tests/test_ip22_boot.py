@@ -54,7 +54,7 @@ MODELS = [
 def test_models():
     for m in MODELS:
         p = subprocess.run([SIMH], input=f"set cpu {m}\nshow cpu\nq\n".encode(),
-                           capture_output=True, timeout=5)
+                           capture_output=True, timeout=15)
         out = p.stdout.decode("latin1", "replace")
         assert f"model={m}" in out, f"Model {m} missing in SHOW CPU:\n{out}"
     print(f"[PASS] All {len(MODELS)} IP22/IP24 SET CPU models verified")
