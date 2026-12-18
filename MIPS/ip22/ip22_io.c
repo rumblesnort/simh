@@ -1969,7 +1969,7 @@ static t_bool arcs_boot_buf(uint32 unit_id, uint32 part_num, const char *fname,
             for (ei = 0; ei < arcs_env_count && out_envc < 30u; ei++) {
                 char kv[164];
                 size_t len;
-                snprintf(kv, sizeof(kv), "%s=%s", arcs_env[ei].name, arcs_env[ei].val);
+                snprintf(kv, sizeof(kv), "%.31s=%.127s", arcs_env[ei].name, arcs_env[ei].val);
                 len = strlen(kv) + 1u;
                 if (str_va + len >= str_end)
                     break;
@@ -2040,7 +2040,7 @@ static void arcs_exec_cmd(uint32 line_va)
         uint32 i;
         for (i = 0; i < arcs_env_count; i++) {
             char msg[192];
-            snprintf(msg, sizeof(msg), "%s=%s\n", arcs_env[i].name, arcs_env[i].val);
+            snprintf(msg, sizeof(msg), "%.31s=%.127s\n", arcs_env[i].name, arcs_env[i].val);
             arcs_puts(msg);
         }
     } else if (strncmp(line, "setenv ", 7) == 0) {
