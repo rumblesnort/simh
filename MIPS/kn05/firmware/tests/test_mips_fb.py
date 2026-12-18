@@ -39,7 +39,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_timeout import install_watchdog, popen_tracked, safe_close_proc
+from test_timeout import break_to_sim, install_watchdog, popen_tracked, safe_close_proc
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 BIN_DIR = os.path.join(REPO_ROOT, "BIN")
@@ -179,8 +179,7 @@ def test_ds5900_pmag_ba_gfx_console(tmp_img: str):
     try:
         time.sleep(6.0)
         mark = len(buf)
-        os.write(master, b"\x05")
-        if not wait_for(b"sim>", 5.0, mark):
+        if not break_to_sim(proc, master, wait_for, 5.0, mark):
             raise AssertionError("[ds5900 gfx console] Failed to break to sim>")
         mark = len(buf)
         os.write(master, b"E FB VRAM_WRITES\nQUIT\n")
@@ -256,8 +255,7 @@ def test_ds5900_pmag_ba_gfx_console_reboot(tmp_img: str):
     try:
         time.sleep(6.0)
         mark = len(buf)
-        os.write(master, b"\x05")
-        if not wait_for(b"sim>", 5.0, mark):
+        if not break_to_sim(proc, master, wait_for, 5.0, mark):
             raise AssertionError("[ds5900 gfx console reboot] Failed to break to sim> (boot 1)")
         mark = len(buf)
         os.write(master, b"E FB VRAM_WRITES\n")
@@ -282,8 +280,7 @@ def test_ds5900_pmag_ba_gfx_console_reboot(tmp_img: str):
             raise AssertionError("[ds5900 gfx console reboot] Boot 2 timed out")
         time.sleep(6.0)
         mark = len(buf)
-        os.write(master, b"\x05")
-        if not wait_for(b"sim>", 5.0, mark):
+        if not break_to_sim(proc, master, wait_for, 5.0, mark):
             raise AssertionError("[ds5900 gfx console reboot] Failed to break to sim> (boot 2)")
         mark = len(buf)
         os.write(master, b"E FB VRAM_WRITES\nQUIT\n")
@@ -316,11 +313,8 @@ def test_ultrix_pmag_ba_fb_reboot():
             raise AssertionError("[ds5900 ULTRIX PMAG-BA reboot] Timed out waiting for # prompt")
         mark = len(buf)
         os.write(master, b"/etc/halt\r")
-        if not wait_for(b"halted", 15.0, mark):
-            os.write(master, b"\x05")
-        else:
-            os.write(master, b"\x05")
-        if not wait_for(b"sim>", 5.0, mark):
+        wait_for(b"halted", 15.0, mark)
+        if not break_to_sim(proc, master, wait_for, 5.0, mark):
             raise AssertionError("[ds5900 ULTRIX PMAG-BA reboot] Failed to reach sim> after /etc/halt")
         mark = len(buf)
         os.write(master, b"RESET\nGO\n")

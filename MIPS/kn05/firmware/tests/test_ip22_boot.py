@@ -36,7 +36,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_timeout import install_watchdog, popen_tracked, safe_close_proc
+from test_timeout import break_to_sim, install_watchdog, popen_tracked, safe_close_proc
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../.."))
 SIMH = os.path.join(ROOT, "BIN/ip22")
@@ -275,8 +275,7 @@ def test_irix_ng1_x11_and_reboot():
 
         # Verify NG1 draw/pixel counters
         m = len(buf)
-        os.write(master, b"\x05")
-        assert wait_for(b"sim>", 10.0, m)
+        assert break_to_sim(proc, master, wait_for, 10.0, m)
         m = len(buf)
         os.write(master, b"e ng1 draw_ops\ne ng1 pixels\n")
         assert wait_for(b"PIXELS:", 10.0, m)

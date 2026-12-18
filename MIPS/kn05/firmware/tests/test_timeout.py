@@ -123,6 +123,26 @@ def safe_close_proc(proc: subprocess.Popen, master: int | None = None, verify_de
         assert_pid_dead(pid, timeout=5.0)
 
 
+def break_to_sim(proc: subprocess.Popen, master: int, wait_fn, timeout: float = 10.0, mark: int = 0) -> bool:
+    """Break a running SIMH simulator back to the sim> prompt.
+
+    Sends Ctrl-E (0x05) over the PTY first. On Linux builds without SDL2,
+    sim_console.c sets termios VINTR=0x05; when popen_tracked() uses
+    start_new_session=True without a controlling TTY, the PTY line discipline
+    swallows 0x05 instead of raising SIGINT. Fall back to sending SIGINT
+    directly so scp.c's int_handler sets stop_cpu = TRUE.
+    """
+    os.write(master, b"\x05")
+    if wait_fn(b"sim>", min(1.5, timeout), mark):
+        return True
+    if proc.poll() is None:
+        try:
+            proc.send_signal(signal.SIGINT)
+        except OSError:
+            pass
+    return wait_fn(b"sim>", max(1.0, timeout - 1.5), mark)
+
+
 def _cleanup_remaining_procs() -> None:
     with _procs_lock:
         procs = list(_active_procs)
